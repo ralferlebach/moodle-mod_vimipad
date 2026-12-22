@@ -253,7 +253,7 @@ jobs:
           release="${{ steps.version.outputs.release }}"
           maturity="${{ steps.version.outputs.maturity }}"
           case "$release" in
-            *RC*|*beta*|*alpha*) echo "Vorabversion ($release)."; exit 0 ;;
+            *RC*|*beta*|*alpha*|*dev*) echo "Vorabversion ($release)."; exit 0 ;;
           esac
           if [ "$maturity" != "200" ]; then
             echo "Release '$release' ist kein Vorabrelease, version.php meldet aber maturity $maturity statt 200."
@@ -421,7 +421,7 @@ jobs:
           files: |
             ${{ needs.artefact.outputs.name }}
             ${{ needs.artefact.outputs.name }}.sha256
-          prerelease: ${{ contains(needs.artefact.outputs.release, 'RC') || contains(needs.artefact.outputs.release, 'beta') }}
+          prerelease: ${{ contains(needs.artefact.outputs.release, 'RC') || contains(needs.artefact.outputs.release, 'beta') || contains(needs.artefact.outputs.release, 'alpha') || contains(needs.artefact.outputs.release, 'dev') }}
           body: |
             **mod_vimipad ${{ needs.artefact.outputs.release }}** - build `${{ needs.artefact.outputs.version }}`
 
