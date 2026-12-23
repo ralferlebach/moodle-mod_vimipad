@@ -1,0 +1,12 @@
+{
+  "confirmed": false,
+  "floors": {
+    "php-lines": 71.4,
+    "php-branches": 84.4,
+    "js-lines": 77.6,
+    "js-branches": 64.3
+  },
+  "unmeasured": {
+    "js/src/types/index.ts": "Types only. Nothing of it is left after compiling."
+  }
+}

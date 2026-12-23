@@ -332,23 +332,92 @@ final class group_access_test extends \advanced_testcase {
     }
 
     /**
-     * Cross-group rights do not make a grader, and grading alone opens only what
-     * was handed in.
+     * Grading alone does not open the current map of a foreign group, neither
+     * before it was handed in nor afterwards.
      */
-    public function test_grading_and_group_rights_stay_apart(): void {
+    public function test_grading_is_no_right_to_the_current_map(): void {
         global $DB;
         $this->prepare(SEPARATEGROUPS, ['allowcrossgroupview' => 0]);
-        $teacher = $this->getDataGenerator()->create_and_enrol($this->course, 'teacher');
-        $service = new workspace_service();
-        $workspace = $service->find_for_group($this->instance, (int) $this->foreign->id);
-        $can = fn(stdClass $ws): bool => access::can_view_workspace($this->instance, $this->context, $ws, (int) $teacher->id);
-        $this->assertFalse($can($workspace));
-        $DB->set_field('vimipad_workspace', 'submittedsnapshotid', 1, ['id' => $workspace->id]);
-        $submitted = $service->find_for_group($this->instance, (int) $this->foreign->id);
-        $this->assertTrue($can($submitted));
-        // Handing in opens the map to graders, not to the other groups.
-        $learner = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
-        $this->assertFalse(access::can_view_workspace($this->instance, $this->context, $submitted, (int) $learner->id));
+        $gen = $this->getDataGenerator();
+        $teacher = $gen->create_and_enrol($this->course, 'editingteacher');
+        $learner = $gen->create_and_enrol($this->course, 'student');
+        $member = $gen->create_and_enrol($this->course, 'student');
+        $gen->create_group_member(['groupid' => $this->foreign->id, 'userid' => $member->id]);
+        $this->assertTrue(has_capability('mod/vimipad:grade', $this->context, $teacher));
+
+        $workspace = (new workspace_service())->find_for_group($this->instance, (int) $this->foreign->id);
+        (new local\service\operation_service())
+            ->apply((int) $workspace->id, 0, 'node_create', ['type' => 'concept', 'label' => 'Handed in'], (int) $member->id);
+        $snapshot = (new local\service\snapshot_service())->create_submission(
+            $this->instance,
+            $DB->get_record('vimipad_workspace', ['id' => $workspace->id]),
+            $this->context,
+            (int) $member->id
+        )['snapshot'];
+        // Reopened and changed: what was handed in and the current map now differ.
+        (new workspace_service())->reopen((int) $workspace->id);
+        $current = $DB->get_record('vimipad_workspace', ['id' => $workspace->id]);
+        $this->assertEquals($snapshot->id, $current->submittedsnapshotid);
+        (new local\service\operation_service())->apply(
+            (int) $workspace->id,
+            (int) $current->currentrevision,
+            'node_create',
+            ['type' => 'concept', 'label' => 'Added later'],
+            (int) $member->id
+        );
+
+        // Every web service that reads the current map or its history.
+        $cmid = (int) $this->instance->cmid;
+        $wsid = (int) $workspace->id;
+        $readers = [
+            'elements' => fn() => external\get_workspace_elements::execute($cmid, $wsid, 'nodes'),
+            'operations' => fn() => external\get_operations::execute($cmid, $wsid, 1),
+            'poll' => fn() => external\poll_changes::execute($cmid, $wsid, 0),
+            'layout history' => fn() => external\get_layout_history::execute($cmid, $wsid),
+            'revision' => fn() => external\get_revision_state::execute($cmid, $wsid, 1),
+            'constraints' => fn() => external\get_constraint_status::execute($cmid, $wsid),
+            'workspace' => fn() => get_workspace::execute($cmid, (int) $this->foreign->id),
+        ];
+        foreach ([[$teacher, false], [$learner, false], [$member, true], [get_admin(), true]] as [$user, $expected]) {
+            $this->setUser($user);
+            foreach ($readers as $name => $reader) {
+                $this->assertSame($expected, $this->allowed($reader), $name . ' as ' . $user->username);
+            }
+            $this->assertSame($expected, api\workspaces::can_view($wsid, (int) $user->id));
+            $this->assertSame($expected, isset(
+                access::viewable_groups($this->instance, $this->context, (int) $user->id)[$this->foreign->id]
+            ));
+        }
+
+        // The grader still gets the submission: that revision and nothing newer.
+        $this->setUser($teacher);
+        [, $cm] = get_course_and_cm_from_cmid($cmid, 'vimipad');
+        ob_start();
+        local\output\grading_panel::render($cm, $this->context, $this->instance, $snapshot, $current);
+        $html = ob_get_clean();
+        $this->assertStringContainsString('Handed in', $html);
+        $this->assertStringNotContainsString('Added later', $html);
+    }
+
+    /**
+     * Members of a group that does not take part in the activity keep the map
+     * they have, but it is not handed on to other plugins.
+     */
+    public function test_group_outside_the_grouping(): void {
+        global $DB;
+        $this->prepare();
+        $gen = $this->getDataGenerator();
+        $grouping = $gen->create_grouping(['courseid' => $this->course->id]);
+        $gen->create_grouping_group(['groupingid' => $grouping->id, 'groupid' => $this->own->id]);
+        $DB->set_field('course_modules', 'groupingid', $grouping->id, ['id' => $this->instance->cmid]);
+        rebuild_course_cache($this->course->id, true);
+        $outsider = $gen->create_and_enrol($this->course, 'student');
+        $gen->create_group_member(['groupid' => $this->foreign->id, 'userid' => $outsider->id]);
+        $workspace = (new workspace_service())->find_for_group($this->instance, (int) $this->foreign->id);
+
+        $this->assertTrue(access::can_view_workspace($this->instance, $this->context, $workspace, (int) $outsider->id));
+        $this->assertFalse(api\workspaces::can_view((int) $workspace->id, (int) $outsider->id));
+        $this->assertSame([], api\workspaces::viewable((int) $this->instance->cmid, (int) $outsider->id));
     }
 
     /**

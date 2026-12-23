@@ -17,121 +17,353 @@
 namespace mod_vimipad;
 
 use mod_vimipad\local\output\grading_panel;
+use mod_vimipad\local\service\workspace_service;
 
 /**
- * Tests for the grading panel, exercised the way view.php calls it.
- *
- * view.php resolves the course module with get_course_and_cm_from_cmid(), which
- * returns a cm_info rather than a stdClass. These tests call the panel with a
- * real cm_info so a mismatched parameter type is caught here rather than only in
- * a browser (Behat) run.
+ * What a grader can do to a submission, and how.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\output\grading_panel
+ * @covers     \mod_vimipad\local\policy\request_policy
+ * @covers     \mod_vimipad\form\grade_form
  */
 final class grading_panel_test extends \advanced_testcase {
+    /** @var \stdClass The course. */
+    private \stdClass $course;
+
+    /** @var \stdClass The activity. */
+    private \stdClass $instance;
+
+    /** @var \context_module Its context. */
+    private \context_module $context;
+
+    /** @var \stdClass Who handed in. */
+    private \stdClass $student;
+
+    /** @var \stdClass Who grades. */
+    private \stdClass $teacher;
+
+    /** @var \stdClass The map. */
+    private \stdClass $workspace;
+
+    protected function tearDown(): void {
+        unset($_SERVER['REQUEST_METHOD']);
+        $_POST = [];
+        // The panel keeps the advanced grading form of a request in the class.
+        foreach (['advancedform', 'advancedcached'] as $name) {
+            $property = new \ReflectionProperty(grading_panel::class, $name);
+            $property->setValue(null, null);
+        }
+        parent::tearDown();
+    }
+
     /**
-     * Create a course, activity, teacher and a submitted snapshot.
+     * An activity with one submission of two connected concepts.
      *
-     * @return array{0: \cm_info, 1: \stdClass, 2: \stdClass, 3: \stdClass, 4: \context_module}
+     * @param array $settings Settings of the activity.
      */
-    private function setup_submission(): array {
+    private function prepare(array $settings = []): void {
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $this->course = $gen->create_course();
+        $this->instance = $gen->create_module('vimipad', $settings + ['course' => $this->course->id, 'grade' => 50]);
+        $this->context = \context_module::instance($this->instance->cmid);
+        $this->student = $gen->create_and_enrol($this->course, 'student');
+        $this->teacher = $gen->create_and_enrol($this->course, 'editingteacher');
+        $maps = $gen->get_plugin_generator('mod_vimipad');
+        $this->workspace = $maps->create_workspace($this->instance, (int) $this->student->id, [
+            ['stableid' => 'node_aaaaaaaaaaa1', 'label' => 'Rain <b>&</b> snow'],
+            ['stableid' => 'node_aaaaaaaaaaa2', 'label' => 'River'],
+        ]);
+        $maps->create_relation($this->workspace, [
+            'stableid' => 'rel_aaaaaaaaaaa1', 'sourceid' => 'node_aaaaaaaaaaa1', 'targetid' => 'node_aaaaaaaaaaa2',
+            'label' => 'feeds <u>all</u>',
+        ]);
+        $this->setUser($this->student);
+        $context = \context_module::instance($this->instance->cmid);
+        (new \mod_vimipad\local\service\snapshot_service())
+            ->create_submission($this->instance, $this->workspace, $context, (int) $this->student->id);
+        $this->setUser($this->teacher);
+    }
+
+    /**
+     * The only submission.
+     *
+     * @return \stdClass
+     */
+    private function snapshot(): \stdClass {
         global $DB;
-
-        $course = $this->getDataGenerator()->create_course();
-        $module = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'grade' => 100]);
-        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
-        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
-
-        $generator = $this->getDataGenerator()->get_plugin_generator('mod_vimipad');
-        $workspace = $generator->create_workspace($module, (int) $student->id, [
-            ['stableid' => 'node_00000000000a', 'label' => 'Plant'],
-            ['stableid' => 'node_00000000000b', 'label' => 'Oxygen'],
-        ], true);
-
-        // Exactly how view.php resolves the course module.
-        [, $cm] = get_course_and_cm_from_cmid($module->cmid, 'vimipad');
-        $context = \context_module::instance($cm->id);
-        $instance = $DB->get_record('vimipad', ['id' => $module->id], '*', MUST_EXIST);
-        $snapshot = $DB->get_record('vimipad_snapshot', ['id' => $workspace->snapshotid], '*', MUST_EXIST);
-        $freshworkspace = $DB->get_record('vimipad_workspace', ['id' => $workspace->id], '*', MUST_EXIST);
-
-        $this->setUser($teacher);
-
-        return [$cm, $instance, $snapshot, $freshworkspace, $context];
+        return $DB->get_record('vimipad_snapshot', ['workspaceid' => $this->workspace->id], '*', MUST_EXIST);
     }
 
     /**
-     * The detail URL accepts a cm_info and points at the grading tab.
+     * Sends a form to the panel.
      *
-     * @return void
+     * @param array $fields The fields.
+     * @param string $method The request method.
+     * @param bool $sesskey Whether to send a valid session key.
+     * @return bool Whether the panel did something: it leaves the page afterwards.
      */
-    public function test_detail_url_accepts_cm_info(): void {
-        $this->resetAfterTest();
-        [$cm, , $snapshot] = $this->setup_submission();
-
-        $this->assertInstanceOf(\cm_info::class, $cm);
-
-        $url = grading_panel::detail_url($cm, (int) $snapshot->id)->out(false);
-        $this->assertStringContainsString('tab=grade', $url);
-        $this->assertStringContainsString('snapshotid=' . $snapshot->id, $url);
+    private function send(array $fields, string $method = 'POST', bool $sesskey = true): bool {
+        global $DB;
+        $_SERVER['REQUEST_METHOD'] = $method;
+        $_POST = $fields + ['sesskey' => $sesskey ? sesskey() : 'wrong'];
+        $instance = $DB->get_record('vimipad', ['id' => $this->instance->id]);
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspace->id]);
+        [, $cm] = get_course_and_cm_from_cmid($this->instance->cmid, 'vimipad');
+        try {
+            grading_panel::handle_action($cm, $this->course, $this->context, $instance, $this->snapshot(), $workspace);
+        } catch (\moodle_exception $error) {
+            // This is how PHPUnit sees a redirect.
+            if ($error->errorcode === 'redirecterrordetected') {
+                return true;
+            }
+            throw $error;
+        }
+        return false;
     }
 
     /**
-     * The detail URL also accepts the stdClass form of a course module.
+     * The page as the grader sees it.
      *
-     * @return void
+     * @return string
      */
-    public function test_detail_url_accepts_stdclass(): void {
-        $this->resetAfterTest();
-        [$cm, $instance, $snapshot] = $this->setup_submission();
-
-        $legacycm = get_coursemodule_from_instance('vimipad', $instance->id, 0, false, MUST_EXIST);
-        $this->assertNotInstanceOf(\cm_info::class, $legacycm);
-
-        $url = grading_panel::detail_url($legacycm, (int) $snapshot->id)->out(false);
-        $this->assertStringContainsString('id=' . $cm->id, $url);
-    }
-
-    /**
-     * Rendering the grading detail with a cm_info produces the panel without error.
-     *
-     * @return void
-     */
-    public function test_render_with_cm_info(): void {
-        global $PAGE;
-
-        $this->resetAfterTest();
-        [$cm, $instance, $snapshot, $workspace, $context] = $this->setup_submission();
-
-        $PAGE->set_url('/mod/vimipad/view.php', ['id' => $cm->id]);
-        $PAGE->set_context($context);
-
+    private function page(): string {
+        global $DB, $PAGE;
+        $PAGE->set_url('/mod/vimipad/view.php', ['id' => $this->instance->cmid]);
+        $instance = $DB->get_record('vimipad', ['id' => $this->instance->id]);
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspace->id]);
+        [, $cm] = get_course_and_cm_from_cmid($this->instance->cmid, 'vimipad');
         ob_start();
-        grading_panel::render($cm, $context, $instance, $snapshot, $workspace);
-        $output = ob_get_clean();
-
-        $this->assertNotEmpty($output);
-        $this->assertStringContainsString('snapshotid=' . $snapshot->id, $output);
+        grading_panel::render($cm, $this->context, $instance, $this->snapshot(), $workspace);
+        return ob_get_clean();
     }
 
     /**
-     * Handling an action with no action parameters present is a harmless no-op.
+     * The forms that change something.
      *
-     * @return void
+     * @return array
      */
-    public function test_handle_action_without_action_is_noop(): void {
+    public static function change_provider(): array {
+        return [
+            'annotation' => [['addannotation' => 1, 'annotationtarget' => 'map', 'commenttext' => 'Nice']],
+            'reference' => [['setreference' => 1, 'makeref' => 1]],
+            'grade' => [['savegrade' => 1, 'grade' => '40', 'feedback' => 'Good']],
+            'reopening' => [['reopen' => 1]],
+            'AI draft' => [['genai' => 1]],
+            'AI acceptance' => [['acceptai' => 1, 'aifeedbackid' => 1, 'acceptedtext' => 'x']],
+        ];
+    }
+
+    /**
+     * Everything these forms could change.
+     *
+     * @return array
+     */
+    private function state(): array {
         global $DB;
+        $state = [];
+        foreach (['vimipad', 'vimipad_workspace', 'vimipad_annotation', 'vimipad_grade', 'vimipad_aifeedback'] as $table) {
+            $state[$table] = $DB->get_records($table, null, 'id');
+        }
+        return $state;
+    }
 
-        $this->resetAfterTest();
-        [$cm, $instance, $snapshot, $workspace, $context] = $this->setup_submission();
-        $course = $DB->get_record('course', ['id' => $instance->course], '*', MUST_EXIST);
+    /**
+     * No change without the right, by a link, or from another site.
+     *
+     * @dataProvider change_provider
+     * @param array $fields The form.
+     */
+    public function test_no_change_without_right_post_and_sesskey(array $fields): void {
+        $this->prepare();
+        $before = $this->state();
 
-        grading_panel::handle_action($cm, $course, $context, $instance, $snapshot, $workspace);
+        $this->assertFalse($this->send($fields, 'GET'));
+        $this->assertFalse($this->send($fields, 'POST', false));
+        $this->assertEquals($before, $this->state());
 
-        // No grade should have been recorded by a no-op call.
-        $this->assertFalse($DB->record_exists('vimipad_grade', ['snapshotid' => $snapshot->id]));
+        $this->setUser($this->student);
+        try {
+            $this->send($fields);
+            $this->fail('A student got through.');
+        } catch (\required_capability_exception $refused) {
+            $this->assertEquals($before, $this->state());
+        }
+    }
+
+    /**
+     * Annotations go to the map, a concept or a relation; anything else means the map.
+     */
+    public function test_annotations(): void {
+        global $DB;
+        $this->prepare();
+        $targets = [
+            'map' => ['map', null],
+            'node:node_aaaaaaaaaaa2' => ['node', 'node_aaaaaaaaaaa2'],
+            'relation:rel_aaaaaaaaaaa1' => ['relation', 'rel_aaaaaaaaaaa1'],
+            'user:2' => ['map', null],
+        ];
+        foreach ($targets as $target => $stored) {
+            $DB->delete_records('vimipad_annotation');
+            $this->assertTrue($this->send([
+                'addannotation' => 1, 'annotationtarget' => $target, 'commenttext' => 'About <i>this</i>',
+            ]));
+            $annotation = $DB->get_record('vimipad_annotation', [], '*', MUST_EXIST);
+            $this->assertSame($stored, [$annotation->targettype, $annotation->targetstableid]);
+            $this->assertEquals($this->teacher->id, $annotation->userid);
+        }
+        // An empty one is not kept.
+        $this->assertTrue($this->send(['addannotation' => 1, 'commenttext' => '  ']));
+        $this->assertSame(1, $DB->count_records('vimipad_annotation'));
+
+        $this->send([
+            'addannotation' => 1, 'annotationtarget' => 'node:node_aaaaaaaaaaa2', 'commenttext' => '<script>x</script>5 > 3',
+        ]);
+        $html = $this->page();
+        $this->assertStringContainsString('River: ', $html);
+        $this->assertStringContainsString('5 &gt; 3', $html);
+        $this->assertStringNotContainsString('<script>x', $html);
+    }
+
+    /**
+     * What the page shows of the map is text, not markup.
+     */
+    public function test_page_escapes_the_map(): void {
+        $this->prepare(['duedate' => time() - DAYSECS]);
+        $html = $this->page();
+        $this->assertStringContainsString('feeds', $html);
+        $this->assertStringContainsString('Rain &lt;b&gt;&amp;&lt;/b&gt; snow', $html);
+        $this->assertStringNotContainsString('Rain <b>', $html);
+        $this->assertSame(2, substr_count($html, 'feeds &lt;u&gt;all'));
+        $this->assertStringNotContainsString('feeds <u>', $html);
+        $this->assertStringContainsString(get_string('gradetab:late', 'mod_vimipad'), $html);
+        $this->assertStringContainsString('name="reopen"', $html);
+    }
+
+    /**
+     * A reference is a copy, and the other maps are compared with it.
+     */
+    public function test_reference(): void {
+        global $DB;
+        $this->prepare();
+        $this->assertStringContainsString(get_string('noreference', 'mod_vimipad'), $this->page());
+
+        $this->assertTrue($this->send(['setreference' => 1, 'makeref' => 1]));
+        $instance = $DB->get_record('vimipad', ['id' => $this->instance->id]);
+        $this->assertEquals($this->snapshot()->id, $instance->referencesnapshotid);
+        $this->assertSame($this->snapshot()->snapshotjson, $instance->referencemapjson);
+        $this->assertStringContainsString(get_string('isreference', 'mod_vimipad'), $this->page());
+
+        $this->assertTrue($this->send(['setreference' => 1, 'makeref' => 0]));
+        $this->assertNull($DB->get_field('vimipad', 'referencemapjson', ['id' => $this->instance->id]));
+    }
+
+    /**
+     * A map scored against another one names what is missing and what is extra.
+     */
+    public function test_comparison_with_the_reference(): void {
+        global $DB;
+        $this->prepare();
+        $DB->set_field('vimipad', 'referencemapjson', json_encode([
+            'profile' => 'conceptmap',
+            'nodes' => [['stableid' => 'a', 'label' => 'River'], ['stableid' => 'b', 'label' => 'Sea <i>x</i>']],
+            'relations' => [['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'reaches', 'type' => '']],
+        ]), ['id' => $this->instance->id]);
+        $html = $this->page();
+        $this->assertStringContainsString(get_string('breakdown_missing', 'mod_vimipad'), $html);
+        $this->assertStringContainsString('Sea &lt;i&gt;', $html);
+        $this->assertStringNotContainsString('Sea <i>', $html);
+    }
+
+    /**
+     * Grade and feedback reach the member, and an empty grade is no zero.
+     */
+    public function test_grade(): void {
+        global $DB;
+        $this->prepare();
+        $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '40', 'feedback' => 'Good']));
+        $grade = $DB->get_record('vimipad_grade', ['userid' => $this->student->id], '*', MUST_EXIST);
+        $this->assertEquals(40, $grade->grade);
+        $this->assertSame('Good', $grade->feedback);
+        $this->assertStringContainsString('Good', $this->page());
+
+        $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '', 'feedback' => 'Later']));
+        $this->assertNull($DB->get_field('vimipad_grade', 'grade', ['userid' => $this->student->id]));
+    }
+
+    /**
+     * A map handed back can be edited again.
+     */
+    public function test_reopening(): void {
+        global $DB;
+        $this->prepare();
+        $this->assertEquals(1, $DB->get_field('vimipad_workspace', 'locked', ['id' => $this->workspace->id]));
+        $this->assertTrue($this->send(['reopen' => 1]));
+        $this->assertEquals(0, $DB->get_field('vimipad_workspace', 'locked', ['id' => $this->workspace->id]));
+        $this->assertStringNotContainsString('name="reopen"', $this->page());
+    }
+
+    /**
+     * Without an AI service nothing is generated, and the page offers nothing.
+     */
+    public function test_without_ai_service(): void {
+        global $DB;
+        $this->prepare();
+        $this->assertTrue($this->send(['genai' => 1]));
+        $this->assertSame(0, $DB->count_records('vimipad_aifeedback'));
+        $this->assertStringNotContainsString('name="genai"', $this->page());
+    }
+
+    /**
+     * An accepted draft has to belong to the submission on the page.
+     */
+    public function test_ai_draft_of_another_submission(): void {
+        global $DB;
+        $this->prepare();
+        $draft = (new \mod_vimipad\local\service\ai_feedback_service())
+            ->store_draft((int) $this->snapshot()->id + 1000, (int) $this->teacher->id, 'Prompt', 'Draft', 'Service');
+        $before = $DB->get_records('vimipad_aifeedback');
+        try {
+            $this->send(['acceptai' => 1, 'aifeedbackid' => $draft, 'acceptedtext' => 'Taken']);
+        } catch (\moodle_exception $refused) {
+            unset($refused);
+        }
+        $this->assertEquals($before, $DB->get_records('vimipad_aifeedback'));
+    }
+
+    /**
+     * With a rubric or a marking guide the grade comes from there, never from a
+     * field sent along.
+     */
+    public function test_marking_guide(): void {
+        global $DB;
+        $this->prepare();
+        $this->getDataGenerator()->get_plugin_generator('gradingform_guide')
+            ->get_test_guide($this->context, 'mod_vimipad', 'submissions');
+        $this->assertFalse($this->send(['savegrade' => 1, 'grade' => '50', 'feedback' => 'Direct']));
+        $this->assertSame(0, $DB->count_records('vimipad_grade'));
+        $html = $this->page();
+        $this->assertStringContainsString(get_string('gradingmethod', 'mod_vimipad'), $html);
+        $this->assertStringContainsString('advancedgrading', $html);
+    }
+
+    /**
+     * What peers wrote is summed up for the grader.
+     */
+    public function test_peer_reviews(): void {
+        $this->prepare(['peerreviewmode' => 1]);
+        $peer = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $maps = $this->getDataGenerator()->get_plugin_generator('mod_vimipad');
+        $this->assertStringNotContainsString(get_string('peerreviewaggregate', 'mod_vimipad'), $this->page());
+        $maps->create_peer_review($this->snapshot(), (int) $peer->id, [
+            'status' => 1, 'score' => 0.6, 'reviewcomment' => 'Clear <u>map</u>',
+        ]);
+        $html = $this->page();
+        $this->assertStringContainsString(get_string('peerreviewaggregate', 'mod_vimipad'), $html);
+        $this->assertStringContainsString('60', $html);
+        $this->assertStringContainsString('Clear &lt;u&gt;map', $html);
     }
 }

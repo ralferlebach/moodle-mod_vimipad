@@ -43,7 +43,7 @@ GOOD = {
 class GuardTest(unittest.TestCase):
     """The decision for a set of answers from GitHub."""
 
-    def decide(self, change=None, requirements=None, commit=SHA):
+    def decide(self, change=None, requirements=None, commit=SHA, rehearsal=False):
         """Evaluate the good candidate after changing something about it."""
         state = copy.deepcopy(GOOD)
         if change:
@@ -62,7 +62,7 @@ class GuardTest(unittest.TestCase):
                 return [{"artifacts": [{"name": name} for name in names]}]
             return [state["tags"]]
 
-        return release_guard.evaluate(fetch, REPO, commit, requirements or REQUIREMENTS)
+        return release_guard.evaluate(fetch, REPO, commit, requirements or REQUIREMENTS, rehearsal)
 
     def refused(self, reason, change=None, **options):
         """Expect a refusal whose text names the reason."""
@@ -117,6 +117,27 @@ class GuardTest(unittest.TestCase):
         self.refused("carries no release tag", lambda s: s["tags"].pop(0))
         self.refused("carries no release tag", lambda s: s["tags"][0].update(name="playground"))
 
+    def test_a_workflow_without_the_core(self):
+        requirements = {**REQUIREMENTS, "without_core": ["browser.yml"]}
+
+        def change(state):
+            state["artifacts"][30] = []
+        self.assertEqual([], self.decide(change, requirements)[0])
+        # It still has to be green, and the others still have to name the commit.
+        self.refused("'Stories' is completed/failure",
+                     lambda s: s["jobs"][30][0].update(conclusion="failure"), requirements=requirements)
+        self.refused("names 0 mod_vimipad commits", lambda s: s["artifacts"].update({50: []}), requirements=requirements)
+        self.refused("no run names a mod_vimipad commit",
+                     requirements={**REQUIREMENTS, "without_core": ["browser.yml", "release.yml"]})
+
+    def test_a_rehearsal_forgives_the_missing_tag_and_nothing_else(self):
+        problems, evidence, core = self.decide(lambda s: s["tags"].pop(0), rehearsal=True)
+        self.assertEqual(([], CORE_SHA), (problems, core["commit"]))
+        self.assertIn("no release tag yet", evidence[-1])
+        self.refused("'Matrix 2' found 0 times", lambda s: s["jobs"][50].pop(1), rehearsal=True)
+        self.refused("different mod_vimipad commits",
+                     lambda s: s["artifacts"].update({30: ["vimipad-core-" + "e" * 40]}), rehearsal=True)
+
     def test_an_empty_list_or_a_short_commit(self):
         self.refused("list of required jobs is empty", requirements={"workflows": {}})
         self.refused("list of required jobs is empty", requirements={"workflows": {"release.yml": []}})
@@ -145,6 +166,7 @@ class GuardTest(unittest.TestCase):
             with open(output, encoding="utf-8") as handle:
                 self.assertEqual(f"core={CORE_SHA}\n", handle.read())
             self.assertEqual(1, release_guard.main([REPO, "b" * 40, path], fetch))
+            self.assertEqual(0, release_guard.main([REPO, SHA, path, "--rehearsal"], fetch))
             self.assertEqual(2, release_guard.main([], fetch))
 
 

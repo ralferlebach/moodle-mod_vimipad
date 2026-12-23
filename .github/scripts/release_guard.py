@@ -8,11 +8,15 @@ missing, still running, failed, cancelled, skipped or neutral is not a pass, and
 neither is any other green check the list does not mention.
 
 Plugins that depend on mod_vimipad also have to show which commit of it they were
-tested with: every required run leaves an empty artifact named vimipad-core-<sha>.
-All of them must name the same commit, and that commit must carry a release tag in
-the mod_vimipad repository, or the tested combination could not be installed.
+tested with: every required run leaves an artifact named vimipad-core-<sha>. All of
+them must name the same commit, and that commit must carry a release tag in the
+mod_vimipad repository, or the tested combination could not be installed. Workflows
+that do not use mod_vimipad at all are listed under "without_core".
 
-Usage: release_guard.py REPOSITORY COMMIT REQUIREMENTS [--output FILE]
+A rehearsal asks the same questions before any tag exists. It accepts a mod_vimipad
+commit without a tag, and says so. It never leads to a release.
+
+Usage: release_guard.py REPOSITORY COMMIT REQUIREMENTS [--rehearsal] [--output FILE]
 
 Needs the gh command line client with read access to actions. Prints the evidence
 and returns 0, or prints every reason against a release and returns 1.
@@ -76,7 +80,7 @@ def check_workflow(fetch, repository, commit, workflow, required):
     return problems, evidence, run["id"]
 
 
-def check_core(fetch, repository, core_repository, run_ids):
+def check_core(fetch, repository, core_repository, run_ids, rehearsal=False):
     """Find the one mod_vimipad commit all required runs were made with."""
     problems = []
     seen = {}
@@ -96,12 +100,14 @@ def check_core(fetch, repository, core_repository, run_ids):
     commit = next(iter(seen.values()))
     tags = collect(fetch(f"repos/{core_repository}/tags?per_page=100"), None)
     names = [tag["name"] for tag in tags if tag["commit"]["sha"] == commit and RELEASE_TAG.match(tag["name"])]
+    if not names and rehearsal:
+        return [], {"commit": commit, "tag": "(no release tag yet, needed for a release)"}
     if not names:
         return [f"mod_vimipad commit {commit} carries no release tag in {core_repository}"], None
     return [], {"commit": commit, "tag": sorted(names)[-1]}
 
 
-def evaluate(fetch, repository, commit, requirements):
+def evaluate(fetch, repository, commit, requirements, rehearsal=False):
     """Check everything and return problems, evidence and the core commit."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         return [f"'{commit}' is not a full commit id"], [], None
@@ -118,7 +124,8 @@ def evaluate(fetch, repository, commit, requirements):
 
     core = None
     if requirements.get("core_repository"):
-        found, core = check_core(fetch, repository, requirements["core_repository"], run_ids)
+        using_core = {name: number for name, number in run_ids.items() if name not in requirements.get("without_core", [])}
+        found, core = check_core(fetch, repository, requirements["core_repository"], using_core, rehearsal)
         problems += found
         if core:
             evidence.append(f"mod_vimipad {core['tag']} = {core['commit']}")
@@ -128,6 +135,8 @@ def evaluate(fetch, repository, commit, requirements):
 def main(arguments, fetch=gh_pages):
     """Run the check for the command line."""
     output = None
+    rehearsal = "--rehearsal" in arguments
+    arguments = [argument for argument in arguments if argument != "--rehearsal"]
     if "--output" in arguments:
         position = arguments.index("--output")
         output = arguments[position + 1]
@@ -139,7 +148,7 @@ def main(arguments, fetch=gh_pages):
     with open(path, encoding="utf-8") as handle:
         requirements = json.load(handle)
 
-    problems, evidence, core = evaluate(fetch, repository, commit, requirements)
+    problems, evidence, core = evaluate(fetch, repository, commit, requirements, rehearsal)
     for line in evidence:
         print(f"  ok   {line}")
     for line in problems:
@@ -150,7 +159,10 @@ def main(arguments, fetch=gh_pages):
     if output and core:
         with open(output, "a", encoding="utf-8") as handle:
             handle.write(f"core={core['commit']}\n")
-    print(f"Commit {commit} is qualified for a release.")
+    if rehearsal:
+        print(f"Rehearsal: commit {commit} has passed every required check. Nothing is released.")
+    else:
+        print(f"Commit {commit} is qualified for a release.")
     return 0
 
 

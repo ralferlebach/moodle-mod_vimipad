@@ -13,7 +13,13 @@
       "CI complete"
     ],
     "playwright.yml": [
-      "Browser stories"
+      "Browser stories / MOODLE_405_STABLE",
+      "Browser stories / MOODLE_503_STABLE"
+    ],
+    "security.yml": [
+      "npm audit",
+      "Workflow lint",
+      "Static rules"
     ]
   }
 }

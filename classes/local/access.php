@@ -225,7 +225,11 @@ class access {
     }
 
     /**
-     * Whether a user may read a workspace.
+     * Whether a user may read a workspace as it is now.
+     *
+     * This is about the current state of a map and everything that leads to it:
+     * elements, operations, revisions, positions, export. What was handed in for
+     * grading is a snapshot of its own and not covered here.
      *
      * @param stdClass $instance The vimipad instance.
      * @param context_module $context The module context.
@@ -246,13 +250,10 @@ class access {
             return (int) $workspace->userid === $userid || has_capability('mod/vimipad:grade', $context, $userid);
         }
         if (!empty($workspace->groupid)) {
-            if (self::can_view_group($instance, $context, (int) $workspace->groupid, $userid)) {
-                return true;
-            }
-            // Grading a map means seeing it. This covers what was handed in and
-            // nothing else: grading is not a general right to look at groups.
-            return !empty($workspace->submittedsnapshotid)
-                && has_capability('mod/vimipad:grade', $context, $userid);
+            // Being allowed to grade is no reason to see the current map of a
+            // group. Graders work on the snapshot that was handed in, which the
+            // grading tab reads by itself, so later edits stay with the group.
+            return self::can_view_group($instance, $context, (int) $workspace->groupid, $userid);
         }
         // The shared map belongs to everyone while the activity uses one. A
         // leftover from an earlier collaboration mode is for graders only.

@@ -20,6 +20,9 @@ Install the plugin in a Moodle site at `mod/vimipad` (from Moodle 5.1 on below `
 | Behat | moodle-plugin-ci behat --profile chrome |
 | Browser stories, accessibility | tests/playwright/README.md |
 | Static analysis | .github/phpstan/README.md |
+| PHP versions | phpcs --standard=PHPCompatibility --runtime-set testVersion 8.2-8.4 |
+| Security patterns | semgrep --config .github/semgrep/moodle.yaml, and its test: semgrep --test --config … moodle.php |
+| Load | tests/load/README.md |
 | Workflows | actionlint, zizmor, python3 -m unittest discover -s .github/scripts |
 
 A skipped test is not a passed test. A bug fix comes with a test that fails without the fix. Every
@@ -32,8 +35,8 @@ What the pipelines do
 |---|---|---|
 | moodle-ci.yml | development and pull requests to it | quick feedback on all supported Moodle versions |
 | moodle-release.yml | main and pull requests to it | qualifies the state that may be released |
-| playwright.yml | main, weekly, by hand | user stories in a real browser |
-| security.yml | changes and weekly | npm audit, workflow checks, CodeQL, Scorecard |
+| playwright.yml | development, main, weekly, by hand | user stories in a real browser, on Moodle 4.5 and 5.3 |
+| security.yml | changes and weekly | npm audit, workflow checks, Semgrep, PHPCompatibility, CodeQL, Scorecard (main only) |
 | release-artefact.yml | version tags, by hand | builds, checks and publishes the release ZIP |
 
 PHP 8.1 and older are not tested. A tagged release needs every check listed in
@@ -43,7 +46,16 @@ skipped or neutral check stops it. A ZIP built by hand, without a tag, is a tria
 Coverage
 --------
 
-Coverage is measured on Moodle 4.5 with PHP 8.3 and kept as an artefact of the run, separately for
-PHP and JavaScript. `tests/coverage.php` lists what counts, files without any test included. PHP is
-measured by lines. The upload to Coveralls starts once the maintainer has registered the repository
-there and set the variable `COVERALLS_ENABLED` to `true`.
+Coverage is measured on Moodle 4.5 with PHP 8.3, for PHP and JavaScript apart and for lines and
+branches apart, and kept as an artefact of the run. `.github/scripts/coverage.sh` measures PHP: lines
+as PHPUnit counts them, for the code a test names in `@covers`, and branches as Xdebug counts them, for
+all code a test runs. Files without any test count as well. Pages such as view.php are not part of the
+branches, because loading them would run them; browser stories go through them.
+
+`.github/scripts/coverage_check.py` reads the reports. A missing or empty report, one from another
+commit, and one that leaves out a file of the plugin are errors. The floors in `.github/coverage.json`
+are what the last build reached. They only warn while `confirmed` is `false`; setting it to `true` is up
+to the maintainer. Raise a floor when the coverage has grown, never lower one to get a build through.
+
+The upload to Coveralls starts once the maintainer has registered the repository there and set the
+variable `COVERALLS_ENABLED` to `true`.

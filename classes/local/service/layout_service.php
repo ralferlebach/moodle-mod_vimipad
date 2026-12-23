@@ -62,38 +62,83 @@ class layout_service {
         string $mode = 'replace',
         array $pinnedstableids = []
     ): void {
-        \mod_vimipad\local\policy\limits::check_bytes(
-            $layoutjson,
-            \mod_vimipad\local\policy\limits::MAX_LAYOUT_BYTES,
-            'layout'
-        );
-        \mod_vimipad\local\policy\limits::check_bytes(
-            $viewportjson,
-            \mod_vimipad\local\policy\limits::MAX_LAYOUT_BYTES,
-            'viewport'
-        );
-        // Enforce the structural layout/viewport schema at the service boundary,
-        // so every caller (external endpoint AND import path) is validated, not
-        // just the external endpoint.
-        \mod_vimipad\local\policy\layout_policy::validate_layout($layoutjson);
-        \mod_vimipad\local\policy\layout_policy::validate_viewport($viewportjson);
-        $lockfactory = \core\lock\lock_config::get_lock_factory('mod_vimipad_layout');
-        $lock = $lockfactory->get_lock($workspaceid . ':' . $profile, 5);
-
-        if (!$lock) {
-            // Fail closed: an unserialized write is exactly what the lock is
-            // there to prevent (lost read-merge-write updates).
-            throw new \moodle_exception('error:layoutbusy', 'mod_vimipad');
-        }
+        self::assert_valid($layoutjson, $viewportjson);
+        $lock = self::acquire_lock($workspaceid, $profile);
         try {
-            $this->write($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+            $this->save_locked($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
         } finally {
             $lock->release();
         }
     }
 
     /**
-     * Read-merge-write of the layout row (call site holds the lock).
+     * Take the lock that serialises writes to one layout.
+     *
+     * Whoever also needs the write lock of the map takes that one first.
+     *
+     * @param int $workspaceid The workspace id.
+     * @param string $profile The diagram profile.
+     * @return \core\lock\lock
+     * @throws \moodle_exception If the layout is being written and the lock times out.
+     */
+    public static function acquire_lock(int $workspaceid, string $profile): \core\lock\lock {
+        $lock = \core\lock\lock_config::get_lock_factory('mod_vimipad_layout')->get_lock($workspaceid . ':' . $profile, 5);
+        if (!$lock) {
+            // Fail closed: an unserialized write is exactly what the lock is
+            // there to prevent (lost read-merge-write updates).
+            throw new \moodle_exception('error:layoutbusy', 'mod_vimipad');
+        }
+        return $lock;
+    }
+
+    /**
+     * Store a layout while the caller holds the lock from {@see acquire_lock()}.
+     *
+     * For writes that must commit together with something else: the lock has to
+     * outlast the transaction, or another writer would read the old layout.
+     *
+     * @param int $workspaceid The workspace id.
+     * @param string $profile The diagram profile.
+     * @param string $layoutjson The layout JSON payload (full, or a patch in merge mode).
+     * @param string $viewportjson The viewport JSON payload.
+     * @param int $userid The acting user id.
+     * @param string $mode 'replace' or 'merge'.
+     * @param array $pinnedstableids Node stable ids to pin to their stored geometry.
+     * @return void
+     * @throws \moodle_exception If the layout is too large or malformed.
+     */
+    public function save_locked(
+        int $workspaceid,
+        string $profile,
+        string $layoutjson,
+        string $viewportjson,
+        int $userid,
+        string $mode,
+        array $pinnedstableids = []
+    ): void {
+        self::assert_valid($layoutjson, $viewportjson);
+        $this->write($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+    }
+
+    /**
+     * Check size and structure of a layout, so every caller (web service and
+     * import) is held to the same rules.
+     *
+     * @param string $layoutjson The layout JSON payload.
+     * @param string $viewportjson The viewport JSON payload.
+     * @return void
+     * @throws \moodle_exception If the layout is too large or malformed.
+     */
+    public static function assert_valid(string $layoutjson, string $viewportjson = ''): void {
+        $max = \mod_vimipad\local\policy\limits::MAX_LAYOUT_BYTES;
+        \mod_vimipad\local\policy\limits::check_bytes($layoutjson, $max, 'layout');
+        \mod_vimipad\local\policy\limits::check_bytes($viewportjson, $max, 'viewport');
+        \mod_vimipad\local\policy\layout_policy::validate_layout($layoutjson);
+        \mod_vimipad\local\policy\layout_policy::validate_viewport($viewportjson);
+    }
+
+    /**
+     * Read-merge-write of the layout row (the caller holds the lock).
      *
      * @param int $workspaceid The workspace id.
      * @param string $profile The diagram profile.

@@ -25,11 +25,11 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadform_flow';
-$plugin->version   = 2026122300;
+$plugin->version   = 2026122301;
 $plugin->requires  = 2024100700;   // Moodle 4.5.0.
 $plugin->maturity  = MATURITY_ALPHA;
 $plugin->release   = '1.1.0-dev';
 $plugin->dependencies = [
     // Ships with this core release (typed flow relations).
-    'mod_vimipad' => 2026122300,
+    'mod_vimipad' => 2026122301,
 ];

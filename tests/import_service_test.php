@@ -278,4 +278,45 @@ final class import_service_test extends \advanced_testcase {
         $this->assertSame(111, $stored['pos'][$newnode->stableid]['x']);
         $this->assertSame(222, $stored['pos'][$newnode->stableid]['y']);
     }
+
+    /**
+     * Whatever is no element, or belongs to nothing, is left out. The rest arrives
+     * complete.
+     */
+    public function test_stray_entries_are_left_out(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $workspace = $this->make_workspace((int) $instance->id, 2);
+        $counts = (new import_service())->import_json(json_encode([
+            'generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
+                'nodes' => ['stray', ['stableid' => 'a', 'label' => 'A'], ['stableid' => 'b', 'label' => 'B', 'type' => 'concept']],
+                'relations' => [
+                    5,
+                    ['sourceid' => 'a', 'targetid' => 'ghost'],
+                    ['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to',
+                        'direction' => '1', 'metadatajson' => '{}'],
+                ],
+                'containers' => [null, ['stableid' => 'c', 'label' => 'Box'], ['stableid' => 'd', 'label' => 'Inner']],
+                'memberships' => [
+                    'x',
+                    ['containerstableid' => 'ghost', 'itemtype' => 'node', 'itemstableid' => 'a'],
+                    ['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'ghost'],
+                    ['containerstableid' => 'c', 'itemtype' => 'user', 'itemstableid' => 'a'],
+                    ['containerstableid' => 'c', 'itemtype' => 'relation', 'itemstableid' => 'r',
+                        'role' => 'main', 'sortorder' => 4],
+                    ['containerstableid' => 'c', 'itemtype' => 'container', 'itemstableid' => 'd'],
+                ],
+            ],
+        ]), $workspace, 2);
+        $this->assertSame([2, 1, 2, 2], array_values(array_intersect_key(
+            $counts,
+            array_flip(['nodes', 'relations', 'containers', 'memberships'])
+        )));
+        $this->assertSame(2, $DB->count_records('vimipad_node', ['workspaceid' => $workspace->id]));
+        $member = $DB->get_record('vimipad_membership', ['itemtype' => 'relation']);
+        $this->assertSame(['main', '4'], [$member->role, (string) $member->sortorder]);
+    }
 }

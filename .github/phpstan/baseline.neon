@@ -135,12 +135,6 @@ parameters:
 		-
 			message: '#^Variable \$result might not be defined\.$#'
 			identifier: variable.undefined
-			count: 1
-			path: ../../classes/local/service/import_service.php
-
-		-
-			message: '#^Variable \$result might not be defined\.$#'
-			identifier: variable.undefined
 			count: 2
 			path: ../../classes/local/service/operation_service.php
 

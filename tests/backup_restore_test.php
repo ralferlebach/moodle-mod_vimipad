@@ -298,4 +298,75 @@ final class backup_restore_test extends \advanced_testcase {
 
         $this->assertSame(0, $DB->count_records('vimipad_workspace', ['vimipadid' => $newinstance->id]));
     }
+
+    /**
+     * The submission of a group comes back with its group, its members and its grade.
+     */
+    public function test_group_submission_survives(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $instance = $gen->create_module('vimipad', [
+            'course' => $course->id, 'collaborationmode' => 1, 'groupmode' => SEPARATEGROUPS, 'grade' => 100,
+        ]);
+        $context = \context_module::instance($instance->cmid);
+        $group = $gen->create_group(['courseid' => $course->id, 'name' => 'Otters']);
+        $members = [];
+        foreach ([1, 2] as $number) {
+            $members[$number] = (int) $gen->create_and_enrol($course, 'student')->id;
+            $gen->create_group_member(['groupid' => $group->id, 'userid' => $members[$number]]);
+        }
+        $service = new \mod_vimipad\local\service\workspace_service();
+        $workspace = $service->get_or_create_for_group($instance, (int) $group->id);
+        (new \mod_vimipad\local\service\import_service())->import_json(json_encode([
+            'generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
+                'nodes' => [['stableid' => 'a', 'label' => 'A'], ['stableid' => 'b', 'label' => 'B']],
+                'relations' => [['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to']],
+                'containers' => [['stableid' => 'c', 'label' => 'Box', 'geometryjson' => '{"x":0,"y":0,"w":300,"h":200}']],
+                'memberships' => [['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'a']],
+                'layout' => ['v' => 1, 'pos' => ['a' => ['x' => 10, 'y' => 20]], 'size' => ['a' => ['w' => 90, 'h' => 40]]],
+            ],
+        ]), $workspace, $members[1]);
+        $snapshot = (new \mod_vimipad\local\service\snapshot_service())
+            ->create_submission(
+                $instance,
+                $service->find_for_group($instance, (int) $group->id),
+                $context,
+                $members[1]
+            )['snapshot'];
+        (new \mod_vimipad\local\service\grading_service())->save_grade(
+            $instance,
+            $service->find_for_group($instance, (int) $group->id),
+            (int) $snapshot->id,
+            70.0,
+            'Well done',
+            FORMAT_PLAIN,
+            2
+        );
+
+        $newcourseid = $this->backup_and_restore($course, true);
+        $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
+        $newgroup = $DB->get_record('groups', ['courseid' => $newcourseid, 'name' => 'Otters'], '*', MUST_EXIST);
+        $newworkspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $restored->id], '*', MUST_EXIST);
+        $this->assertEquals($newgroup->id, $newworkspace->groupid);
+        $this->assertNull($newworkspace->userid);
+        $newsnapshot = $DB->get_record('vimipad_snapshot', ['workspaceid' => $newworkspace->id], '*', MUST_EXIST);
+        $this->assertEquals($newsnapshot->id, $newworkspace->submittedsnapshotid);
+        $this->assertEqualsCanonicalizing($members, array_map('intval', json_decode($newsnapshot->cohortjson, true)));
+        $grades = $DB->get_records('vimipad_grade', ['vimipadid' => $restored->id]);
+        $this->assertEqualsCanonicalizing($members, array_map('intval', array_column($grades, 'userid')));
+        foreach ($grades as $grade) {
+            $this->assertEquals([70, 'Well done', $newsnapshot->id], [$grade->grade, $grade->feedback, $grade->snapshotid]);
+        }
+        // The map itself is the same, positions, sizes and memberships included.
+        $value = function (int $id): array {
+            $map = \mod_vimipad\api\map::current_value($id, 'conceptmap');
+            unset($map['metadata']);
+            return json_decode(json_encode($map), true);
+        };
+        $this->assertEquals($value((int) $workspace->id), $value((int) $newworkspace->id));
+        $this->assertCount(1, $value((int) $newworkspace->id)['memberships']);
+    }
 }

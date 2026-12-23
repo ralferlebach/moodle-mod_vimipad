@@ -56,6 +56,42 @@ jobs:
           actionlint -ignore 'SC2016' -ignore 'SC2129' -ignore 'SC2001'
           zizmor --offline --min-severity medium .github/workflows
 
+  rules:
+    name: "Static rules"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The own rules know how data enters and leaves a Moodle plugin. They are tried
+      # on examples first, so that a rule that finds nothing any more is noticed.
+      - name: Semgrep
+        run: |
+          pipx install semgrep==1.190.0
+          export SEMGREP_SEND_METRICS=off
+          semgrep --test --config .github/semgrep/moodle.yaml .github/semgrep/moodle.php
+          semgrep --error --config .github/semgrep/moodle.yaml --exclude tests --exclude .github .
+          semgrep --error --exclude .github/semgrep --config p/php --config p/security-audit --config p/secrets \
+            --config p/javascript --config p/typescript --config p/react .
+      # Finds functions and syntax missing in, or deprecated by, a PHP version the
+      # plugin supports. The first call is the control: it has to find something.
+      - name: PHPCompatibility
+        run: |
+          mkdir "$RUNNER_TEMP/compat"
+          composer require --working-dir="$RUNNER_TEMP/compat" --no-interaction --no-progress --no-plugins \
+            phpcompatibility/php-compatibility:10.0.0-alpha3 phpcsstandards/phpcsutils:1.2.3 \
+            squizlabs/php_codesniffer:4.0.4
+          vendor="$RUNNER_TEMP/compat/vendor"
+          phpcs=("$vendor/bin/phpcs" --standard=PHPCompatibility --extensions=php --ignore='*/node_modules/*'
+            --runtime-set testVersion 8.2-8.4
+            --runtime-set installed_paths "$vendor/phpcompatibility/php-compatibility,$vendor/phpcsstandards/phpcsutils")
+          printf '<?php\narray_find([1], fn($x) => $x);\n' > "$RUNNER_TEMP/control.php"
+          if "${phpcs[@]}" "$RUNNER_TEMP/control.php"; then
+            echo "::error::PHPCompatibility missed the control."
+            exit 1
+          fi
+          "${phpcs[@]}" .
+
   codeql:
     name: "CodeQL"
     runs-on: ubuntu-24.04

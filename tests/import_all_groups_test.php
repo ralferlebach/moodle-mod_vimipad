@@ -254,6 +254,198 @@ final class import_all_groups_test extends \advanced_testcase {
     }
 
     /**
+     * The whole stored state of the maps, for a comparison before and after.
+     *
+     * @return array
+     */
+    private function stored_state(): array {
+        global $DB;
+        $state = [];
+        $tables = [
+            'vimipad_node', 'vimipad_relation', 'vimipad_container', 'vimipad_membership',
+            'vimipad_operation', 'vimipad_layout', 'vimipad_layouthist',
+        ];
+        foreach ($tables as $table) {
+            $state[$table] = $DB->get_records($table, null, 'id');
+        }
+        $state['revisions'] = $DB->get_records_menu('vimipad_workspace', null, 'id', 'id, currentrevision');
+        return $state;
+    }
+
+    /**
+     * If the positions of one group cannot be written, no group is changed and
+     * the call says so. The same call works later and imports once, not twice.
+     *
+     * @dataProvider mode_provider
+     * @param string $mode The import mode.
+     * @param string[] $expected The labels in group A after the repeated call.
+     */
+    public function test_a_busy_layout_changes_nothing(string $mode, array $expected): void {
+        global $CFG;
+        $this->preventResetByRollback();
+        $this->prepare();
+        // This lock type also refuses a second lock from the same request.
+        $CFG->lock_factory = '\\core\\lock\\db_record_lock_factory';
+        $service = new workspace_service();
+        $a = $service->find_for_group($this->instance, (int) $this->groups['A']->id);
+        $b = $service->find_for_group($this->instance, (int) $this->groups['B']->id);
+        $document = $this->template();
+        $before = $this->stored_state();
+
+        $lock = local\service\layout_service::acquire_lock((int) $b->id, 'conceptmap');
+        try {
+            (new import_service())->import_into_many($document, [$a, $b], 2, $mode);
+            $this->fail('The import must not report success.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:layoutbusy', $e->errorcode);
+        } finally {
+            $lock->release();
+        }
+        $this->assertEquals($before, $this->stored_state());
+
+        (new import_service())->import_into_many($document, [$a, $b], 2, $mode);
+        $this->assertSame($expected, $this->labels('A'));
+    }
+
+    /**
+     * The import modes with the labels group A has afterwards.
+     *
+     * @return array[]
+     */
+    public static function mode_provider(): array {
+        return [
+            'append' => ['append', ['Old A', 'Second', 'Second', 'Template']],
+            'replace' => ['replace', ['Second', 'Template']],
+        ];
+    }
+
+    /**
+     * A failure after the elements of a map were written takes them back as well,
+     * together with the group that was already complete.
+     */
+    public function test_a_failing_layout_write_undoes_the_elements(): void {
+        global $DB;
+        $this->preventResetByRollback();
+        $this->prepare();
+        $service = new workspace_service();
+        $a = $service->find_for_group($this->instance, (int) $this->groups['A']->id);
+        $b = $service->find_for_group($this->instance, (int) $this->groups['B']->id);
+        $layouts = new class ((int) $b->id) extends local\service\layout_service {
+            /** @var int[] The number of nodes the failing map had when its layout was written. */
+            public array $nodes = [];
+
+            /**
+             * Constructor.
+             *
+             * @param int $failing The workspace whose layout cannot be written.
+             */
+            public function __construct(
+                /** @var int The workspace whose layout cannot be written. */
+                private int $failing
+            ) {
+            }
+
+            #[\Override]
+            public function save_locked(
+                int $workspaceid,
+                string $profile,
+                string $layoutjson,
+                string $viewportjson,
+                int $userid,
+                string $mode,
+                array $pinnedstableids = []
+            ): void {
+                global $DB;
+                parent::save_locked($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+                $this->nodes[$workspaceid] = $DB->count_records('vimipad_node', ['workspaceid' => $workspaceid, 'deleted' => 0]);
+                if ($workspaceid === $this->failing) {
+                    throw new \dml_write_exception('disk full');
+                }
+            }
+        };
+        $before = $this->stored_state();
+        try {
+            (new import_service($layouts))->import_into_many($this->template(), [$a, $b], 2, 'append');
+            $this->fail('The import must not report success.');
+        } catch (\dml_write_exception $e) {
+            // Both maps had their new elements by then.
+            $this->assertSame([(int) $a->id => 4, (int) $b->id => 4], $layouts->nodes);
+        }
+        // The template has a map of its own, which is none of the import's business.
+        $after = $this->stored_state();
+        foreach ([(int) $a->id, (int) $b->id] as $id) {
+            $this->assertSame($before['revisions'][$id], $after['revisions'][$id]);
+            foreach (['vimipad_node', 'vimipad_operation', 'vimipad_layout', 'vimipad_layouthist'] as $table) {
+                $mine = fn(array $rows): array => array_filter($rows, fn($row): bool => (int) $row->workspaceid === $id);
+                $this->assertEquals($mine($before[$table]), $mine($after[$table]), $table);
+            }
+        }
+    }
+
+    /**
+     * Appending keeps the positions and sizes a group has and adds those of the
+     * document, for one map and for all groups alike.
+     */
+    public function test_append_brings_the_whole_layout(): void {
+        $this->prepare();
+        $document = $this->template();
+        $before = $this->map('A')['layout'];
+        import_map_all_groups::execute((int) $this->instance->cmid, $document);
+        $after = $this->map('A')['layout'];
+        $this->assertCount(2, $before['pos']);
+        $this->assertCount(4, $after['pos']);
+        $this->assertEquals($before['pos'], array_intersect_key($after['pos'], $before['pos']));
+        $this->assertEquals([['w' => 240, 'h' => 120], ['w' => 240, 'h' => 120]], array_values($after['size']));
+
+        // The single import places the same elements in the same way.
+        $single = $this->getDataGenerator()->create_module('vimipad', ['course' => $this->course->id]);
+        $workspace = $this->getDataGenerator()->get_plugin_generator('mod_vimipad')->create_workspace($single, 2);
+        (new import_service())->import_json($document, $workspace, 2);
+        global $DB;
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspace->id]);
+        $alone = (new snapshot_service())->build_normalized($workspace, 'conceptmap')['layout'];
+        $added = array_diff_key($after['pos'], $before['pos']);
+        $this->assertEqualsCanonicalizing(array_values($alone['pos']), array_values($added));
+    }
+
+    /**
+     * A layout that cannot be used is refused instead of being left out.
+     */
+    public function test_broken_layout_is_refused(): void {
+        $this->prepare();
+        $good = json_decode($this->template(), true);
+        $xml = $this->template('xml');
+        $before = $this->stored_state();
+        $documents = [];
+        $broken = ['text', ['pos' => 'text'], ['pos' => ['n' => ['x' => 1]]], ['other' => ['x' => 1, 'y' => 1], 'v' => 1]];
+        foreach ($broken as $layout) {
+            $documents[] = json_encode(['data' => ['layout' => $layout] + $good['data']] + $good);
+        }
+        $documents[] = preg_replace('~<layout>.*?</layout>~s', '<layout>{broken</layout>', $xml);
+        foreach ($documents as $document) {
+            try {
+                import_map_all_groups::execute((int) $this->instance->cmid, $document);
+                $this->fail('Accepted: ' . $document);
+            } catch (\moodle_exception $e) {
+                $this->assertContains($e->errorcode, ['error:invalidlayout', 'error:importformat']);
+            }
+        }
+        $this->assertEquals($before, $this->stored_state());
+        $this->assertNull($this->map('C'));
+    }
+
+    /**
+     * The oldest exports hold positions without an envelope.
+     */
+    public function test_bare_positions_are_read(): void {
+        $this->prepare();
+        $document = json_decode($this->template(), true);
+        $document['data']['layout'] = $document['data']['layout']['pos'];
+        import_map_all_groups::execute((int) $this->instance->cmid, json_encode($document), 'replace');
+        $this->assertCount(2, $this->map('A')['layout']['pos']);
+    }
+
+    /**
      * Submitted maps are named before anything happens.
      */
     public function test_submitted_groups_are_named(): void {

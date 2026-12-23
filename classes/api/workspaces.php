@@ -64,7 +64,13 @@ class workspaces {
         $params = ['vimipadid' => (int) $instance->id];
         switch ((int) $instance->collaborationmode) {
             case workspace_service::MODE_GROUP:
-                $groups = access::viewable_groups($instance, $context, $userid);
+                // Only groups that take part in the activity. The activity itself
+                // lets members of any other group keep the map they once had; that
+                // is no reason to show it elsewhere.
+                $groups = array_intersect_key(
+                    access::viewable_groups($instance, $context, $userid),
+                    access::eligible_groups($context)
+                );
                 if (empty($groups)) {
                     return [];
                 }
@@ -103,7 +109,7 @@ class workspaces {
     }
 
     /**
-     * Whether a user may look at one map, by the rules of its activity.
+     * Whether a user may look at one map: whether {@see viewable()} lists it.
      *
      * @param int $workspaceid The workspace id.
      * @param int $userid The user.
@@ -112,12 +118,11 @@ class workspaces {
     public static function can_view(int $workspaceid, int $userid): bool {
         global $DB;
 
-        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspaceid]);
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspaceid], 'id, vimipadid');
         if (!$workspace) {
             return false;
         }
-        $instance = $DB->get_record('vimipad', ['id' => $workspace->vimipadid], '*', MUST_EXIST);
-        $cm = get_coursemodule_from_instance('vimipad', (int) $instance->id, (int) $instance->course, false, MUST_EXIST);
-        return access::can_view_workspace($instance, \context_module::instance($cm->id), $workspace, $userid);
+        $cm = get_coursemodule_from_instance('vimipad', (int) $workspace->vimipadid, 0, false, IGNORE_MISSING);
+        return $cm && in_array($workspaceid, array_column(self::viewable((int) $cm->id, $userid), 'id'), true);
     }
 }

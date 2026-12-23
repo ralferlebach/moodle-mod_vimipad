@@ -142,6 +142,41 @@ test.describe('mod_vimipad - Teacher stories', () => {
         await learner.context().close();
         await teacher.context().close();
     });
+
+    // T3: whatever a learner calls a concept, it stays text on the grading page. The
+    // menu of an annotation once took such a label as markup.
+    test('T3 - a label with a script in it does nothing on the grading page', async ({browser}) => {
+        const hostile = '</option></select><img src="x" onerror="window.vimiattack = 1">';
+        const cmid = Number(new URLSearchParams(env.gradedPath.split('?')[1]).get('id'));
+        const learner = await (await browser.newContext()).newPage();
+        await login(learner, env.baseURL, env.userB);
+        await openEditor(learner, env.baseURL, env.gradedPath);
+        const state = await callService<{workspaceid: number; revision: number}>(
+            learner, 'mod_vimipad_get_workspace', {cmid}
+        );
+        const added = await callService(learner, 'mod_vimipad_apply_operation', {
+            cmid, workspaceid: state.data!.workspaceid, baserevision: state.data!.revision,
+            operationtype: 'node_create', payloadjson: JSON.stringify({type: 'concept', label: hostile}),
+        });
+        expect(added.errorcode).toBeUndefined();
+        await openTab(learner, env.baseURL, env.gradedPath, {tab: 'journal'});
+        await learner.getByRole('button', {name: 'Submit for grading'}).click();
+        await expect(learner.getByText('Submitted for grading.').first()).toBeVisible();
+
+        const teacher = await (await browser.newContext()).newPage();
+        await login(teacher, env.baseURL, env.teacher);
+        await openTab(teacher, env.baseURL, env.gradedPath, {tab: 'grade'});
+        await teacher.getByRole('row', {name: new RegExp(env.userB.fullname)})
+            .getByRole('link', {name: 'View and grade'}).click();
+        const menu = teacher.locator('#vimipad-annotation-target');
+        await expect(menu.locator('option')).toHaveCount(2);
+        await expect(menu.locator('option').nth(1)).toHaveText(`Concept: ${hostile}`);
+        await expect(teacher.locator('img[src="x"]')).toHaveCount(0);
+        expect(await teacher.evaluate(() => (window as unknown as {vimiattack?: number}).vimiattack)).toBeUndefined();
+
+        await learner.context().close();
+        await teacher.context().close();
+    });
 });
 
 test.describe('mod_vimipad - Student stories', () => {

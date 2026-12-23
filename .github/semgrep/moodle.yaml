@@ -1,0 +1,248 @@
+# Taint rules for the ways data enters and leaves a Moodle plugin. The public PHP
+# rules do not know required_param(), $DB or the web service layer.
+# Test: semgrep --test --config moodle.yaml moodle.php
+rules:
+  - id: moodle-sql-injection
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: Text from the request reaches SQL. Use placeholders and the parameter array.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|BOOL|FLOAT|ALPHA|ALPHANUM|ALPHAEXT|ALPHANUMEXT|SEQUENCE|COMPONENT|SHORTNAME|PLUGIN)$).*
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: file_get_contents('php://input')
+      - patterns:
+          - pattern-inside: |
+              class $C extends external_api { ... }
+          - pattern-inside: |
+              function execute(..., $ARG, ...) { ... }
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - pattern: (int) $X
+      - pattern: (float) $X
+      - pattern: (bool) $X
+      - pattern: intval(...)
+      - pattern: count(...)
+      - pattern: $DB->get_in_or_equal(...)
+      - pattern: clean_param($X, PARAM_INT)
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB->$METHOD($SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(execute|get_\w+_sql|count_records_sql|record_exists_sql)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern: $DB->$METHOD($TABLE, $SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^\w+_select$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern: $DB->$METHOD($TABLE, $FIELD, $SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_field_select|get_fieldset_select)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern: $DB->set_field_select($TABLE, $FIELD, $VALUE, $SQL, ...)
+          - focus-metavariable: $SQL
+  - id: moodle-cross-site-scripting
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: Text from the request reaches the page. Escape it with s(), format_string() or format_text().
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|BOOL|FLOAT|ALPHA|ALPHANUM|ALPHAEXT|ALPHANUMEXT|SEQUENCE|COMPONENT|SHORTNAME|PLUGIN)$).*
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: file_get_contents('php://input')
+      - patterns:
+          - pattern-inside: |
+              class $C extends external_api { ... }
+          - pattern-inside: |
+              function execute(..., $ARG, ...) { ... }
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - pattern: s(...)
+      - pattern: p(...)
+      - pattern: format_string(...)
+      - pattern: format_text(...)
+      - pattern: htmlspecialchars(...)
+      - pattern: clean_text(...)
+      - pattern: json_encode(...)
+      - pattern: (int) $X
+      - pattern: (float) $X
+      - pattern: new moodle_url(...)
+      - pattern: get_string(...)
+      - pattern: $OUTPUT->render_from_template(...)
+    pattern-sinks:
+      - pattern: echo $X;
+      - patterns:
+          - pattern-either:
+              - pattern: html_writer::tag($TAG, $HTML, ...)
+              - pattern: html_writer::div($HTML, ...)
+              - pattern: html_writer::span($HTML, ...)
+              - pattern: html_writer::link($URL, $HTML, ...)
+          - focus-metavariable: $HTML
+  - id: moodle-path-or-code
+    mode: taint
+    languages: [php]
+    severity: ERROR
+    message: Text from the request chooses a file, a class or a command.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|BOOL|FLOAT|ALPHA|ALPHANUM|ALPHAEXT|ALPHANUMEXT|SEQUENCE|COMPONENT|SHORTNAME|PLUGIN)$).*
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: file_get_contents('php://input')
+      - patterns:
+          - pattern-inside: |
+              class $C extends external_api { ... }
+          - pattern-inside: |
+              function execute(..., $ARG, ...) { ... }
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - pattern: (int) $X
+      - pattern: (float) $X
+      - pattern: (bool) $X
+      - pattern: intval(...)
+      - pattern: count(...)
+      - pattern: $DB->get_in_or_equal(...)
+      - pattern: clean_param($X, PARAM_INT)
+    pattern-sinks:
+      - pattern: include $X;
+      - pattern: include_once $X;
+      - pattern: require $X;
+      - pattern: require_once $X;
+      - pattern: fopen($X, ...)
+      - pattern: file_get_contents($X, ...)
+      - pattern: file_put_contents($X, ...)
+      - pattern: unlink($X)
+      - pattern: readfile($X)
+      - pattern: exec($X, ...)
+      - pattern: shell_exec($X)
+      - pattern: passthru($X, ...)
+      - pattern: proc_open($X, ...)
+      - pattern: eval($X)
+      - pattern: unserialize($X, ...)
+      - patterns:
+          - pattern: new $X(...)
+          - metavariable-regex:
+              metavariable: $X
+              regex: ^\$
+          - focus-metavariable: $X
+      - pattern: call_user_func($X, ...)
+  - id: moodle-open-redirect
+    mode: taint
+    languages: [php]
+    severity: WARNING
+    message: Text from the request chooses where to go. Use PARAM_LOCALURL.
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|BOOL|FLOAT|ALPHA|ALPHANUM|ALPHAEXT|ALPHANUMEXT|SEQUENCE|COMPONENT|SHORTNAME|PLUGIN)$).*
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: file_get_contents('php://input')
+      - patterns:
+          - pattern-inside: |
+              class $C extends external_api { ... }
+          - pattern-inside: |
+              function execute(..., $ARG, ...) { ... }
+          - focus-metavariable: $ARG
+    pattern-sanitizers:
+      - pattern: (int) $X
+      - patterns:
+          - pattern: new moodle_url("$PATH", ...)
+    pattern-sinks:
+      - patterns:
+          - pattern: redirect($URL, ...)
+          - focus-metavariable: $URL
+  - id: moodle-external-without-context
+    languages: [php]
+    severity: ERROR
+    message: A web service function has to validate its context before anything else.
+    patterns:
+      - pattern-inside: |
+          class $C extends external_api { ... }
+      - pattern: |
+          public static function execute(...) { ... }
+      - pattern-not: |
+          public static function execute(...) { ... self::validate_context(...); ... }
+      - pattern-not: |
+          public static function execute(...) { ... helper::validate_workspace_for_edit(...); ... }
+      - pattern-not: |
+          public static function execute(...) { ... $CTX = helper::validate_workspace_for_edit(...); ... }
+      - pattern-not: |
+          public static function execute(...) { ... helper::validate_workspace_for_read(...); ... }
+      - pattern-not: |
+          public static function execute(...) { ... $CTX = helper::validate_workspace_for_read(...); ... }
+      - pattern-not: |
+          public static function execute(...) { ... [...] = helper::consensus_context(...); ... }
+  - id: moodle-write-without-sesskey
+    languages: [php]
+    severity: ERROR
+    message: A page that changes data has to check the sesskey first.
+    patterns:
+      - pattern-either:
+          - pattern: |
+              require_login(...);
+              ...
+              $DB->$WRITE(...);
+          - pattern: |
+              require_login(...);
+              ...
+              if ($COND) { ... $DB->$WRITE(...); ... }
+      - metavariable-regex: {metavariable: $WRITE, regex: ^(insert_record|insert_records|update_record|set_field|set_field_select|delete_records|delete_records_select|execute)$}
+      - pattern-not: |
+          require_login(...);
+          ...
+          if (<... confirm_sesskey() ...>) { ... }
+      - pattern-not: |
+          require_login(...);
+          ...
+          if ($COND) { ... require_sesskey(); ... }
+      - pattern-not: |
+          require_login(...);
+          ...
+          require_sesskey();
+          ...

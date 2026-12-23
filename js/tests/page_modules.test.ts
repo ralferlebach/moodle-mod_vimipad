@@ -1,0 +1,159 @@
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * The page modules around the editor bundle: what they load and what they hand over.
+ *
+ * @package    mod_vimipad
+ * @copyright  2026 Ralf Erlebach
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+
+import {readFileSync} from 'fs';
+
+const strings = jest.fn();
+const ajax = jest.fn();
+const exception = jest.fn();
+jest.mock('core/str', () => ({get_strings: (requests: unknown) => strings(requests)}), {virtual: true});
+jest.mock('core/ajax', () => ({call: (requests: unknown) => ajax(requests)}), {virtual: true});
+jest.mock('core/notification', () => ({__esModule: true, default: {exception: (e: Error) => exception(e)}}), {virtual: true});
+
+// @ts-expect-error The AMD sources have no type declarations.
+import * as editor from '../../amd/src/init';
+// @ts-expect-error The AMD sources have no type declarations.
+import * as revision from '../../amd/src/revision';
+// @ts-expect-error The AMD sources have no type declarations.
+import {STRING_KEYS, load} from '../../amd/src/editor_strings';
+
+const mount = jest.fn();
+const mountRevision = jest.fn();
+const mountPlayer = jest.fn();
+
+/** Makes the page's loader answer with a module, or fail. */
+const serve = (module: unknown, error?: Error): void => {
+    (window as unknown as {require: unknown}).require = (
+        names: string[], done: (m: unknown) => void, failed: (e: Error) => void,
+    ) => {
+        expect(names).toEqual(['mod_vimipad/editor_lazy']);
+        if (error) {
+            failed(error);
+        } else {
+            done(module);
+        }
+    };
+};
+
+beforeEach(() => {
+    jest.clearAllMocks();
+    strings.mockImplementation(async(requests: {key: string}[]) => requests.map(({key}) => `<${key}>`));
+    ajax.mockReturnValue([Promise.resolve('answer')]);
+    Element.prototype.scrollIntoView = jest.fn();
+    serve({mount, mountRevision, mountPlayer});
+    document.body.innerHTML = '';
+});
+
+describe('the editor on a page', () => {
+    test('nothing is loaded without a place for it', async() => {
+        await editor.init(7);
+        expect(strings).not.toHaveBeenCalled();
+    });
+
+    test('defaults', async() => {
+        document.body.innerHTML = '<div id="vimipad-editor-root"></div>';
+        await editor.init(7);
+        const [element, options] = mount.mock.calls[0];
+        expect(element.id).toBe('vimipad-editor-root');
+        expect(options).toMatchObject({
+            cmid: 7, groupid: 0, initialView: 'canvas', readonly: false, importGroups: 0,
+            targetUserid: 0, arrangeIterations: undefined, arrangeShrink: true,
+        });
+        expect(options.getString('editor:undo')).toBe('<editor:undo>');
+        expect(options.getString('editor:unknown')).toBeUndefined();
+        await expect(options.callService('mod_vimipad_x', {a: 1})).resolves.toBe('answer');
+        expect(ajax).toHaveBeenCalledWith([{methodname: 'mod_vimipad_x', args: {a: 1}}]);
+    });
+
+    test('what the page asks for', async() => {
+        document.body.innerHTML = '<div id="here" data-view="list" data-groupid="3" data-readonly="1" data-importgroups="2"'
+            + ' data-targetuserid="9" data-arrangeiterations="50" data-arrangeshrink="0"></div>';
+        serve({default: {mount}});
+        await editor.init(7, 'here');
+        expect(mount.mock.calls[0][1]).toMatchObject({
+            groupid: 3, initialView: 'list', readonly: true, importGroups: 2, targetUserid: 9,
+            arrangeIterations: 50, arrangeShrink: false,
+        });
+    });
+
+    test.each([
+        ['a bundle without an entry point', () => serve({}), 'did not expose mount()'],
+        ['a bundle that does not load', () => serve(null, new Error('offline')), 'offline'],
+        ['strings that do not load', () => strings.mockRejectedValue(new Error('no strings')), 'no strings'],
+    ])('%s is reported in place', async(_, prepare, message) => {
+        document.body.innerHTML = '<div id="vimipad-editor-root"></div>';
+        prepare();
+        await editor.init(7);
+        expect(mount).not.toHaveBeenCalled();
+        expect(document.getElementById('vimipad-editor-root')?.textContent).toContain(message);
+        expect(exception).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('the revisions in the journal', () => {
+    const page = '<button data-vimipad-revision="4" data-workspaceid="5"></button>'
+        + '<button data-vimipad-play-revision="6" data-workspaceid="5"></button><div id="vimipad-revision-viewer"></div>';
+
+    test('nothing is loaded without buttons or viewer', async() => {
+        document.body.innerHTML = '<div id="vimipad-revision-viewer"></div>';
+        await revision.init(7);
+        document.body.innerHTML = '<button data-vimipad-revision="4"></button>';
+        await revision.init(7);
+        expect(strings).not.toHaveBeenCalled();
+    });
+
+    test('a button opens its revision, the other one plays up to it', async() => {
+        document.body.innerHTML = page;
+        await revision.init(7);
+        expect(mountRevision).not.toHaveBeenCalled();
+        const [show, play] = Array.from(document.querySelectorAll('button'));
+        show.click();
+        expect(mountRevision.mock.calls[0][1]).toMatchObject({cmid: 7, workspaceid: 5, revision: 4});
+        play.click();
+        const options = mountPlayer.mock.calls[0][1];
+        expect(options).toMatchObject({cmid: 7, workspaceid: 5, revision: 6, maxRevision: 6});
+        expect(options.getString('revision:play')).toBe('<revision:play>');
+        expect(options.getString('other')).toBe('other');
+        await expect(options.callService('mod_vimipad_y', {})).resolves.toBe('answer');
+    });
+
+    test('an old bundle without the viewer is reported', async() => {
+        document.body.innerHTML = page;
+        serve({mount});
+        await revision.init(7);
+        expect(exception.mock.calls[0][0].message).toContain('did not expose mountRevision()');
+    });
+});
+
+describe('the strings of the editor', () => {
+    test('are resolved for a page that embeds it', async() => {
+        const getString = await load();
+        expect(getString('editor:undo')).toBe('<editor:undo>');
+    });
+
+    test('all exist in the English language file', () => {
+        const file = readFileSync('lang/en/vimipad.php', 'utf-8');
+        expect(STRING_KEYS.filter((key: string) => !file.includes(`$string['${key}']`))).toEqual([]);
+        expect(new Set(STRING_KEYS).size).toBe(STRING_KEYS.length);
+    });
+});

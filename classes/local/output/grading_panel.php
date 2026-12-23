@@ -722,10 +722,11 @@ class grading_panel {
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'addannotation', 'value' => 1]);
 
+        // Labels come from learners, and html_writer::select() prints option texts as they are.
         $targetoptions = ['map' => get_string('annotationtarget_map', 'mod_vimipad')];
         foreach (($data['nodes'] ?? []) as $node) {
             $targetoptions['node:' . $node['stableid']] =
-                get_string('annotationtarget_node', 'mod_vimipad', $node['label']);
+                get_string('annotationtarget_node', 'mod_vimipad', s($node['label']));
         }
         foreach (($data['relations'] ?? []) as $rel) {
             if (empty($rel['stableid'])) {
@@ -735,7 +736,7 @@ class grading_panel {
                 ? $rel['label']
                 : (($labels[$rel['sourceid']] ?? '?') . ' → ' . ($labels[$rel['targetid']] ?? '?'));
             $targetoptions['relation:' . $rel['stableid']] =
-                get_string('annotationtarget_relation', 'mod_vimipad', $rlabel);
+                get_string('annotationtarget_relation', 'mod_vimipad', s($rlabel));
         }
         echo html_writer::tag(
             'label',

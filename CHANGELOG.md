@@ -8,6 +8,35 @@
 
 
 
+## 1.1.0-dev, build 2026122301
+
+### Security
+- The label of a concept or relation was put into the menu "Attach to" on the
+  grading page without escaping. A learner could make the browser of the grader run
+  a script. Earlier versions are affected, 1.0.0 as well.
+
+### Fixed
+- The right to grade no longer opens the current map of a foreign group. Whoever
+  grades still sees the submission itself, on the grading page. (#20, #21)
+- An import reports success only if positions and sizes were stored as well. Before,
+  the map could arrive without its layout and nobody was told. Elements and layout
+  are now one step: all of it or nothing. A broken layout is refused. (#22)
+- api\workspaces no longer lists groups outside the grouping of the activity.
+
+### Build and tests
+- Coverage counts lines and branches, separately for PHP and JavaScript, and shows
+  the changed lines on their own. A missing report, one from another commit, or one
+  that leaves out a file of the plugin stops the pipeline. The floors in
+  .github/coverage.json warn until the maintainer confirms them.
+- PHPCompatibility for PHP 8.2 to 8.4, and Semgrep with own rules for the ways data
+  enters and leaves a Moodle plugin. Both are tried on examples first.
+- The browser stories run on development as well, on Moodle 4.5 and 5.3.
+- A release also needs the security workflow and the browser stories of both
+  Moodle versions. A skipped PHP unit test fails the run.
+- Load test with several people on one map, conflicts included, and a check of the
+  database afterwards: tests/load/collaboration.php.
+- Two log files that had been committed by mistake are gone.
+
 ## 1.1.0-dev, build 2026122300
 
 ### Added

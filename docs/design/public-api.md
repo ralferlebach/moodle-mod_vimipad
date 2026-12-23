@@ -53,6 +53,12 @@ danach `map::current_value()` auf.
   liefert die vorhandenen sichtbaren Maps (`id`, `userid`, `groupid`,
   `revision`, `timemodified`, `profile`), legt aber nie eine an.
 - `workspaces::can_view(int $workspaceid, int $userid): bool`
+  ist genau dann wahr, wenn `viewable()` die Map aufführt.
+
+Gruppen außerhalb der Gruppierung der Aktivität erscheinen hier nicht, auch wenn
+ihre Mitglieder ihre bestehende Map in der Aktivität selbst weiter öffnen können.
+Das Bewertungsrecht allein öffnet keine aktuelle Map einer fremden Gruppe; bewertet
+wird der eingereichte Stand.
 
 ### `\mod_vimipad\api\score`
 

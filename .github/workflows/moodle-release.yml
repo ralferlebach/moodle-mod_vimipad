@@ -48,6 +48,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -62,11 +63,24 @@ jobs:
           node build.mjs
           git diff --exit-code -- amd/build/editor_lazy.min.js amd/build/editor_lazy.min.js.map
 
+      # Missing or foreign reports and files left out are errors; the floors only warn
+      # until the maintainer confirms them in .github/coverage.json.
+      - name: Check the JavaScript coverage
+        env:
+          BASE: HEAD^1
+        run: |
+          printf '{"sha": "%s"}\n' "$(git rev-parse HEAD)" > coverage/coverage-meta.json
+          python3 .github/scripts/coverage_check.py --js coverage/lcov.info \
+            --meta coverage/coverage-meta.json --sha "$(git rev-parse HEAD)" --base "$BASE" \
+            --json coverage/coverage-js.json
+
       - name: Keep the JavaScript coverage report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-js
-          path: coverage/lcov.info
+          path: |
+            coverage/lcov.info
+            coverage/coverage-*.json
           if-no-files-found: error
           retention-days: 90
 
@@ -115,6 +129,7 @@ jobs:
         with:
           persist-credentials: false
           path: plugin
+          fetch-depth: ${{ matrix.coverage && '0' || '1' }}
 
       - name: Set up PHP ${{ matrix.php }}
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
@@ -122,7 +137,7 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: zip, gd, intl, xmlrpc, soap, mbstring, pdo_mysql, pdo_pgsql
           ini-values: max_input_vars=5000
-          coverage: ${{ matrix.coverage && 'pcov' || 'none' }}
+          coverage: ${{ matrix.coverage && 'xdebug' || 'none' }}
 
       - name: Install en_AU.UTF-8 locale
         run: sudo locale-gen en_AU.UTF-8 && sudo update-locale
@@ -239,18 +254,26 @@ jobs:
       # database, and the driver slows the suite down.
       - name: PHPUnit
         if: ${{ !matrix.coverage }}
-        run: moodle-plugin-ci phpunit --fail-on-warning
+        run: moodle-plugin-ci phpunit --fail-on-warning --fail-on-skipped
 
-      - name: PHPUnit with coverage
+      # Every plugin file counts, tested or not. See .github/scripts/coverage.sh.
+      - name: PHPUnit with coverage of lines and branches
         if: ${{ matrix.coverage }}
-        run: moodle-plugin-ci phpunit --fail-on-warning --coverage-clover --coverage-pcov --coverage-text
+        env:
+          BASE: HEAD^1
+        run: |
+          (cd moodle && GITHUB_SHA=$(git -C ../plugin rev-parse HEAD) \
+            bash mod/vimipad/.github/scripts/coverage.sh mod/vimipad "$GITHUB_WORKSPACE/coverage")
+          python3 plugin/.github/scripts/coverage_check.py --php coverage/coverage.xml \
+            --branches coverage/branches.json --meta coverage/coverage-meta.json \
+            --sha "$(git -C plugin rev-parse HEAD)" --base "$BASE" --json coverage/coverage-php.json
 
       - name: Keep the PHP coverage report
         if: ${{ matrix.coverage }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-php
-          path: ${{ github.workspace }}/coverage.xml
+          path: ${{ github.workspace }}/coverage
           if-no-files-found: error
           retention-days: 90
 

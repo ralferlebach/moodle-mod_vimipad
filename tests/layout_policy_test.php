@@ -129,4 +129,53 @@ final class layout_policy_test extends \advanced_testcase {
         $this->expectException(\moodle_exception::class);
         layout_policy::validate_viewport(json_encode(['x' => 'nan', 'evil' => 1]));
     }
+
+    /**
+     * Broken documents, and which check has to refuse them.
+     *
+     * @return array
+     */
+    public static function fault_provider(): array {
+        $size = fn($value): string => json_encode(['v' => 1, 'pos' => (object) [], 'size' => $value]);
+        return [
+            'positions as a list' => ['validate_layout', '{"pos":[{"x":1,"y":1}]}'],
+            'positions as text' => ['validate_layout', '{"pos":"x"}'],
+            'position is a number' => ['validate_layout', '{"pos":{"a":5}}'],
+            'position without y' => ['validate_layout', '{"pos":{"a":{"x":1}}}'],
+            'position too far out' => ['validate_layout', '{"pos":{"a":{"x":1e300,"y":1}}}'],
+            'sizes as text' => ['validate_layout', $size('x')],
+            'sizes as a list' => ['validate_layout', $size([['w' => 1, 'h' => 1]])],
+            'size is a number' => ['validate_layout', $size(['a' => 5])],
+            'size without height' => ['validate_layout', $size(['a' => ['w' => 1]])],
+            'size of zero' => ['validate_layout', $size(['a' => ['w' => 0, 'h' => 1]])],
+            'size as text' => ['validate_layout', $size(['a' => ['w' => '1', 'h' => 1]])],
+            'viewport is no object' => ['validate_viewport', '[1]'],
+            'viewport is no JSON' => ['validate_viewport', '{'],
+            'viewport with an unknown key' => ['validate_viewport', '{"evil":1}'],
+            'viewport with text' => ['validate_viewport', '{"x":"1"}'],
+            'viewport too far out' => ['validate_viewport', '{"x":1e300}'],
+        ];
+    }
+
+    /**
+     * Each of them is refused.
+     *
+     * @dataProvider fault_provider
+     * @param string $method The check.
+     * @param string $json The document.
+     */
+    public function test_faults(string $method, string $json): void {
+        $this->expectException(\moodle_exception::class);
+        layout_policy::$method($json);
+    }
+
+    /**
+     * No viewport is fine, and so is a common one.
+     */
+    public function test_valid_viewports(): void {
+        foreach (['', 'null', '{"x":1,"y":-2.5}'] as $json) {
+            layout_policy::validate_viewport($json);
+        }
+        $this->addToAssertionCount(3);
+    }
 }

@@ -29,6 +29,18 @@
     "testEnvironment": "jsdom",
     "testMatch": [
       "**/js/tests/**/*.test.ts"
-    ]
+    ],
+    "transform": {
+      "^.+\\.tsx?$": "ts-jest",
+      "/amd/src/.+\\.js$": "<rootDir>/js/tests/amd_transform.cjs"
+    },
+    "collectCoverageFrom": [
+      "js/src/**/*.{ts,tsx}",
+      "!js/src/types/index.ts",
+      "amd/src/*.js"
+    ],
+    "moduleNameMapper": {
+      "^mod_vimipad/(.*)$": "<rootDir>/amd/src/$1.js"
+    }
   }
 }
