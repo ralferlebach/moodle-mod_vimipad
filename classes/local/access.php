@@ -17,13 +17,28 @@
 namespace mod_vimipad\local;
 
 use context_module;
+use mod_vimipad\local\service\workspace_service;
 use stdClass;
 
 /**
- * Shared edit-access enforcement for external functions.
+ * The one place that decides who may see and who may change a map.
  *
- * Centralises the capability and group checks required before any write to a
- * workspace, so apply_operation and save_layout stay consistent. Internal
+ * The page, the web services and the workspace service all ask here, so the
+ * editor can never offer something the server refuses, or the other way round.
+ *
+ * In group mode the rules are:
+ *
+ * - View: mod/vimipad:view, and one of: member of the group; visible groups;
+ *   a cross-group right (viewallgroups, editallgroups or the core right
+ *   moodle/site:accessallgroups) while the activity allows cross-group viewing.
+ * - Edit: mod/vimipad:editgroup, and one of: member of the group; editallgroups
+ *   or moodle/site:accessallgroups while the activity allows cross-group editing.
+ *
+ * The two activity settings never grant anything. They switch the cross-group
+ * rights off for one activity, including the core right, because an editing
+ * teacher holds that by default and the setting would otherwise do nothing.
+ * Site administrators are exempt from the settings, and visible groups is a
+ * Moodle group mode of its own and is not affected by them. Internal
  * (\mod_vimipad\local).
  *
  * @package    mod_vimipad
@@ -32,7 +47,7 @@ use stdClass;
  */
 class access {
     /**
-     * Enforce edit capability and, in group mode, group membership.
+     * Enforce edit access to a workspace.
      *
      * @param stdClass $instance The vimipad instance.
      * @param context_module $context The module context.
@@ -55,20 +70,235 @@ class access {
 
         $mode = (int) $instance->collaborationmode;
 
-        if ($mode === 0) {
-            require_capability('mod/vimipad:editown', $context);
+        if ($mode === workspace_service::MODE_INDIVIDUAL) {
+            require_capability('mod/vimipad:editown', $context, $userid);
             if ((int) $workspace->userid !== $userid) {
                 throw new \moodle_exception('error:notownworkspace', 'mod_vimipad');
             }
             return;
         }
 
-        require_capability('mod/vimipad:editgroup', $context);
-        if ($mode === 1 && !empty($workspace->groupid)) {
-            $canaccessall = has_capability('moodle/site:accessallgroups', $context);
-            if (!$canaccessall && !groups_is_member((int) $workspace->groupid, $userid)) {
-                throw new \moodle_exception('error:notingroup', 'mod_vimipad');
-            }
+        require_capability('mod/vimipad:editgroup', $context, $userid);
+        if (
+            $mode === workspace_service::MODE_GROUP && !empty($workspace->groupid)
+            && !self::can_edit_group($instance, $context, (int) $workspace->groupid, $userid)
+        ) {
+            throw new \moodle_exception('error:notingroup', 'mod_vimipad');
         }
+    }
+
+    /**
+     * Whether a user may look at the map of a group.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param int $groupid The group.
+     * @param int $userid The user.
+     * @return bool
+     */
+    public static function can_view_group(
+        stdClass $instance,
+        context_module $context,
+        int $groupid,
+        int $userid
+    ): bool {
+        if (!has_capability('mod/vimipad:view', $context, $userid)) {
+            return false;
+        }
+        if (self::is_member($context, $groupid, $userid)) {
+            return true;
+        }
+        if (!self::can_view_all_groups($instance, $context, $userid)) {
+            return false;
+        }
+        return isset(self::eligible_groups($context)[$groupid]);
+    }
+
+    /**
+     * Whether a user may change the map of a group.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param int $groupid The group.
+     * @param int $userid The user.
+     * @return bool
+     */
+    public static function can_edit_group(
+        stdClass $instance,
+        context_module $context,
+        int $groupid,
+        int $userid
+    ): bool {
+        if (isguestuser($userid) || !has_capability('mod/vimipad:editgroup', $context, $userid)) {
+            return false;
+        }
+        if (self::is_member($context, $groupid, $userid)) {
+            return true;
+        }
+        return self::can_edit_all_groups($instance, $context, $userid)
+            && isset(self::eligible_groups($context)[$groupid]);
+    }
+
+    /**
+     * Whether a user may look at the maps of groups they do not belong to.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return bool
+     */
+    public static function can_view_all_groups(stdClass $instance, context_module $context, int $userid): bool {
+        if (!has_capability('mod/vimipad:view', $context, $userid)) {
+            return false;
+        }
+        if (is_siteadmin($userid)) {
+            return true;
+        }
+        [, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+        if ((int) groups_get_activity_groupmode($cm) === VISIBLEGROUPS) {
+            return true;
+        }
+        return !empty($instance->allowcrossgroupview) && has_any_capability([
+            'mod/vimipad:viewallgroups',
+            'mod/vimipad:editallgroups',
+            'moodle/site:accessallgroups',
+        ], $context, $userid);
+    }
+
+    /**
+     * Whether a user may change the maps of groups they do not belong to.
+     *
+     * Nobody may change what they may not see, so switching cross-group viewing
+     * off switches cross-group editing off as well.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return bool
+     */
+    public static function can_edit_all_groups(stdClass $instance, context_module $context, int $userid): bool {
+        if (isguestuser($userid) || !has_capability('mod/vimipad:editgroup', $context, $userid)) {
+            return false;
+        }
+        if (is_siteadmin($userid)) {
+            return true;
+        }
+        return !empty($instance->allowcrossgroupedit)
+            && self::can_view_all_groups($instance, $context, $userid)
+            && has_any_capability(['mod/vimipad:editallgroups', 'moodle/site:accessallgroups'], $context, $userid);
+    }
+
+    /**
+     * The groups that take part in the activity: those of its grouping, or every
+     * participating group of the course when it has none.
+     *
+     * @param context_module $context The module context.
+     * @return stdClass[] The groups, keyed by id.
+     */
+    public static function eligible_groups(context_module $context): array {
+        [$course, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+        return groups_get_all_groups($course->id, 0, (int) $cm->groupingid, 'g.*', false, true);
+    }
+
+    /**
+     * The groups whose maps a user may open, own groups first.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return stdClass[] The groups, keyed by id.
+     */
+    public static function viewable_groups(stdClass $instance, context_module $context, int $userid): array {
+        if (!has_capability('mod/vimipad:view', $context, $userid)) {
+            return [];
+        }
+        [$course, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+        $groups = groups_get_all_groups($course->id, $userid, (int) $cm->groupingid, 'g.*', false, true);
+        if (empty($groups)) {
+            // Members of a group outside the grouping keep the map they had.
+            $groups = groups_get_all_groups($course->id, $userid);
+        }
+        if (self::can_view_all_groups($instance, $context, $userid)) {
+            $groups += self::eligible_groups($context);
+        }
+        return $groups;
+    }
+
+    /**
+     * Whether a user may read a workspace.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param stdClass $workspace The workspace record.
+     * @param int $userid The user.
+     * @return bool
+     */
+    public static function can_view_workspace(
+        stdClass $instance,
+        context_module $context,
+        stdClass $workspace,
+        int $userid
+    ): bool {
+        if (!has_capability('mod/vimipad:view', $context, $userid)) {
+            return false;
+        }
+        if (!empty($workspace->userid)) {
+            return (int) $workspace->userid === $userid || has_capability('mod/vimipad:grade', $context, $userid);
+        }
+        if (!empty($workspace->groupid)) {
+            if (self::can_view_group($instance, $context, (int) $workspace->groupid, $userid)) {
+                return true;
+            }
+            // Grading a map means seeing it. This covers what was handed in and
+            // nothing else: grading is not a general right to look at groups.
+            return !empty($workspace->submittedsnapshotid)
+                && has_capability('mod/vimipad:grade', $context, $userid);
+        }
+        // The shared map belongs to everyone while the activity uses one. A
+        // leftover from an earlier collaboration mode is for graders only.
+        return (int) $instance->collaborationmode === workspace_service::MODE_COURSE
+            || has_capability('mod/vimipad:grade', $context, $userid);
+    }
+
+    /**
+     * Enforce read access to a workspace.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param stdClass $workspace The workspace record.
+     * @param int $userid The user.
+     * @return void
+     * @throws \required_capability_exception If the user may not read it.
+     */
+    public static function require_view(
+        stdClass $instance,
+        context_module $context,
+        stdClass $workspace,
+        int $userid
+    ): void {
+        require_capability('mod/vimipad:view', $context, $userid);
+        if (!self::can_view_workspace($instance, $context, $workspace, $userid)) {
+            $capability = empty($workspace->groupid) ? 'mod/vimipad:grade' : 'mod/vimipad:viewallgroups';
+            throw new \required_capability_exception($context, $capability, 'nopermissions', '');
+        }
+    }
+
+    /**
+     * Whether a user belongs to a group of this activity's course.
+     *
+     * Group ids arrive from the browser, so the course is part of the question:
+     * a membership elsewhere must not open or create a map here.
+     *
+     * @param context_module $context The module context.
+     * @param int $groupid The group.
+     * @param int $userid The user.
+     * @return bool
+     */
+    public static function is_member(context_module $context, int $groupid, int $userid): bool {
+        if (!groups_is_member($groupid, $userid)) {
+            return false;
+        }
+        $group = groups_get_group($groupid);
+        return $group && (int) $group->courseid === (int) $context->get_course_context()->instanceid;
     }
 }

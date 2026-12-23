@@ -21,6 +21,7 @@ use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_multiple_structure;
 use core_external\external_value;
+use mod_vimipad\local\access;
 use mod_vimipad\local\service\workspace_service;
 use mod_vimipad\local\service\layout_service;
 use mod_vimipad\local\form\registry;
@@ -107,6 +108,18 @@ class get_workspace extends external_api {
             $canedit = !isguestuser($USER->id)
                 && (has_capability('mod/vimipad:editown', $context)
                     || has_capability('mod/vimipad:editgroup', $context));
+            // In group mode the right to edit depends on the group. Somebody who
+            // may only look at it reads the existing map and creates nothing.
+            if ($canedit && (int) $instance->collaborationmode === workspace_service::MODE_GROUP) {
+                $groupid = (int) $params['groupid'];
+                if ($groupid === 0) {
+                    $groups = access::viewable_groups($instance, $context, (int) $USER->id);
+                    $groupid = empty($groups) ? 0 : (int) reset($groups)->id;
+                }
+                $canedit = $groupid === 0
+                    || access::can_edit_group($instance, $context, $groupid, (int) $USER->id)
+                    || !access::can_view_group($instance, $context, $groupid, (int) $USER->id);
+            }
             if ($canedit) {
                 $workspace = $service->get_or_create_for_user(
                     $instance,

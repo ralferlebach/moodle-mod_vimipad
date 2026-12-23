@@ -71,6 +71,30 @@ $capabilities = [
         ],
     ],
 
+    // Seeing the maps of groups one does not belong to. Until this right existed,
+    // grading implied it, so a role that could grade keeps the access it had.
+    'mod/vimipad:viewallgroups' => [
+        'riskbitmask' => RISK_PERSONAL,
+        'captype' => 'read',
+        'contextlevel' => CONTEXT_MODULE,
+        'archetypes' => [
+            'teacher' => CAP_ALLOW,
+            'editingteacher' => CAP_ALLOW,
+            'manager' => CAP_ALLOW,
+        ],
+        'clonepermissionsfrom' => 'mod/vimipad:grade',
+    ],
+
+    'mod/vimipad:editallgroups' => [
+        'riskbitmask' => RISK_DATALOSS,
+        'captype' => 'write',
+        'contextlevel' => CONTEXT_MODULE,
+        'archetypes' => [
+            'editingteacher' => CAP_ALLOW,
+            'manager' => CAP_ALLOW,
+        ],
+    ],
+
     'mod/vimipad:comment' => [
         'captype' => 'write',
         'contextlevel' => CONTEXT_MODULE,

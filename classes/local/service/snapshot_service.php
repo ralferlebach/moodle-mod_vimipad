@@ -87,6 +87,13 @@ class snapshot_service {
         };
 
         $nodedata = $mapfields($nodes, ['stableid', 'type', 'label', 'content', 'contentformat', 'metadatajson']);
+        // A relation whose end is gone cannot be drawn, and the reconstruction of
+        // a past revision leaves it out as well.
+        $live = array_fill_keys(array_column($nodedata, 'stableid'), true);
+        $relationdata = array_values(array_filter(
+            $mapfields($relations, ['stableid', 'sourceid', 'targetid', 'type', 'label', 'direction', 'metadatajson']),
+            static fn(array $relation): bool => isset($live[$relation['sourceid']], $live[$relation['targetid']])
+        ));
         $containerdata = $mapfields($containers, ['stableid', 'type', 'label', 'geometryjson', 'metadatajson']);
         $layoutdata = $layout && $layout->layoutjson !== null ? json_decode($layout->layoutjson, true) : null;
 
@@ -111,10 +118,7 @@ class snapshot_service {
             'relations' => array_map(static function (array $relation): array {
                 $relation['direction'] = (int) ($relation['direction'] ?? 0);
                 return $relation;
-            }, $mapfields(
-                $relations,
-                ['stableid', 'sourceid', 'targetid', 'type', 'label', 'direction', 'metadatajson']
-            )),
+            }, $relationdata),
             'containers' => $containerdata,
             'memberships' => $memberships,
             'layout' => is_array($layoutdata) ? $layoutdata : null,
@@ -284,6 +288,9 @@ class snapshot_service {
         $DB->delete_records('vimipad_submissionintent', ['workspaceid' => (int) $fresh->id]);
 
         $transaction->allow_commit();
+
+        // One submission counts for everybody who shares the map.
+        \mod_vimipad\local\completion_updater::refresh((int) $instance->id, [...$cohort, $userid]);
 
         return $snapshot;
     }

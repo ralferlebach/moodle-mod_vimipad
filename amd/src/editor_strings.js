@@ -43,6 +43,7 @@ export const STRING_KEYS = [
     'editor:confirm', 'editor:deleterelation', 'editor:fmt_bold', 'editor:fmt_italic', 'editor:fmt_underline', 'editor:fullview',
     'editor:dir_both', 'editor:dir_left', 'editor:dir_none', 'editor:dir_right',
     'editor:import', 'editor:importheading', 'editor:importhint', 'editor:importreplace',
+    'editor:importallgroups', 'editor:importallreplaceconfirm', 'editor:importalldone',
     'editor:exportdataheading', 'editor:exportdatahint', 'editor:exportjson', 'editor:exportxml',
     'editor:journal', 'editor:journalnew', 'editor:journalprivate', 'editor:journalsave', 'editor:journalsaved',
     'editor:dragnodes', 'editor:export', 'editor:line_curved', 'editor:line_orthogonal',

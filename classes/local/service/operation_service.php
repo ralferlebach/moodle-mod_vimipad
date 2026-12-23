@@ -95,7 +95,47 @@ class operation_service {
         }
         operation_type::validate_payload($type, $payload);
 
+        // Undo a refused operation here and now. Left open, the transaction would
+        // only be undone at the end of the request, after the caller has already
+        // given its lock back, and an enclosing one could not be undone at all.
         $transaction = $DB->start_delegated_transaction();
+        try {
+            $result = $this->write_operation($workspaceid, $baserevision, $type, $payload, $userid);
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            if ($transaction->is_disposed()) {
+                // The commit itself was refused: nothing left to undo here.
+                throw $e;
+            }
+            $transaction->rollback($e);
+        }
+
+        // Best-effort real-time notify (no-op unless an admin configured a hub);
+        // never affects the committed result.
+        push_service::publish($workspaceid, $result['revision']);
+
+        return $result;
+    }
+
+    /**
+     * Check, apply and log one operation inside the caller's transaction.
+     *
+     * @param int $workspaceid The workspace id.
+     * @param int $baserevision The revision the client based the change on.
+     * @param string $type The operation type.
+     * @param array $payload The validated operation payload.
+     * @param int $userid The acting user id.
+     * @return array{revision: int, stableid: string|null} The new revision and affected stable id.
+     * @throws \moodle_exception On conflict or invalid references.
+     */
+    private function write_operation(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid
+    ): array {
+        global $DB;
 
         // Re-read the workspace under the write lock the caller holds, so the
         // revision check and mutation act on a consistent, current row.
@@ -140,12 +180,6 @@ class operation_service {
             'currentrevision' => $newrevision,
             'timemodified' => time(),
         ]);
-
-        $transaction->allow_commit();
-
-        // Best-effort real-time notify (no-op unless an admin configured a hub);
-        // never affects the committed result.
-        push_service::publish($workspaceid, $newrevision);
 
         return ['revision' => $newrevision, 'stableid' => $stableid];
     }

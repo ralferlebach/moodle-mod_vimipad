@@ -23,7 +23,7 @@
  * Moodle field IDs, since it renders before any language preference applies.
  */
 
-import {Page, expect} from '@playwright/test';
+import {Locator, Page, expect} from '@playwright/test';
 import {TestUser} from './env';
 
 /**
@@ -47,6 +47,9 @@ export async function login(page: Page, baseURL: string, user: TestUser): Promis
             return;
         }
 
+        // The login page's own script empties the password field when it starts, so
+        // typing before it has run submits a blank password.
+        await scriptsReady(page);
         await page.locator('#username').fill(user.username);
         await page.locator('#password').fill(user.password);
 
@@ -206,4 +209,66 @@ export async function saveMap(page: Page): Promise<void> {
  */
 export async function openCourse(page: Page, baseURL: string, courseId: string): Promise<void> {
     await page.goto(`${baseURL}/course/view.php?id=${courseId}&lang=en`);
+}
+
+/**
+ * Wait until Moodle's scripts have started, so that buttons they bind react.
+ *
+ * @param page The browser page.
+ */
+export async function scriptsReady(page: Page): Promise<void> {
+    await page.waitForFunction(() => {
+        const pending = (window as unknown as {M?: {util?: {pending_js?: unknown[]}}}).M?.util?.pending_js;
+        return document.readyState === 'complete' && Array.isArray(pending) && pending.length === 0;
+    }, undefined, {timeout: 30_000});
+}
+
+/**
+ * The canvas node showing a label.
+ *
+ * @param page The browser page.
+ * @param label The label.
+ * @returns The node locator.
+ */
+export function canvasNode(page: Page, label: string): Locator {
+    return page.locator('.vimipad-canvas-node', {hasText: label}).first();
+}
+
+/**
+ * Open a tab of an activity directly.
+ *
+ * @param page The browser page.
+ * @param baseURL The site base URL.
+ * @param activityPath The activity path.
+ * @param params Extra URL parameters, e.g. {tab: 'journal', group: '7'}.
+ */
+export async function openTab(
+    page: Page, baseURL: string, activityPath: string, params: Record<string, string>
+): Promise<void> {
+    await page.goto(`${baseURL}${activityPath}&${new URLSearchParams({...params, lang: 'en'})}`);
+    await scriptsReady(page);
+}
+
+/**
+ * Call a web service the way the editor does, from the user's own session.
+ *
+ * Stories use this for the question what the server allows, independent of what
+ * the page offers.
+ *
+ * @param page A page of the logged-in user on this site.
+ * @param methodname The web service.
+ * @param args Its arguments.
+ * @returns The answer, or the error code if it was refused.
+ */
+export async function callService<T>(
+    page: Page, methodname: string, args: Record<string, unknown>
+): Promise<{data?: T; errorcode?: string}> {
+    return page.evaluate(async ([method, methodargs]) => {
+        const cfg = (window as unknown as {M: {cfg: {wwwroot: string; sesskey: string}}}).M.cfg;
+        const response = await fetch(`${cfg.wwwroot}/lib/ajax/service.php?sesskey=${cfg.sesskey}`, {
+            method: 'POST', body: JSON.stringify([{index: 0, methodname: method, args: methodargs}]),
+        });
+        const [answer] = await response.json();
+        return answer.error ? {errorcode: answer.exception.errorcode} : {data: answer.data};
+    }, [methodname, args] as [string, Record<string, unknown>]);
 }

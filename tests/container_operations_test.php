@@ -215,6 +215,8 @@ final class container_operations_test extends \advanced_testcase {
      * @return void
      */
     public function test_locked_container_is_protected(): void {
+        // A refused operation is rolled back, which would doom the test's transaction.
+        $this->preventResetByRollback();
         $service = new operation_service();
         $rev = 0;
 

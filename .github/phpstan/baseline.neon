@@ -1,0 +1,199 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Parameter \#4 \$format of method mod_vimipad\\local\\service\\journal_service\:\:add_entry\(\) expects int, string given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../classes/external/add_journal_entry.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between mixed and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: ../../classes/form/grade_form.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$component\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$contexturl\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$contexturlname\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$courseid\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$fullmessage\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$fullmessageformat\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$fullmessagehtml\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$name\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$notification\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$smallmessage\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$subject\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$userfrom\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Access to private property core\\message\\message\:\:\$userto\.$#'
+			identifier: property.private
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Property core\\message\\message\:\:\$fullmessageformat \(int\) does not accept string\.$#'
+			identifier: assign.propertyType
+			count: 1
+			path: ../../classes/local/consensus_notifier.php
+
+		-
+			message: '#^Call to method get_or_create_instance\(\) on an unknown class gradingform_controller\.$#'
+			identifier: class.notFound
+			count: 1
+			path: ../../classes/local/output/grading_panel.php
+
+		-
+			message: '#^Call to method is_form_available\(\) on an unknown class gradingform_controller\.$#'
+			identifier: class.notFound
+			count: 1
+			path: ../../classes/local/output/grading_panel.php
+
+		-
+			message: '#^Parameter \#6 \$feedbackformat of method mod_vimipad\\local\\service\\grading_service\:\:save_grade\(\) expects int, string given\.$#'
+			identifier: argument.type
+			count: 2
+			path: ../../classes/local/output/grading_panel.php
+
+		-
+			message: '#^Variable \$authorids in empty\(\) always exists and is not falsy\.$#'
+			identifier: empty.variable
+			count: 1
+			path: ../../classes/local/output/grading_panel.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''\\\\core_ai\\\\manager'' and ''get_user_policy…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: ../../classes/local/service/ai_feedback_service.php
+
+		-
+			message: '#^Parameter \#2 \$fields of function groups_get_members expects int, string given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../classes/local/service/grading_service.php
+
+		-
+			message: '#^Variable \$result might not be defined\.$#'
+			identifier: variable.undefined
+			count: 1
+			path: ../../classes/local/service/import_service.php
+
+		-
+			message: '#^Variable \$result might not be defined\.$#'
+			identifier: variable.undefined
+			count: 2
+			path: ../../classes/local/service/operation_service.php
+
+		-
+			message: '#^Parameter \#2 \$fields of function groups_get_members expects int, string given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../classes/local/service/snapshot_service.php
+
+		-
+			message: '#^Parameter \#2 \$type of class xmldb_index constructor expects string\|null, false given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../db/upgrade.php
+
+		-
+			message: '#^Parameter \#2 \$type of class xmldb_index constructor expects string\|null, true given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../db/upgrade.php
+
+		-
+			message: '#^Parameter \#2 \$type of method xmldb_table\:\:add_index\(\) expects int, false given\.$#'
+			identifier: argument.type
+			count: 2
+			path: ../../db/upgrade.php
+
+		-
+			message: '#^Parameter \#2 \$type of method xmldb_table\:\:add_index\(\) expects int, true given\.$#'
+			identifier: argument.type
+			count: 3
+			path: ../../db/upgrade.php
+
+		-
+			message: '#^Parameter \#4 \$defaultsetting of class admin_setting_configcheckbox constructor expects string, int given\.$#'
+			identifier: argument.type
+			count: 5
+			path: ../../settings.php
+
+		-
+			message: '#^Parameter \#4 \$defaultsetting of class admin_setting_configtext constructor expects string, int given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../settings.php
+
+		-
+			message: '#^Parameter \#2 \$format of function format_text expects int, string given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../view.php
+
+		-
+			message: '#^Parameter \#3 \$nothing of class core\\output\\url_select constructor expects array, null given\.$#'
+			identifier: argument.type
+			count: 1
+			path: ../../view.php

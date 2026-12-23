@@ -48,6 +48,7 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
             'journalallowprivate',
             'requiredconcepts', 'forbiddenconcepts', 'allowedrelationtypes',
             'minnodes', 'minrelations', 'lockmodeforlearners',
+            'allowcrossgroupview', 'allowcrossgroupedit',
             'timecreated', 'timemodified',
         ]);
 

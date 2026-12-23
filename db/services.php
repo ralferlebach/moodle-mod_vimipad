@@ -189,4 +189,12 @@ $functions = [
         'ajax' => true,
         'capabilities' => 'mod/vimipad:editown, mod/vimipad:editgroup',
     ],
+    'mod_vimipad_import_map_all_groups' => [
+        'classname' => 'mod_vimipad\external\import_map_all_groups',
+        'methodname' => 'execute',
+        'description' => 'Import a JSON or XML export into the maps of all groups of an activity.',
+        'type' => 'write',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:editgroup, mod/vimipad:editallgroups',
+    ],
 ];

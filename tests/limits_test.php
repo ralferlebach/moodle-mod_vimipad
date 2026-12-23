@@ -86,6 +86,8 @@ final class limits_test extends \advanced_testcase {
      * @return void
      */
     public function test_operation_service_enforces_limits(): void {
+        // A refused operation is rolled back, which would doom the test's transaction.
+        $this->preventResetByRollback();
         global $DB;
         $this->resetAfterTest();
         $course = $this->getDataGenerator()->create_course();

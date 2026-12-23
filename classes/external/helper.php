@@ -188,8 +188,8 @@ class helper extends external_api {
     }
 
     /**
-     * Resolve and validate a workspace for a read, enforcing view access and
-     * the "own map, or grader for someone else's" rule. Mirrors
+     * Resolve and validate a workspace for a read, enforcing the shared view
+     * policy in {@see access::can_view_workspace()}. Mirrors
      * {@see validate_workspace_for_edit} for read-only external functions.
      *
      * @param int $cmid Course module id.
@@ -222,18 +222,7 @@ class helper extends external_api {
             MUST_EXIST
         );
 
-        // A user may read their own map (individual: owner; group: member). In
-        // course mode the single shared workspace is everyone's map, so any
-        // enrolled user with view may read it. Inspecting another learner's map
-        // needs grading.
-        $iscourseworkspace = empty($workspace->userid) && empty($workspace->groupid)
-            && (int) $instance->collaborationmode === \mod_vimipad\local\service\workspace_service::MODE_COURSE;
-        $isown = $iscourseworkspace
-            || ((int) $workspace->userid === (int) $USER->id)
-            || (!empty($workspace->groupid) && groups_is_member((int) $workspace->groupid, (int) $USER->id));
-        if (!$isown) {
-            require_capability('mod/vimipad:grade', $context);
-        }
+        access::require_view($instance, $context, $workspace, (int) $USER->id);
 
         return $context;
     }

@@ -4,11 +4,58 @@
 > (`$plugin->release` / `$plugin->version`). Some early Session-002 entries below
 > used an exploratory 0.5.0–0.9.1 numbering that was later reset to the 0.2.x
 > line; those entries are kept for historical reference only. The current
-> release is **0.9.15**.
+> release line is **1.1.0-dev**.
 
 
 
-## 1.1.0-dev (in development)
+## 1.1.0-dev, build 2026122300
+
+### Added
+- Two capabilities for people who look after several groups: "View the maps of
+  all groups" and "Edit the maps of all groups". Two activity settings switch
+  them off for one activity. A tutor role can now help every group without being
+  able to grade. Custom roles that may grade keep the view they had. (#21)
+- Import into all groups: a map file is appended to, or replaces, the maps of all
+  groups of the activity in one step. If one group cannot take it, no group is
+  changed. (#22)
+- api\map::current_value() and api\workspaces give other plugins read access to
+  the current state of a map. See docs/design/public-api.md. (#18)
+
+### Fixed
+- Site administrators, managers and teachers with the right to edit all groups
+  found every foreign group read-only. The page, the group menu and the web
+  services now ask one shared policy. (#20)
+- The revision view and the replay ignored stored node sizes, so resized nodes
+  jumped back and connectors ended in the wrong place. (#19)
+- The replay could show the wrong revision when the slider was moved while the
+  history was still loading.
+- The completion rules "graded", "submitted" for a group, and "minimum number of
+  concepts" were not stored when the condition was met.
+- A refused operation or import left its database transaction open until the end
+  of the request.
+- A group id of another course was accepted when a map was opened.
+- Relations whose ends had been deleted were kept in snapshots.
+
+### Build and tests
+- PHP 8.1 is no longer tested. The supported Moodle range is unchanged.
+- The pipelines pin their actions, moodle-plugin-ci and PHPStan, keep coverage
+  reports for PHP and JavaScript, and have a separate security workflow (npm
+  audit, workflow checks, CodeQL, Scorecard) and Dependabot.
+- A tagged release needs every check in .github/release-requirements.json,
+  successful and on the commit that is packed. Missing, skipped or neutral checks
+  stop it, and the published ZIP must be the one that was installed for the test.
+- Developer scripts answer the web with 404 and an empty page, and are tested for
+  it. Development files stay out of the release ZIP.
+- PHPStan (level 5, with a baseline of reviewed findings) runs against a real
+  Moodle code base.
+- Accessibility stories: WCAG 2.2 A and AA rules with axe, use by keyboard alone,
+  and use at 200 % zoom.
+- Browser stories for groups, bulk import, node sizes in the replay, and the way
+  of a map from submission to grade, feedback and completion.
+- SECURITY.md and CONTRIBUTING.md; the README names the tested combinations, and
+  its badge shows the release pipeline of main.
+
+## 1.1.0-dev, builds up to 2026100601
 
 - Development line after 1.0.0: MATURITY_ALPHA, release 1.1.0-dev. Version
   numbers now advance with every delivered build.

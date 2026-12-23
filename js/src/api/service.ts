@@ -43,6 +43,7 @@ const WRITE_METHODS = new Set<string>([
     'mod_vimipad_save_layout',
     'mod_vimipad_create_snapshot',
     'mod_vimipad_import_map',
+    'mod_vimipad_import_map_all_groups',
     'mod_vimipad_add_journal_entry',
     'mod_vimipad_acquire_lock',
     'mod_vimipad_renew_lock',
@@ -354,6 +355,21 @@ export class ApiClient {
             mode,
         });
         return result as {nodes: number; relations: number; revision: number};
+    }
+
+    /**
+     * Import an export document into the maps of all groups of the activity.
+     *
+     * @param json The JSON or XML export document.
+     * @param mode Whether to add to the maps or replace them.
+     * @returns The number of groups reached and the total node count.
+     */
+    async importMapAllGroups(
+        json: string,
+        mode: 'append' | 'replace' = 'append'
+    ): Promise<{groups: number; nodes: number}> {
+        const result = await this.transport('mod_vimipad_import_map_all_groups', {cmid: this.cmid, json, mode});
+        return result as {groups: number; nodes: number};
     }
 
     /**

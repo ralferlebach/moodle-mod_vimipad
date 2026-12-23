@@ -73,10 +73,13 @@ class import_map extends external_api {
 
         $service = new import_service();
         $importmode = $params['mode'] === 'replace' ? 'replace' : 'append';
-        $document = ltrim($params['json']);
-        $counts = (isset($document[0]) && $document[0] === '<')
+        $counts = import_service::is_xml($params['json'])
             ? $service->import_xml($params['json'], $workspace, (int) $USER->id, $importmode)
             : $service->import_json($params['json'], $workspace, (int) $USER->id, $importmode);
+
+        if ((int) $instance->completionminnodes > 0) {
+            \mod_vimipad\local\completion_updater::refresh((int) $instance->id, [(int) $USER->id]);
+        }
 
         $revision = (int) $DB->get_field(
             'vimipad_workspace',

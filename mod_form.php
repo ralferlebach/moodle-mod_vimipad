@@ -158,7 +158,41 @@ class mod_vimipad_mod_form extends moodleform_mod {
         $this->add_constraint_elements($mform);
 
         $this->standard_coursemodule_elements();
+        $this->add_group_access_elements($mform);
         $this->add_action_buttons();
+    }
+
+    /**
+     * The cross-group access switches, placed next to Moodle's group settings.
+     *
+     * They do not grant anything: which roles may look after foreign groups is
+     * decided by capabilities. The switches say whether that applies here.
+     *
+     * @param MoodleQuickForm $mform The form being built.
+     * @return void
+     */
+    protected function add_group_access_elements($mform) {
+        foreach (['allowcrossgroupview', 'allowcrossgroupedit'] as $name) {
+            $element = $mform->createElement(
+                'advcheckbox',
+                $name,
+                get_string($name, 'mod_vimipad'),
+                get_string($name . '_label', 'mod_vimipad')
+            );
+            if ($mform->elementExists('groupingid')) {
+                $mform->insertElementBefore($element, 'groupingid');
+            } else {
+                $mform->addElement($element);
+            }
+            $mform->setDefault($name, 1);
+            $mform->setType($name, PARAM_BOOL);
+            $mform->addHelpButton($name, $name, 'mod_vimipad');
+            $mform->hideIf($name, 'collaborationmode', 'neq', 1);
+            // The form keeps a reference to this variable: without letting go of it,
+            // the next round would replace the element just added.
+            unset($element);
+        }
+        $mform->hideIf('allowcrossgroupedit', 'allowcrossgroupview', 'notchecked');
     }
 
     /**

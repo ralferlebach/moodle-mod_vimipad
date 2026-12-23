@@ -23,7 +23,9 @@
 
 import {test, expect} from '@playwright/test';
 import {readEnv} from './support/env';
-import {login, openEditor, addConcept, openListView, saveMap, openCourse} from './support/vimipad';
+import {
+    login, openEditor, addConcept, openListView, saveMap, openCourse, openTab, callService, canvasNode,
+} from './support/vimipad';
 
 const env = readEnv();
 
@@ -84,15 +86,61 @@ test.describe('mod_vimipad - Teacher stories', () => {
         await expect(page.getByText('Teacher-made map').first()).toBeVisible({timeout: 15_000});
     });
 
-    // T2: a teacher opens the grading view for the shared activity.
-    test('T2 - a teacher reaches the grading view', async ({page}) => {
-        await login(page, env.baseURL, env.teacher);
-        await page.goto(`${env.baseURL}${env.activityPath}&lang=en`);
-        // The teacher sees the activity; the grading entry point is present for a
-        // grader. We assert the page loaded as the teacher rather than driving a
-        // full grade cycle (which needs a prior submission fixture).
-        await expect(page).not.toHaveURL(/\/login\//);
-        await expect(page.locator('.vimipad-canvas, #region-main').first()).toBeVisible({timeout: 30_000});
+    // T2: a map goes from the learner's submission to the teacher's grade and
+    // back, and completes the activity on the way.
+    test('T2 - a submitted map is graded and the learner sees grade, feedback and completion', async ({browser}) => {
+        const label = 'Osmosis ' + Date.now();
+        const feedback = 'Clear structure, please add an example.';
+        const cmid = new URLSearchParams(env.gradedPath.split('?')[1]).get('id')!;
+
+        const learner = await (await browser.newContext()).newPage();
+        await login(learner, env.baseURL, env.userA);
+        await openEditor(learner, env.baseURL, env.gradedPath);
+        await addConcept(learner, label);
+        await expect(canvasNode(learner, label)).toBeVisible();
+        await saveMap(learner);
+        await openTab(learner, env.baseURL, env.gradedPath, {tab: 'journal'});
+        await learner.getByRole('button', {name: 'Submit for grading'}).click();
+        await expect(learner.getByText('Submitted for grading.').first()).toBeVisible();
+        // Nothing is graded yet: no feedback tab, and the activity is not complete.
+        await expect(learner.getByRole('link', {name: 'Feedback', exact: true})).toHaveCount(0);
+
+        // The submission locks the map, for a direct call as well.
+        const state = await callService<{workspaceid: number; revision: number; locked: number}>(
+            learner, 'mod_vimipad_get_workspace', {cmid: Number(cmid)}
+        );
+        expect(state.data!.locked).toBe(1);
+        const edit = await callService(learner, 'mod_vimipad_apply_operation', {
+            cmid: Number(cmid), workspaceid: state.data!.workspaceid, baserevision: state.data!.revision,
+            operationtype: 'node_create', payloadjson: JSON.stringify({type: 'concept', label: 'Too late'}),
+        });
+        expect(edit.errorcode).toBe('error:workspacelocked');
+
+        const teacher = await (await browser.newContext()).newPage();
+        await login(teacher, env.baseURL, env.teacher);
+        await openTab(teacher, env.baseURL, env.gradedPath, {tab: 'grade'});
+        const row = teacher.getByRole('row', {name: new RegExp(env.userA.fullname)});
+        await row.getByRole('link', {name: 'View and grade'}).click();
+        await teacher.locator('input[name="grade"]').fill('85');
+        await teacher.locator('textarea[name="feedback"]').fill(feedback);
+        await teacher.getByRole('button', {name: 'Save grade'}).click();
+        await expect(row).toContainText(/Graded/);
+
+        await openTab(learner, env.baseURL, env.gradedPath, {tab: 'feedback'});
+        await expect(learner.locator('.vimipad-feedback-grade')).toContainText('85.00 / 100.00');
+        await expect(learner.locator('.vimipad-feedback-text')).toHaveText(feedback);
+        // The learner sees the very map that was graded.
+        await learner.locator('.vimipad-showstate').click();
+        await expect(learner.locator('#vimipad-revision-viewer').getByText(label).first()).toBeVisible({timeout: 30_000});
+        // The gradebook and the completion say the same.
+        await learner.goto(`${env.baseURL}/grade/report/user/index.php?id=${env.courseId}&lang=en`);
+        await expect(learner.getByRole('row', {name: /Graded map/})).toContainText('85.00');
+        await openCourse(learner, env.baseURL, env.courseId);
+        const card = learner.locator(`#module-${cmid}`);
+        await expect(card.locator('[data-region="completion-info"]')).toContainText('Done');
+
+        await learner.context().close();
+        await teacher.context().close();
     });
 });
 
@@ -106,15 +154,21 @@ test.describe('mod_vimipad - Student stories', () => {
         await addConcept(page, label);
         await saveMap(page);
 
-        // Reload the activity from scratch; the concept must still be there.
+        // Reload the activity from scratch. The node with this very label must be
+        // drawn again, exactly once, and the server must hold it.
         await openEditor(page, env.baseURL, env.individualPath);
+        await expect(page.locator('.vimipad-canvas-node', {hasText: label})).toHaveCount(1, {timeout: 30_000});
+        await expect(canvasNode(page, label)).toBeVisible();
+        const cmid = Number(new URLSearchParams(env.individualPath.split('?')[1]).get('id'));
+        const state = await callService<{nodes: {label: string; stableid: string}[]}>(
+            page, 'mod_vimipad_get_workspace', {cmid}
+        );
+        const stored = state.data!.nodes.filter(n => n.label === label);
+        expect(stored).toHaveLength(1);
+        expect(stored[0].stableid).toMatch(/^node_[0-9a-f]{12}$/);
+
+        // The list view names it too.
         await openListView(page);
-        // The list view renders each node's label, which can land inside a
-        // control (e.g. an <option> of a relation editor's node picker) that is
-        // present but not "visible" in Playwright's sense. Persistence is proven
-        // by the label existing in the reloaded DOM, so assert on attachment,
-        // not visibility.
-        await expect(page.getByText(label, {exact: false}).first())
-            .toBeAttached({timeout: 30_000});
+        await expect(page.locator('.vimipad-editor')).toContainText(label);
     });
 });

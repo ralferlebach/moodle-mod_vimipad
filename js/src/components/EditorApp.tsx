@@ -102,6 +102,8 @@ interface Props {
     embedded?: boolean;
     /** Show an in-editor Map/List toggle (read-only embeds). */
     showViewToggle?: boolean;
+    /** How many groups an import into all groups would reach; 0 if not allowed. */
+    importGroups?: number;
 }
 
 type ViewMode = 'canvas' | 'list' | 'tools';
@@ -120,7 +122,8 @@ const EMPTY: EditorState = {
  */
 export function EditorApp(props: Props): React.ReactElement {
     const {api, t, groupid = 0, initialView = 'canvas', targetUserid = 0, arrangeIterations,
-        arrangeShrink = true, embedded = false, showViewToggle = false} = props;
+        arrangeShrink = true, embedded = false, showViewToggle = false,
+        importGroups = 0} = props;
     const [state, dispatch] = useReducer(reduce, EMPTY);
     const [view, setView] = useState<ViewMode>(initialView);
     const [stored, setStored] = useState<LayoutMap>({});
@@ -202,6 +205,25 @@ export function EditorApp(props: Props): React.ReactElement {
 
     const importInputRef = useRef<HTMLInputElement>(null);
     const [importReplace, setImportReplace] = useState(false);
+    const [importAll, setImportAll] = useState(false);
+    // A document waiting for the confirmation that it may replace every group's
+    // map, and the note about the last import into all groups.
+    const [pendingImport, setPendingImport] = useState<string | null>(null);
+    const [importNote, setImportNote] = useState('');
+
+    const importIntoAll = useCallback(async (text: string): Promise<void> => {
+        setPendingImport(null);
+        setBusy(true);
+        try {
+            const result = await api.importMapAllGroups(text, importReplace ? 'replace' : 'append');
+            await load();
+            setImportNote(t('editor:importalldone').replace('{$a}', String(result.groups)));
+        } catch (e) {
+            setError((e as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    }, [api, importReplace, load, t]);
 
     const onImportFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -220,12 +242,21 @@ export function EditorApp(props: Props): React.ReactElement {
                 }
                 text = embedded;
             }
+            setImportNote('');
+            if (importAll && importGroups > 0) {
+                if (importReplace) {
+                    setPendingImport(text);
+                } else {
+                    await importIntoAll(text);
+                }
+                return;
+            }
             await api.importMap(stateRef.current.workspaceid, text, importReplace ? 'replace' : 'append');
             await load();
         } catch (e) {
             setError((e as Error).message);
         }
-    }, [api, load, importReplace, t]);
+    }, [api, load, importReplace, importAll, importGroups, importIntoAll, t]);
 
     // Feed operations polled from collaborators into the local state. Layout
     // changes travel on the separate layout channel and are reconciled below.
@@ -1204,7 +1235,7 @@ export function EditorApp(props: Props): React.ReactElement {
                                 type="button"
                                 className="btn btn-outline-secondary btn-sm"
                                 onClick={() => importInputRef.current?.click()}
-                                disabled={state.locked === 1 || readonly}
+                                disabled={busy || readonly || (state.locked === 1 && !importAll)}
                             >
                                 {t('editor:import')}
                             </button>
@@ -1212,12 +1243,46 @@ export function EditorApp(props: Props): React.ReactElement {
                                 <input
                                     type="checkbox"
                                     checked={importReplace}
-                                    onChange={(e) => setImportReplace(e.target.checked)}
-                                    disabled={state.locked === 1 || readonly}
+                                    onChange={(e) => {
+                                        setImportReplace(e.target.checked);
+                                        setPendingImport(null);
+                                    }}
+                                    disabled={readonly || (state.locked === 1 && !importAll)}
                                 />{' '}
                                 {t('editor:importreplace')}
                             </label>
+                            {importGroups > 0 && !readonly && (
+                                <label className="vimipad-import-allgroups">
+                                    <input
+                                        type="checkbox"
+                                        checked={importAll}
+                                        onChange={(e) => {
+                                            setImportAll(e.target.checked);
+                                            setPendingImport(null);
+                                        }}
+                                    />{' '}
+                                    {t('editor:importallgroups')}
+                                </label>
+                            )}
                         </div>
+                        {pendingImport !== null && (
+                            <div className="alert alert-warning vimipad-import-confirm mt-2" role="alert">
+                                <p>{t('editor:importallreplaceconfirm').replace('{$a}', String(importGroups))}</p>
+                                <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => void importIntoAll(pendingImport)}
+                                >{t('editor:confirm')}</button>{' '}
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setPendingImport(null)}
+                                >{t('editor:cancel')}</button>
+                            </div>
+                        )}
+                        {importNote !== '' && (
+                            <div className="alert alert-success vimipad-import-done mt-2" role="status">{importNote}</div>
+                        )}
                         <p className="text-muted small mt-1">{t('editor:importhint')}</p>
                     </fieldset>
                 </div>

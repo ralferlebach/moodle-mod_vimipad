@@ -25,8 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadform_stockflow';
-$plugin->version   = 2026100601;
+$plugin->version   = 2026122300;
 $plugin->requires  = 2024100700;
 $plugin->maturity  = MATURITY_ALPHA;
 $plugin->release   = '1.1.0-dev';
-$plugin->dependencies = ['mod_vimipad' => 2026100601];
+$plugin->dependencies = ['mod_vimipad' => 2026122300];

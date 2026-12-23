@@ -107,6 +107,7 @@ export const init = async(cmid, selector = 'vimipad-editor-root') => {
             groupid: parseInt(element.dataset.groupid || '0', 10),
             initialView,
             readonly: element.dataset.readonly === '1',
+            importGroups: parseInt(element.dataset.importgroups || '0', 10),
             targetUserid: parseInt(element.dataset.targetuserid || '0', 10),
             arrangeIterations: parseInt(element.dataset.arrangeiterations || '0', 10) || undefined,
             arrangeShrink: element.dataset.arrangeshrink !== '0',

@@ -163,6 +163,8 @@ final class backup_restore_test extends \advanced_testcase {
             'minnodes' => 4,
             'minrelations' => 2,
             'lockmodeforlearners' => 1,
+            'allowcrossgroupview' => 0,
+            'allowcrossgroupedit' => 0,
         ]);
         // A grade (referencing the snapshot) and a journal entry.
         $DB->insert_record('vimipad_grade', (object) [
@@ -226,6 +228,9 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame(1, (int) $newinstance->matchmode);
         $this->assertSame('reference,structure', $newinstance->activescorers);
         $this->assertSame(1, (int) $newinstance->lockmodeforlearners);
+        // Both default to 1, so a 0 can only come from the backup.
+        $this->assertSame(0, (int) $newinstance->allowcrossgroupview);
+        $this->assertSame(0, (int) $newinstance->allowcrossgroupedit);
         $this->assertSame(1, (int) $newinstance->peerreviewmode);
         $this->assertSame(3, (int) $newinstance->peerreviewcount);
         $this->assertSame(1, (int) $newinstance->journalallowprivate);

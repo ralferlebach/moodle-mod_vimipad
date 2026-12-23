@@ -44,6 +44,10 @@ $event->trigger();
 
 $completion = new completion_info($course);
 $completion->set_module_viewed($cm);
+// On a shared map others may have added what the rules ask for.
+if (!isguestuser()) {
+    \mod_vimipad\local\completion_updater::refresh((int) $instance->id, [(int) $USER->id]);
+}
 
 $PAGE->set_url('/mod/vimipad/view.php', ['id' => $cm->id]);
 $PAGE->set_title(format_string($instance->name));
@@ -58,23 +62,27 @@ $cansubmit = has_capability('mod/vimipad:submit', $context);
 
 $isgroup = (int) $instance->collaborationmode === \mod_vimipad\local\service\workspace_service::MODE_GROUP;
 
-// Group selector: teachers always (when a group mode is set); learners only with
-// visible groups; never for a course-wide map. In group collaboration the native
-// Moodle group menu drives the target and its 'group' param travels in the tab
-// URLs, so the selection persists across tabs without a custom separator.
+// Group maps: which groups may be opened, and whether the open one may be
+// changed, is decided by the shared access policy that the web services use too.
+// The menu is our own, because core's lists foreign groups only to holders of
+// moodle/site:accessallgroups. The 'group' param travels in the tab URLs, so the
+// selection persists across tabs.
 $activegroupid = 0;
-$showgroupmenu = false;
-if ($isgroup) {
-    $activegroupid = (int) groups_get_activity_group($cm, true);
-    $groupmode = groups_get_activity_groupmode($cm);
-    $showgroupmenu = ($groupmode == VISIBLEGROUPS) || ($cangrade && $groupmode != NOGROUPS);
-}
-
-// Foreign maps are viewed live but never edited. In group mode a user editing a
-// group they do not belong to (e.g. a teacher browsing groups) is read-only.
+$groupchoices = [];
 $readonly = false;
-if ($isgroup && $activegroupid) {
-    $readonly = !groups_is_member($activegroupid, $USER->id);
+$isforeigngroup = false;
+if ($isgroup) {
+    $groupchoices = \mod_vimipad\local\access::viewable_groups($instance, $context, (int) $USER->id);
+    $requestedgroup = optional_param('group', 0, PARAM_INT) ?: (int) groups_get_activity_group($cm, true);
+    if (isset($groupchoices[$requestedgroup])) {
+        $activegroupid = $requestedgroup;
+    } else if (!empty($groupchoices)) {
+        $activegroupid = (int) reset($groupchoices)->id;
+    }
+    if ($activegroupid) {
+        $readonly = !\mod_vimipad\local\access::can_edit_group($instance, $context, $activegroupid, (int) $USER->id);
+        $isforeigngroup = !groups_is_member($activegroupid, $USER->id);
+    }
 }
 
 // Individual mode: teachers may inspect a specific learner's map read-only via a
@@ -119,7 +127,8 @@ if (!in_array($tab, $availabletabs, true)) {
 
 // Load the editor bundle only on the tabs that render it.
 $editortabs = ['canvas', 'list', 'tools'];
-if ($canedit && in_array($tab, $editortabs, true)) {
+$showeditor = $canedit || ($isgroup && $activegroupid);
+if ($showeditor && in_array($tab, $editortabs, true)) {
     $PAGE->requires->js_call_amd('mod_vimipad/init', 'init', [$cm->id]);
 }
 
@@ -136,7 +145,7 @@ if ($targetuserid) {
 // Submitting requires mod/vimipad:submit in addition to edit access, matching
 // the create_snapshot external function.
 if (
-    $tab === 'journal' && $canedit && $cansubmit && !$readonly
+    $tab === 'journal' && $canedit && $cansubmit && !$readonly && !$isforeigngroup
         && \mod_vimipad\local\policy\request_policy::is_mutating_request()
         && optional_param('dosubmit', 0, PARAM_BOOL) && confirm_sesskey()
 ) {
@@ -169,7 +178,7 @@ if (
 // Handle group-consensus actions (start / confirm / cancel) from the same tab.
 $consensusaction = optional_param('consensus', '', PARAM_ALPHA);
 if (
-    $tab === 'journal' && $canedit && $cansubmit && !$readonly
+    $tab === 'journal' && $canedit && $cansubmit && !$readonly && !$isforeigngroup
         && \mod_vimipad\local\policy\request_policy::is_mutating_request()
         && in_array($consensusaction, ['start', 'confirm', 'cancel'], true) && confirm_sesskey()
 ) {
@@ -291,8 +300,22 @@ switch ($tab) {
         }
 
         // Group selector.
-        if ($showgroupmenu) {
-            groups_print_activity_menu($cm, new moodle_url('/mod/vimipad/view.php', $baseparams + ['tab' => $tab]));
+        if (count($groupchoices) > 1) {
+            $groupselect = new single_select(
+                new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id, 'tab' => $tab]),
+                'group',
+                array_map(
+                    static fn($group): string => format_string($group->name, true, ['context' => $context]),
+                    $groupchoices
+                ),
+                $activegroupid,
+                null,
+                'vimipadgroupselect'
+            );
+            $groupselect->label = get_string(
+                groups_get_activity_groupmode($cm) == VISIBLEGROUPS ? 'groupsvisible' : 'groupsseparate'
+            );
+            echo html_writer::div($OUTPUT->render($groupselect), 'groupselector');
         }
 
         // User selector (individual mode, teachers): inspect a learner's map.
@@ -323,7 +346,12 @@ switch ($tab) {
             echo $OUTPUT->render($userselect);
         }
 
-        if ($canedit) {
+        if ($showeditor) {
+            // Reaching all groups at once is offered to those who may edit every
+            // group; the web service checks the same again.
+            $importgroups = $isgroup && !$readonly
+                && \mod_vimipad\local\access::can_edit_all_groups($instance, $context, (int) $USER->id)
+                ? count(\mod_vimipad\local\access::eligible_groups($context)) : 0;
             echo html_writer::div(
                 get_string('editorloading', 'mod_vimipad'),
                 'vimipad-editor-placeholder',
@@ -334,6 +362,7 @@ switch ($tab) {
                     'data-groupid' => $activegroupid,
                     'data-view' => $tab,
                     'data-readonly' => $readonly ? 1 : 0,
+                    'data-importgroups' => $importgroups,
                     'data-targetuserid' => $targetuserid,
                     'data-arrangeiterations' => (int) (get_config('mod_vimipad', 'arrangeiterations') ?: 500),
                     'data-arrangeshrink' => get_config('mod_vimipad', 'arrangeshrink') === '0' ? 0 : 1,
@@ -536,17 +565,14 @@ switch ($tab) {
         // Resolve the workspace to display (own, or the inspected foreign one).
         if ($readonly && $targetuserid) {
             $ws = $wsservice->find_for_user($instance, $targetuserid);
-        } else if ($readonly && $isgroup && $activegroupid) {
-            $ws = $DB->get_record(
-                'vimipad_workspace',
-                ['vimipadid' => $instance->id, 'groupid' => $activegroupid]
-            ) ?: null;
+        } else if (($readonly || $isforeigngroup) && $isgroup && $activegroupid) {
+            $ws = $wsservice->find_for_group($instance, $activegroupid);
         } else {
             $ws = $wsservice->get_or_create_for_user($instance, $context, (int) $USER->id, $activegroupid ?: null);
         }
 
         // Submission block (own map only, and only for users allowed to submit).
-        if (!$readonly && $canedit && $cansubmit && $ws !== null) {
+        if (!$readonly && !$isforeigngroup && $canedit && $cansubmit && $ws !== null) {
             echo $OUTPUT->heading(get_string('submission', 'mod_vimipad'), 4);
             $formaction = (new moodle_url('/mod/vimipad/view.php', $baseparams + ['tab' => 'journal']))->out(false);
             $isconsensus = $isgroup && (int) $instance->requireallteamsubmit === 1 && !empty($ws->groupid);
@@ -633,13 +659,20 @@ switch ($tab) {
 
         // Journal display: entries in growing, collapsible time buckets.
         echo $OUTPUT->heading(get_string('tab:journal', 'mod_vimipad'), 4);
+        // Being allowed to look at a group's map, or to help with it, does not open
+        // what its members wrote about their work. That is for graders.
+        if ($isforeigngroup && !$cangrade) {
+            echo html_writer::tag('p', get_string('journal:foreigngroup', 'mod_vimipad'), ['class' => 'text-muted']);
+            break;
+        }
+        $foreignjournal = $readonly || $isforeigngroup;
         // Journal history is paginated: it grows without bound over a course, so
         // a long-running workspace must not load every entry into one page.
         $journalperpage = 50;
         $journalpage = optional_param('journalpage', 0, PARAM_INT);
         $journaltotal = 0;
         if ($ws !== null) {
-            $journaltotal = $readonly
+            $journaltotal = $foreignjournal
                 ? $journalservice->count_teacher_visible((int) $ws->id)
                 : $journalservice->count_entries_for_user((int) $ws->id, (int) $USER->id);
         }
@@ -647,7 +680,7 @@ switch ($tab) {
             $journalpage = 0;
         }
         $journalfrom = $journalpage * $journalperpage;
-        $entries = ($ws === null) ? [] : ($readonly
+        $entries = ($ws === null) ? [] : ($foreignjournal
             ? $journalservice->get_teacher_visible((int) $ws->id, $journalfrom, $journalperpage)
             : $journalservice->get_entries_for_user(
                 (int) $ws->id,

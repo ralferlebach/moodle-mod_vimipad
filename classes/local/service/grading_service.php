@@ -145,6 +145,8 @@ class grading_service {
             $eventdata['relateduserid'] = (int) $workspace->userid;
         }
         \mod_vimipad\event\snapshot_graded::create($eventdata)->trigger();
+
+        \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $recipients);
     }
 
     /**

@@ -1,19 +1,23 @@
 name: Playwright collaboration
 
-# Browser/collaboration tests (AP5). These need a live Moodle site, so they run
-# separately from the moodle-plugin-ci static pipeline. Manual and scheduled by
-# default to keep PR runs fast; enable on push if you want it on every change.
-#
-# NOTE: workflow_dispatch only appears in the Actions UI once this file exists on
-# the repository's DEFAULT branch.
+# The user stories in a real browser. They need a live Moodle site, so they run
+# apart from the moodle-plugin-ci pipeline: on every push to main, because a
+# release requires them for exactly the released commit, weekly, and on demand.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1'
 
+permissions:
+  contents: read
+
 jobs:
   playwright:
-    runs-on: ubuntu-latest
+    name: Browser stories
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
@@ -35,19 +39,20 @@ jobs:
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.2'
           extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
           ini-values: max_input_vars=5000
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
@@ -85,7 +90,7 @@ jobs:
         run: |
           cd moodle
           PHP_CLI_SERVER_WORKERS=8 php -S localhost:8000 -t . >/tmp/moodle-server.log 2>&1 &
-          for i in $(seq 1 40); do
+          for _ in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
               http://localhost:8000/login/index.php || true)
             if [ "$code" = "200" ]; then
@@ -118,7 +123,7 @@ jobs:
       - name: Install Playwright and browsers
         run: |
           cd moodle/mod/vimipad/tests/playwright
-          npm install
+          npm ci
           npx playwright install --with-deps chromium
 
       - name: Run Playwright tests
@@ -134,11 +139,11 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report
           path: |
             moodle/mod/vimipad/tests/playwright/playwright-report
             moodle/mod/vimipad/tests/playwright/test-results
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: ignore

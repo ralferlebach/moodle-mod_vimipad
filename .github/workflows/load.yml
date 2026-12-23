@@ -41,6 +41,9 @@ on:
         description: '[external mode] Course-module id of the activity'
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   jmeter:
     runs-on: ubuntu-latest
@@ -64,13 +67,14 @@ jobs:
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
 
       - name: Set up PHP
         if: ${{ github.event.inputs.mode == 'selfcontained' }}
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.2'
           extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
@@ -98,7 +102,7 @@ jobs:
           # Serve with multiple workers so parallel REST calls don't serialise.
           PHP_CLI_SERVER_WORKERS=8 php -S localhost:8000 -t . \
             >/tmp/moodle-server.log 2>&1 &
-          for i in $(seq 1 40); do
+          for _ in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
               http://localhost:8000/login/index.php || true)
             [ "$code" = "200" ] && break
@@ -120,24 +124,33 @@ jobs:
         env:
           # In external mode the token comes from a secret, never an input.
           EXT_TOKEN: ${{ secrets.VIMIPAD_LOAD_TOKEN }}
+          MODE: ${{ github.event.inputs.mode }}
+          EXT_BASE_URL: ${{ github.event.inputs.base_url }}
+          EXT_WORKSPACE: ${{ github.event.inputs.workspaceid }}
+          EXT_CMID: ${{ github.event.inputs.cmid }}
+          OWN_BASE_URL: ${{ steps.selfcontained.outputs.base_url }}
+          OWN_WORKSPACE: ${{ steps.selfcontained.outputs.workspaceid }}
+          OWN_CMID: ${{ steps.selfcontained.outputs.cmid }}
+          OWN_TOKEN: ${{ steps.selfcontained.outputs.token }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "external" ]; then
+          if [ "$MODE" = "external" ]; then
             if [ -z "$EXT_TOKEN" ]; then
               echo "::error::external mode needs the repository secret VIMIPAD_LOAD_TOKEN"
               exit 1
             fi
-            echo "base_url=${{ github.event.inputs.base_url }}" >> "$GITHUB_OUTPUT"
-            echo "workspaceid=${{ github.event.inputs.workspaceid }}" >> "$GITHUB_OUTPUT"
-            echo "cmid=${{ github.event.inputs.cmid }}" >> "$GITHUB_OUTPUT"
-            echo "::add-mask::$EXT_TOKEN"
-            echo "token=$EXT_TOKEN" >> "$GITHUB_OUTPUT"
+            base_url="$EXT_BASE_URL"; workspaceid="$EXT_WORKSPACE"; cmid="$EXT_CMID"; token="$EXT_TOKEN"
           else
-            echo "::add-mask::${{ steps.selfcontained.outputs.token }}"
-            echo "base_url=${{ steps.selfcontained.outputs.base_url }}" >> "$GITHUB_OUTPUT"
-            echo "token=${{ steps.selfcontained.outputs.token }}" >> "$GITHUB_OUTPUT"
-            echo "workspaceid=${{ steps.selfcontained.outputs.workspaceid }}" >> "$GITHUB_OUTPUT"
-            echo "cmid=${{ steps.selfcontained.outputs.cmid }}" >> "$GITHUB_OUTPUT"
+            base_url="$OWN_BASE_URL"; workspaceid="$OWN_WORKSPACE"; cmid="$OWN_CMID"; token="$OWN_TOKEN"
           fi
+          # The values end up on a command line, so nothing but what they should be.
+          [[ "$base_url" =~ ^https?://[A-Za-z0-9./:_-]+$ && "$workspaceid" =~ ^[0-9]+$ && "$cmid" =~ ^[0-9]+$ ]]
+          echo "::add-mask::$token"
+          {
+            echo "base_url=$base_url"
+            echo "workspaceid=$workspaceid"
+            echo "cmid=$cmid"
+            echo "token=$token"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up JMeter
         run: |
@@ -148,16 +161,20 @@ jobs:
       # `duration` seconds (scheduler + continue_forever in the plan), instead of
       # a fixed small loop count where early threads finish before the last start.
       - name: Run load plan
+        env:
+          BASE_URL: ${{ steps.params.outputs.base_url }}
+          TOKEN: ${{ steps.params.outputs.token }}
+          WORKSPACEID: ${{ steps.params.outputs.workspaceid }}
+          CMID: ${{ steps.params.outputs.cmid }}
+          THREADS: ${{ github.event.inputs.threads }}
+          RAMPUP: ${{ github.event.inputs.rampup }}
+          DURATION: ${{ github.event.inputs.duration }}
         run: |
           apache-jmeter-5.6.3/bin/jmeter -n \
             -t plugin/tests/load/vimipad-read-endpoints.jmx \
-            -Jbase_url='${{ steps.params.outputs.base_url }}' \
-            -Jtoken='${{ steps.params.outputs.token }}' \
-            -Jworkspaceid='${{ steps.params.outputs.workspaceid }}' \
-            -Jcmid='${{ steps.params.outputs.cmid }}' \
-            -Jthreads='${{ github.event.inputs.threads }}' \
-            -Jrampup='${{ github.event.inputs.rampup }}' \
-            -Jduration='${{ github.event.inputs.duration }}' \
+            -Jbase_url="$BASE_URL" -Jtoken="$TOKEN" \
+            -Jworkspaceid="$WORKSPACEID" -Jcmid="$CMID" \
+            -Jthreads="$THREADS" -Jrampup="$RAMPUP" -Jduration="$DURATION" \
             -l results.jtl
 
       - name: Show Moodle server log on failure
@@ -166,7 +183,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: jmeter-results
           path: results.jtl

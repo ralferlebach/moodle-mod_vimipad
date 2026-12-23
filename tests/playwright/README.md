@@ -56,3 +56,14 @@ the specs read via `support/env.ts` — including `VIMIPAD_BASE_URL`, taken from
 - The specs run **serially with one worker** because both clients share one map.
 - Passwords here are throwaway fixtures for a disposable site — never point this
   at production.
+
+## Accessibility (a11y.spec.ts)
+
+| Story | Checks |
+|---|---|
+| X0 | control: an unnamed button added on purpose is reported |
+| X1 | no violation of the WCAG 2.2 A and AA rules that axe can check |
+| X2 | the main task can be done with the keyboard alone |
+| X3 | the page stays usable at 200 % zoom, without scrolling sideways |
+
+An automatic check finds only part of all barriers. A clean result is no statement of conformance.

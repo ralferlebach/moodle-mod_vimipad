@@ -130,6 +130,13 @@ class apply_operation extends external_api {
             ],
         ])->trigger();
 
+        if (
+            (int) $instance->completionminnodes > 0
+            && in_array($params['operationtype'], ['node_create', 'node_delete'], true)
+        ) {
+            \mod_vimipad\local\completion_updater::refresh((int) $instance->id, [(int) $USER->id]);
+        }
+
         return [
             'revision' => $result['revision'],
             'stableid' => (string) ($result['stableid'] ?? ''),

@@ -1,0 +1,98 @@
+# Dependency, workflow and code scanning.
+#
+# The plugin ships no Composer packages and builds its scripts ahead of time, so
+# these checks are about the build and test tools and the bundled React. Findings appear in
+# the log and, for CodeQL and Scorecard, under Security > Code scanning.
+
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+      - development
+  pull_request:
+  schedule:
+    - cron: '30 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: "npm audit"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: What ships must be free of known vulnerabilities
+        run: npm audit --omit=dev
+      # Exceptions carry a reason and an end date: .github/audit-exceptions.json.
+      - name: Build and test tools may not carry high or critical ones
+        run: |
+          npm audit --json > audit.json || true
+          python3 .github/scripts/audit_check.py .github/audit-exceptions.json < audit.json
+          npm --prefix tests/playwright audit --audit-level=high
+
+  workflows:
+    name: "Workflow lint"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # actionlint runs shellcheck on every run block as well.
+      - name: actionlint and zizmor
+        run: |
+          pipx install actionlint-py==1.7.12.25
+          pipx install zizmor==1.33.1
+          # Left out: style hints, and the note on single quotes, which are meant
+          # to keep the shell from expanding PHP variables.
+          actionlint -ignore 'SC2016' -ignore 'SC2129' -ignore 'SC2001'
+          zizmor --offline --min-severity medium .github/workflows
+
+  codeql:
+    name: "CodeQL"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: javascript-typescript
+          config: |
+            paths-ignore:
+              - amd/build
+              - node_modules
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+  scorecard:
+    name: "OpenSSF Scorecard"
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # publish_results stays off: whether the score is shown publicly is the
+      # owner's decision.
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: false
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: scorecard.sarif

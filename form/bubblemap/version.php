@@ -25,11 +25,11 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadform_bubblemap';
-$plugin->version   = 2026100601;
+$plugin->version   = 2026122300;
 $plugin->requires  = 2024100700;   // Moodle 4.5.0.
 $plugin->maturity  = MATURITY_ALPHA;
 $plugin->release   = '1.1.0-dev';
 $plugin->dependencies = [
     // The stable public profile API landed in mod_vimipad 0.7.27.
-    'mod_vimipad' => 2026100601,
+    'mod_vimipad' => 2026122300,
 ];

@@ -41,10 +41,8 @@ $workspace = $DB->get_record(
     MUST_EXIST
 );
 
-// Graders may export any workspace; everyone else only one they may edit.
-if (!has_capability('mod/vimipad:grade', $context)) {
-    \mod_vimipad\local\access::require_edit($instance, $context, $workspace, (int) $USER->id);
-}
+// Whoever may look at a map may export it.
+\mod_vimipad\local\access::require_view($instance, $context, $workspace, (int) $USER->id);
 
 $exporter = new \mod_vimipad\local\service\export_service();
 $profile = $instance->defaultprofile;

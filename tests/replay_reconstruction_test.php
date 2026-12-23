@@ -89,11 +89,6 @@ final class replay_reconstruction_test extends \advanced_testcase {
 
         $state = (new reconstruction_service())->reconstruct($ws->id, $rev);
 
-        fwrite(STDERR, "\n=== Replay bei rev $rev ===\n");
-        fwrite(STDERR, 'nodes: ' . count($state['nodes']) . "\n");
-        fwrite(STDERR, 'relations: ' . count($state['relations']) . "\n");
-        fwrite(STDERR, 'containers: ' . count($state['containers']) . "\n");
-
         $this->assertCount(2, $state['nodes'], 'expected 2 nodes');
         $this->assertCount(1, $state['relations'], 'expected 1 relation');
         $this->assertCount(1, $state['containers'], 'expected 1 container');

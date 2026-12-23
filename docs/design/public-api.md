@@ -33,6 +33,26 @@ selbst Kontext/Capability prüfen.
 - `map::state_at(int $workspaceid, int $revision): array`
   liefert `['nodes' => [...], 'relations' => [...], 'containers' => [...]]`
   (jeweils lebende stdClass-Records bei dieser Revision).
+- `map::current_value(int $workspaceid, string $profile): array`
+  liefert den **aktuellen** normalisierten Wert einer vorhandenen Map, mit
+  derselben Struktur wie Snapshot und Export (alle drei entstehen im selben
+  Code): `profile`, `revision`, `nodes`, `relations`, `containers`,
+  `memberships`, `layout` (Positionen **und** Größen, sonst `null`), `metadata`.
+  Direkt JSON-kodierbar und für die Nur-Lese-Anzeige geeignet. Rein lesend: legt
+  weder Workspace noch Snapshot an und ändert Revision, Layout und
+  Operationslog nicht. Ein unbekannter Workspace löst eine Exception aus.
+
+### `\mod_vimipad\api\workspaces`
+
+Beantwortet, welche Maps jemand nach den Regeln der Aktivität sehen darf
+(Zusammenarbeitsmodus, Gruppenmodus, Gruppierung, Rechte, Aktivitätsschalter).
+Abgeleitete Plugins fragen hier, statt diese Regeln nachzubauen, und rufen erst
+danach `map::current_value()` auf.
+
+- `workspaces::viewable(int $cmid, int $userid, int $limit = 0): stdClass[]`
+  liefert die vorhandenen sichtbaren Maps (`id`, `userid`, `groupid`,
+  `revision`, `timemodified`, `profile`), legt aber nie eine an.
+- `workspaces::can_view(int $workspaceid, int $userid): bool`
 
 ### `\mod_vimipad\api\score`
 

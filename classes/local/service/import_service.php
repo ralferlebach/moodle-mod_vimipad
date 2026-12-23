@@ -43,6 +43,107 @@ class import_service {
      * @throws \moodle_exception If the document is not a valid ViMi Pad export.
      */
     public function import_json(string $json, stdClass $workspace, int $userid, string $mode = 'append'): array {
+        return $this->apply_data($this->parse_json($json), $workspace, $userid, $mode);
+    }
+
+    /**
+     * Import one document into the maps of several groups, all or nothing.
+     *
+     * The document is parsed before anything is touched. The write locks of all
+     * target maps are held for the whole run, and every change happens in one
+     * transaction, so a failure in the last group also undoes the first. As with
+     * a single import, positions are written after the commit.
+     *
+     * @param string $document The JSON or XML export document.
+     * @param stdClass[] $workspaces The target workspace records.
+     * @param int $userid The acting user id.
+     * @param string $mode 'append' or 'replace'.
+     * @return array{nodes: int, relations: int, containers: int, memberships: int} Totals over all maps.
+     * @throws \moodle_exception If the document is invalid or a map cannot be written.
+     */
+    public function import_into_many(string $document, array $workspaces, int $userid, string $mode): array {
+        global $DB;
+
+        $data = self::is_xml($document) ? $this->parse_xml($document) : $this->parse_json($document);
+
+        // A fixed order, so two of these running at once cannot each hold a lock
+        // the other is waiting for.
+        $ids = array_map(static fn(stdClass $workspace): int => (int) $workspace->id, $workspaces);
+        sort($ids);
+
+        $totals = ['nodes' => 0, 'relations' => 0, 'containers' => 0, 'memberships' => 0];
+        $locks = [];
+        $done = [];
+        try {
+            foreach ($ids as $id) {
+                $locks[] = \mod_vimipad\local\lock\workspace_writelock::acquire($id);
+            }
+
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                foreach ($ids as $id) {
+                    // Read under the lock: the revision may have moved meanwhile.
+                    $workspace = $DB->get_record('vimipad_workspace', ['id' => $id], '*', MUST_EXIST);
+                    [$counts, $idmap] = $this->apply_elements_locked($data, $workspace, $userid, $mode);
+                    $done[] = [$workspace, $idmap];
+                    foreach ($counts as $kind => $count) {
+                        $totals[$kind] += $count;
+                    }
+                }
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                if ($transaction->is_disposed()) {
+                    // The commit itself was refused: nothing left to undo here.
+                    throw $e;
+                }
+                $transaction->rollback($e);
+            }
+
+            foreach ($done as [$workspace, $idmap]) {
+                $this->apply_layout($data, $workspace, $idmap, $userid, $mode);
+            }
+        } finally {
+            foreach ($locks as $lock) {
+                $lock->release();
+            }
+        }
+
+        return $totals;
+    }
+
+    /**
+     * Check that a document can be read, without importing it.
+     *
+     * @param string $document The JSON or XML export document.
+     * @return void
+     * @throws \moodle_exception If the document is not a valid ViMi Pad export.
+     */
+    public function assert_importable(string $document): void {
+        if (self::is_xml($document)) {
+            $this->parse_xml($document);
+        } else {
+            $this->parse_json($document);
+        }
+    }
+
+    /**
+     * Whether an import document is XML rather than JSON.
+     *
+     * @param string $document The document.
+     * @return bool
+     */
+    public static function is_xml(string $document): bool {
+        return str_starts_with(ltrim($document), '<');
+    }
+
+    /**
+     * Parse a ViMi Pad JSON export into the normalized map structure.
+     *
+     * @param string $json The JSON document.
+     * @return array The normalized data.
+     * @throws \moodle_exception If the document is not a valid ViMi Pad export.
+     */
+    private function parse_json(string $json): array {
         if (strlen($json) > \mod_vimipad\local\policy\limits::MAX_IMPORT_BYTES) {
             throw new \moodle_exception('error:importtoolarge', 'mod_vimipad');
         }
@@ -56,7 +157,7 @@ class import_service {
             throw new \moodle_exception('error:importformat', 'mod_vimipad');
         }
 
-        return $this->apply_data($data, $workspace, $userid, $mode);
+        return $data;
     }
 
     /**
@@ -178,14 +279,46 @@ class import_service {
     private function apply_data(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire((int) $workspace->id);
         try {
-            return $this->apply_data_locked($data, $workspace, $userid, $mode);
+            [$counts, $idmap] = $this->apply_elements_locked($data, $workspace, $userid, $mode);
+            // Apply the imported layout after commit (remapped to the new stable
+            // ids), so the imported arrangement is preserved. Positions are
+            // non-critical: a failure here does not undo the imported elements.
+            $this->apply_layout($data, $workspace, $idmap, $userid, $mode);
+            return $counts;
         } finally {
             $lock->release();
         }
     }
 
     /**
-     * Import body, assuming the caller holds the workspace write lock. Uses
+     * Import the elements in one transaction, assuming the caller holds the
+     * workspace write lock.
+     *
+     * @param array $data The normalized data (with 'nodes' and 'relations').
+     * @param stdClass $workspace The target workspace record.
+     * @param int $userid The acting user id.
+     * @param string $mode 'append' (default) or 'replace'.
+     * @return array [array $counts, array $idmap] See {@see write_elements()}.
+     */
+    private function apply_elements_locked(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $result = $this->write_elements($data, $workspace, $userid, $mode);
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            if ($transaction->is_disposed()) {
+                // The commit itself was refused: nothing left to undo here.
+                throw $e;
+            }
+            $transaction->rollback($e);
+        }
+        return $result;
+    }
+
+    /**
+     * Import body, running inside the caller's lock and transaction. Uses
      * operation_service::apply_locked() because this method already owns the
      * lock (a re-entrant acquire could deadlock).
      *
@@ -193,9 +326,10 @@ class import_service {
      * @param stdClass $workspace The target workspace record.
      * @param int $userid The acting user id.
      * @param string $mode 'append' (default) or 'replace'.
-     * @return array{nodes: int, relations: int, containers: int, memberships: int} Counts of imported elements.
+     * @return array [array $counts, array $idmap] The counts of imported elements by
+     *     kind, and the map from exported to new stable ids.
      */
-    private function apply_data_locked(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
+    private function write_elements(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
         global $DB;
 
         $nodes = is_array($data['nodes'] ?? null) ? $data['nodes'] : [];
@@ -212,8 +346,6 @@ class import_service {
         $idmap = [];
         $nodecount = 0;
         $relationcount = 0;
-
-        $transaction = $DB->start_delegated_transaction();
 
         if ($mode === 'replace') {
             // Remove the entire existing map first, so the import starts from a
@@ -365,19 +497,12 @@ class import_service {
             $membershipcount++;
         }
 
-        $transaction->allow_commit();
-
-        // Apply the imported layout after commit (remapped to the new stable
-        // ids), so the imported arrangement is preserved. Positions are
-        // non-critical: a failure here does not undo the imported elements.
-        $this->apply_layout($data, $workspace, $idmap, $userid, $mode);
-
-        return [
+        return [[
             'nodes' => $nodecount,
             'relations' => $relationcount,
             'containers' => $containercount,
             'memberships' => $membershipcount,
-        ];
+        ], $idmap];
     }
 
     /**
