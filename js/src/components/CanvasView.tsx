@@ -1280,6 +1280,9 @@ export function CanvasView(props: Props): React.ReactElement {
                                     onChange={e => setContainerName(e.target.value)}
                                     onBlur={() => commitRenameContainer(container.stableid)}
                                     onKeyDown={e => {
+                                        // Keep the keys of the text field away from the canvas,
+                                        // which would take Backspace for "delete the selection".
+                                        e.stopPropagation();
                                         if (e.key === 'Enter') {
                                             commitRenameContainer(container.stableid);
                                         }

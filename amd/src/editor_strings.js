@@ -50,7 +50,7 @@ export const STRING_KEYS = [
     'editor:line_straight', 'editor:listview', 'editor:loading',
     'editor:locked', 'editor:nodelabel', 'editor:norelations', 'editor:normalview', 'editor:object',
     'editor:readonly', 'editor:rearrange', 'editor:redo', 'editor:undo',
-    'editor:relation', 'editor:relations', 'editor:reledit',
+    'editor:relation', 'editor:relations', 'editor:relationtype', 'editor:reledit',
     'editor:reverse', 'editor:retarget', 'editor:revision',
     'editor:subject', 'editor:submit', 'editor:submitconfirm', 'editor:submitpending',
     'editor:fmt_bigger', 'editor:fmt_delete', 'editor:fmt_duplicate', 'editor:fmt_ellipse',

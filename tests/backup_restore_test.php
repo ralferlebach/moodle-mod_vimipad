@@ -369,4 +369,53 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertEquals($value((int) $workspace->id), $value((int) $newworkspace->id));
         $this->assertCount(1, $value((int) $newworkspace->id)['memberships']);
     }
+
+    /**
+     * Whatever belongs to a submission comes along: annotations, reviews, drafts, the
+     * journal and the lock on submitting. A filled in rubric that is not part of the backup
+     * leaves no loose end, and persons who are not either become nobody.
+     *
+     * @return void
+     */
+    public function test_everything_around_a_submission(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $student = (int) $generator->create_and_enrol($course, 'student')->id;
+        $instance = $generator->create_module('vimipad', ['course' => $course->id]);
+        $maps = $generator->get_plugin_generator('mod_vimipad');
+        $workspace = $maps->create_workspace($instance, $student, [['stableid' => 'node_aaaaaaaaaaaa', 'label' => 'A']], true);
+        $snapshot = (int) $workspace->snapshotid;
+        $DB->set_field('vimipad', 'referencesnapshotid', $snapshot, ['id' => $instance->id]);
+        $maps->create_grade($instance, $student, ['grade' => 5, 'snapshotid' => $snapshot, 'grader' => 2]);
+        $rows = [
+            'vimipad_annotation' => ['snapshotid' => $snapshot, 'userid' => 2, 'targettype' => 'map', 'targetstableid' => '',
+                'commenttext' => 'Look here', 'commentformat' => FORMAT_PLAIN, 'timecreated' => 1, 'timemodified' => 1],
+            'vimipad_aifeedback' => ['snapshotid' => $snapshot, 'graderid' => 2, 'drafttext' => 'Draft', 'timecreated' => 1,
+                'timemodified' => 1],
+            'vimipad_peerreview' => ['snapshotid' => $snapshot, 'reviewerid' => 2, 'status' => 1, 'score' => 3,
+                'reviewcomment' => 'Nice', 'timeallocated' => 1, 'timemodified' => 1],
+            'vimipad_gradeinstance' => ['snapshotid' => $snapshot, 'raterid' => 2, 'instanceid' => 999999, 'timemodified' => 1],
+            'vimipad_journalentry' => ['workspaceid' => $workspace->id, 'userid' => $student, 'entrytext' => 'Today',
+                'entryformat' => FORMAT_PLAIN, 'visibility' => 1, 'revision' => 1, 'timecreated' => 1, 'timemodified' => 1],
+        ];
+        foreach ($rows as $table => $row) {
+            $DB->insert_record($table, (object) $row);
+        }
+
+        $newcourseid = $this->backup_and_restore($course, true);
+        $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
+        $newworkspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $restored->id], '*', MUST_EXIST);
+        $newsnapshot = (int) $DB->get_field('vimipad_snapshot', 'id', ['workspaceid' => $newworkspace->id], MUST_EXIST);
+        $this->assertNotSame($snapshot, $newsnapshot);
+        $this->assertEquals($newsnapshot, $restored->referencesnapshotid);
+        $this->assertEquals($newsnapshot, $DB->get_field('vimipad_grade', 'snapshotid', ['vimipadid' => $restored->id]));
+        $this->assertSame('Look here', $DB->get_field('vimipad_annotation', 'commenttext', ['snapshotid' => $newsnapshot]));
+        $this->assertSame('Draft', $DB->get_field('vimipad_aifeedback', 'drafttext', ['snapshotid' => $newsnapshot]));
+        $this->assertSame('Nice', $DB->get_field('vimipad_peerreview', 'reviewcomment', ['snapshotid' => $newsnapshot]));
+        $this->assertSame('Today', $DB->get_field('vimipad_journalentry', 'entrytext', ['workspaceid' => $newworkspace->id]));
+        $this->assertFalse($DB->record_exists('vimipad_gradeinstance', ['snapshotid' => $newsnapshot]));
+    }
 }

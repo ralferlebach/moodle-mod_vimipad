@@ -158,4 +158,64 @@ final class consensus_service_test extends \advanced_testcase {
         $this->expectException(\moodle_exception::class);
         $service->start($this->instance, $this->workspace, $this->context, (int) $stranger->id);
     }
+
+    /**
+     * The vote is no way around what the activity asks of a map: neither starting nor
+     * the last confirmation submits one that falls short, and nothing stays locked.
+     *
+     * @return void
+     */
+    public function test_constraints_hold_for_the_vote(): void {
+        global $DB;
+        $service = new consensus_service();
+        $attempt = function (string $step, int $userid) use ($service): string {
+            try {
+                $service->$step($this->instance, $this->workspace, $this->context, $userid);
+                return '';
+            } catch (\moodle_exception $e) {
+                return $e->errorcode;
+            }
+        };
+
+        $this->instance->minnodes = 1;
+        $this->assertSame('error:constraintsnotmet', $attempt('start', $this->u1));
+        $this->assertSame(consensus_service::STATE_OPEN, $service->state($this->workspace));
+
+        $this->instance->minnodes = 0;
+        $this->assertSame('', $attempt('start', $this->u1));
+        $this->instance->minnodes = 1;
+        $this->assertSame('error:constraintsnotmet', $attempt('confirm', $this->u2));
+        $this->assertSame(0, $DB->count_records('vimipad_snapshot'));
+
+        $DB->insert_record('vimipad_node', (object) [
+            'workspaceid' => $this->workspace->id, 'stableid' => 'node_aaaaaaaaaaaa', 'type' => 'concept', 'label' => 'Cell',
+            'contentformat' => FORMAT_HTML, 'timecreated' => 1, 'timemodified' => 1, 'deleted' => 0,
+        ]);
+        $this->assertSame('', $attempt('confirm', $this->u2));
+        $this->assertSame(1, $DB->count_records('vimipad_snapshot', ['workspaceid' => $this->workspace->id]));
+    }
+
+    /**
+     * Whoever cannot take part any more is not waited for.
+     *
+     * @return void
+     */
+    public function test_a_suspended_member_does_not_block_the_group(): void {
+        global $DB;
+        $service = new consensus_service();
+        $courseid = $this->instance->course;
+        $enrol = $DB->get_field('enrol', 'id', ['courseid' => $courseid, 'enrol' => 'manual'], MUST_EXIST);
+        $DB->set_field('user_enrolments', 'status', ENROL_USER_SUSPENDED, ['enrolid' => $enrol, 'userid' => $this->u2]);
+
+        $status = $service->get_status($this->instance, $this->workspace, $this->context);
+        $this->assertSame([$this->u1], array_column($status['members'], 'userid'));
+        try {
+            $service->start($this->instance, $this->workspace, $this->context, $this->u2);
+            $this->fail('A suspended member started the vote.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:notgroupmember', $e->errorcode);
+        }
+        $result = $service->start($this->instance, $this->workspace, $this->context, $this->u1);
+        $this->assertSame(consensus_service::STATE_SUBMITTED, $result['state']);
+    }
 }

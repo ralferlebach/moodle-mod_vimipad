@@ -63,8 +63,8 @@ jobs:
           node build.mjs
           git diff --exit-code -- amd/build/editor_lazy.min.js amd/build/editor_lazy.min.js.map
 
-      # Missing or foreign reports and files left out are errors; the floors only warn
-      # until the maintainer confirms them in .github/coverage.json.
+      # Missing or foreign reports, files left out, and figures below the floors in
+      # .github/coverage.json are errors.
       - name: Check the JavaScript coverage
         env:
           BASE: HEAD^1

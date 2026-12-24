@@ -8,6 +8,50 @@
 
 
 
+## 1.1.0-dev, build 2026122401
+
+### Security
+- Only those who may manage locks can lift the lock of an element, and with "Allow
+  learners to use lock mode" learners as well. An element stays as long as a locked
+  relation is attached to it.
+- The report shows the maps that a person may open, not those of other groups.
+- Messages to a Mercure hub are private and hold the number of the revision only. The
+  token of the server is good for one map.
+- Text of learners goes to an AI marked as material, and an answer without exactly one
+  whole number from 0 to 100 is no score. (#27)
+
+### Changed
+- If the AI gives no usable score, the grading page says so and why. Before, it looked
+  like a suggestion of 0 %. A real 0 is still shown as 0. Grades that were already given
+  stay as they are. (#27)
+- api\score::fraction() returns null for assessors that give no score, only an overview.
+- A submission that all group members confirm has to meet the same requirements as any
+  other. Members who are suspended or may not submit are not asked.
+- An import with an unknown mode is refused. It used to add the elements.
+
+### Fixed
+- On Moodle 4.5 a Mercure hub received damaged messages.
+- Undoing the deletion of a container or a relation brings back its label, style and
+  locks. Duplicating a node can be undone.
+- Backspace in the name of a container deleted the selected elements.
+- In a quiz or a database, moving one element dropped the stored places and sizes of all
+  others.
+- Changing the colour of an element removed its lock.
+- Tooltips of the revision viewer showed the names of strings instead of their text.
+
+### Build and tests
+- Every coverage figure is at least 90 %, and the pipelines fail below that. This holds
+  for lines and branches, pages, code that decides about access, TypeScript, AMD modules
+  and changed lines.
+- The measurement no longer crashes with Xdebug 3.5: only files of the plugin are
+  measured, not what the tests put in place of the database.
+- New tests for every web service, for every upgrade step from the first version on, for
+  the pages and for the editor. They found the faults listed above.
+- The browser stories run when somebody starts them, no longer at every push. They must
+  have run on the commit before a release.
+- The browser stories log in again at once if Moodle has emptied the password field.
+- Two log files that had been committed by mistake are gone, now for good.
+
 ## 1.1.0-dev, build 2026122400
 
 ### Changed

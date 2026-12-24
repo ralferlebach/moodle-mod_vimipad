@@ -1,17 +1,11 @@
 name: Playwright user stories
 
 # The user stories in a real browser. They need a live Moodle site, so they run
-# apart from the moodle-plugin-ci pipeline: on every push to development and main; a
-# release requires them for exactly the released commit. Weekly, and on demand. The oldest
-# and the newest Moodle version run, because the browser side of Moodle changed in between.
+# apart from the moodle-plugin-ci pipeline, and only by hand: Actions, this workflow, Run
+# workflow. A release requires a run for exactly the released commit. The oldest and the
+# newest Moodle version run, because the browser side of Moodle changed in between.
 on:
-  push:
-    branches:
-      - main
-      - development
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * 1'
 
 permissions:
   contents: read

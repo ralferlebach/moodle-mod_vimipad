@@ -37,15 +37,22 @@ class operation_service {
     /** @var bool Whether template element locks are bypassed (author/manage context). */
     private bool $bypasslocks;
 
+    /** @var bool Whether the caller may change the template locks themselves. */
+    private bool $maylock;
+
     /**
      * Construct the service, optionally bypassing template element locks.
      *
      * @param bool $bypasslocks If true, template element locks are not enforced,
      *                          for users who may author/manage the template
      *                          (mod/vimipad:manageprofiles). Learners get false.
+     * @param bool $maylock If true, a caller bound by the locks may still set and
+     *                      lift them: a manager in lock mode, or a learner where
+     *                      the activity allows learners to use lock mode.
      */
-    public function __construct(bool $bypasslocks = false) {
+    public function __construct(bool $bypasslocks = false, bool $maylock = false) {
         $this->bypasslocks = $bypasslocks;
+        $this->maylock = $maylock;
     }
 
     /**
@@ -245,9 +252,7 @@ class operation_service {
                 // Reuse any existing row with this stable id (revives a
                 // soft-deleted node), so undo of a deletion / redo of a creation
                 // does not violate the unique (workspaceid, stableid) index.
-                $existing = $DB->get_record('vimipad_node', [
-                    'workspaceid' => $workspaceid, 'stableid' => $stableid,
-                ]);
+                $existing = $this->get_deleted_element('vimipad_node', $workspaceid, $stableid);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_node', (object) $record);
@@ -305,9 +310,7 @@ class operation_service {
                 ];
                 // Reuse any existing row with this stable id (revives a
                 // soft-deleted relation), unique-index safe as for nodes.
-                $existing = $DB->get_record('vimipad_relation', [
-                    'workspaceid' => $workspaceid, 'stableid' => $stableid,
-                ]);
+                $existing = $this->get_deleted_element('vimipad_relation', $workspaceid, $stableid);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_relation', (object) $record);
@@ -370,9 +373,7 @@ class operation_service {
                 ];
                 // Reuse any existing row with this stable id (revive a
                 // soft-deleted container), keeping the unique index intact.
-                $existing = $DB->get_record('vimipad_container', [
-                    'workspaceid' => $workspaceid, 'stableid' => $stableid,
-                ]);
+                $existing = $this->get_deleted_element('vimipad_container', $workspaceid, $stableid);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_container', (object) $record);
@@ -471,6 +472,25 @@ class operation_service {
             return $payload['stableid'];
         }
         return stable_id::generate($kind);
+    }
+
+    /**
+     * Fetch the soft-deleted element a create operation revives, if there is one.
+     *
+     * @param string $table The element table.
+     * @param int $workspaceid The workspace id.
+     * @param string $stableid The stable id of the new element.
+     * @return \stdClass|null
+     * @throws \invalid_parameter_exception If a live element has this id: creating is no way to
+     *     overwrite one, least of all one that a template lock protects.
+     */
+    private function get_deleted_element(string $table, int $workspaceid, string $stableid): ?\stdClass {
+        global $DB;
+        $existing = $DB->get_record($table, ['workspaceid' => $workspaceid, 'stableid' => $stableid]);
+        if ($existing && !$existing->deleted) {
+            throw new \invalid_parameter_exception('This stable id is already in use: ' . $stableid);
+        }
+        return $existing ?: null;
     }
 
     /**
@@ -589,6 +609,10 @@ class operation_service {
             $newmeta = $payload['metadatajson'] === null || $payload['metadatajson'] === ''
                 ? [] : json_decode((string) $payload['metadatajson'], true);
             $newmeta = is_array($newmeta) ? $newmeta : [];
+            // The lock would be worth nothing if whom it binds could take it off.
+            if (!$this->maylock && element_lock::locks_differ($meta, $newmeta)) {
+                throw new \moodle_exception('error:elementlocked', 'mod_vimipad');
+            }
             foreach (element_lock::changed_meta_groups($meta, $newmeta) as $group) {
                 $touched[$group] = true;
             }
@@ -638,6 +662,7 @@ class operation_service {
         );
         $stableids = [];
         foreach ($relations as $relation) {
+            $this->assert_element_editable($relation->metadatajson, 'delete');
             $DB->update_record('vimipad_relation', (object) [
                 'id' => $relation->id, 'deleted' => 1, 'modifiedby' => $userid, 'timemodified' => $now,
             ]);

@@ -137,7 +137,8 @@ final class statistics_service_test extends \advanced_testcase {
         $ws2 = $this->make_workspace((int) $instance->id, null);
         $this->log($ws1, 1, 'node_create', (int) $u1->id, 200);
 
-        $overview = (new statistics_service())->instance_overview((int) $instance->id);
+        $scope = ['ws.vimipadid = :id', ['id' => $instance->id]];
+        $overview = (new statistics_service())->instance_overview($scope);
 
         $this->assertCount(2, $overview);
         $byid = [];

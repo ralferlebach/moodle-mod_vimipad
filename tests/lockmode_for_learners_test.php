@@ -94,6 +94,43 @@ final class lockmode_for_learners_test extends \externallib_advanced_testcase {
     }
 
     /**
+     * The setting decides whether a learner may lift a lock; a teacher always may,
+     * also while lock mode binds the own edits.
+     *
+     * @return void
+     */
+    public function test_who_may_lift_a_lock(): void {
+        global $DB;
+        $this->preventResetByRollback();
+        foreach ([1 => true, 0 => false] as $setting => $allowed) {
+            $s = $this->scenario($setting);
+            $lift = static fn(bool $enforce): array => apply_operation::execute(
+                (int) $s['instance']->cmid,
+                $s['wsid'],
+                (int) $DB->get_field('vimipad_workspace', 'currentrevision', ['id' => $s['wsid']]),
+                'node_update',
+                json_encode(['stableid' => $s['nodeid'], 'metadatajson' => '{}']),
+                $enforce
+            );
+            $locked = static fn(): bool =>
+                $DB->get_field('vimipad_node', 'metadatajson', ['workspaceid' => $s['wsid']]) !== '{}';
+            $this->setUser($s['student']);
+            try {
+                $lift(false);
+                $this->assertTrue($allowed);
+            } catch (\moodle_exception $e) {
+                $this->assertSame('error:elementlocked', $e->errorcode);
+                $this->assertFalse($allowed);
+            }
+            $this->assertSame(!$allowed, $locked());
+            $this->setAdminUser();
+            $DB->set_field('vimipad_workspace', 'userid', get_admin()->id, ['id' => $s['wsid']]);
+            $lift(true);
+            $this->assertFalse($locked());
+        }
+    }
+
+    /**
      * With the setting off, the same student is blocked by the lock.
      *
      * @return void

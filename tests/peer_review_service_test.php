@@ -232,4 +232,23 @@ final class peer_review_service_test extends \advanced_testcase {
         // leaving ample head-room for the necessary inserts and lookups.
         $this->assertLessThan(120, $queries, "allocation issued $queries queries; expected the N+1 probes to be gone");
     }
+
+    /**
+     * Without a number of reviews, and where one person handed in everything, nobody is
+     * asked.
+     *
+     * @return void
+     */
+    public function test_nobody_to_ask(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $service = new peer_review_service();
+        [$none] = $this->setup_submissions(3, 0);
+        $this->assertSame(0, $service->allocate($none));
+        [$instance] = $this->setup_submissions(3);
+        $DB->set_field('vimipad_snapshot', 'submittedby', 2);
+        $DB->set_field('vimipad_workspace', 'userid', 2);
+        $this->assertSame(0, $service->allocate($instance));
+        $this->assertSame(0, $DB->count_records('vimipad_peerreview'));
+    }
 }

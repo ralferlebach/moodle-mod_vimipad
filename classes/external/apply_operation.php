@@ -111,7 +111,9 @@ class apply_operation extends external_api {
         // never bypasses regardless of the flag.
         $canmanage = has_capability('mod/vimipad:manageprofiles', $context);
         $bypasslocks = $canmanage && !$params['enforcelocks'];
-        $service = new operation_service($bypasslocks);
+        // Who may set or lift a lock is the one thing lockmodeforlearners does
+        // decide here: without it only teachers manage locks.
+        $service = new operation_service($bypasslocks, $canmanage || !empty($instance->lockmodeforlearners));
         $result = $service->apply(
             (int) $workspace->id,
             $params['baserevision'],

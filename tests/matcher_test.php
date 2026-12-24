@@ -28,6 +28,9 @@ use mod_vimipad\local\assess\token_matcher;
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\assess\matcher_factory
+ * @covers     \mod_vimipad\local\assess\exact_matcher
+ * @covers     \mod_vimipad\local\assess\levenshtein_matcher
+ * @covers     \mod_vimipad\local\assess\token_matcher
  */
 final class matcher_test extends \advanced_testcase {
     /**

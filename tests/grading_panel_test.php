@@ -28,6 +28,8 @@ use mod_vimipad\local\service\workspace_service;
  * @covers     \mod_vimipad\local\output\grading_panel
  * @covers     \mod_vimipad\local\policy\request_policy
  * @covers     \mod_vimipad\form\grade_form
+ * @covers     \mod_vimipad\local\service\ai_feedback_service
+ * @covers     \mod_vimipad\local\service\assess_service
  */
 final class grading_panel_test extends \advanced_testcase {
     /** @var \stdClass The course. */
@@ -315,6 +317,169 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertTrue($this->send(['genai' => 1]));
         $this->assertSame(0, $DB->count_records('vimipad_aifeedback'));
         $this->assertStringNotContainsString('name="genai"', $this->page());
+    }
+
+    /**
+     * Turn the AI on for the teacher, with a service that answers as told.
+     *
+     * @param string|\Throwable $answer What it says, or how it fails.
+     * @param int $calls How often it is to be asked.
+     * @return \stdClass Holds the prompts sent, in "prompts".
+     */
+    private function ai(string|\Throwable $answer, int $calls = 1): \stdClass {
+        global $DB;
+        $DB->set_field('vimipad', 'aienabled', 1, ['id' => $this->instance->id]);
+        \core_ai\manager::user_policy_accepted((int) $this->teacher->id, $this->context->id);
+        $sent = (object) ['prompts' => []];
+        $manager = $this->getMockBuilder(\core_ai\manager::class)->disableOriginalConstructor()
+            ->onlyMethods(['process_action'])->getMock();
+        $manager->expects($this->exactly($calls))->method('process_action')->willReturnCallback(
+            function (\core_ai\aiactions\base $action) use ($answer, $sent): \core_ai\aiactions\responses\response_base {
+                $sent->prompts[] = $action->get_configuration('prompttext');
+                if ($answer instanceof \Throwable) {
+                    throw $answer;
+                }
+                $response = $this->createMock(\core_ai\aiactions\responses\response_generate_text::class);
+                $response->method('get_success')->willReturn(true);
+                $response->method('get_response_data')->willReturn(['generatedcontent' => $answer, 'model' => 'm<1>']);
+                return $response;
+            }
+        );
+        \core\di::set(\core_ai\manager::class, $manager);
+        return $sent;
+    }
+
+    /**
+     * The page after the button for a score by the AI was pressed.
+     *
+     * @return string
+     */
+    private function page_with_ai_score(): string {
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST = ['runai' => 1, 'sesskey' => sesskey()];
+        return $this->page();
+    }
+
+    /**
+     * What the AI says appears as a suggestion. An answer without a usable score is
+     * no zero, neither is a failure, and nothing of it reaches a grade.
+     */
+    public function test_ai_score(): void {
+        global $DB;
+        $suggestion = static fn(int $percent, float $grade): string => get_string('scoresuggestion', 'mod_vimipad', (object) [
+            'percent' => $percent, 'grade' => format_float($grade, 2), 'max' => format_float(50, 2),
+        ]);
+        $answers = [
+            // The answer, the suggestion it makes if any, and what else is shown.
+            ["SCORE: 0\nNothing <b>fits</b>.", $suggestion(0, 0), 'Nothing &lt;b&gt;fits&lt;/b&gt;.'],
+            ["SCORE: 80\nGood work.", $suggestion(80, 40), 'Good work.'],
+            ['I would rather not say.', null, 'I would rather not say.'],
+            ["SCORE: 180\nVery good.", null, 'Very good.'],
+            [new \RuntimeException('refused'), null, null],
+        ];
+        foreach ($answers as [$answer, $suggested, $words]) {
+            $this->prepare();
+            $before = json_encode([$DB->get_records('vimipad_grade'), $DB->get_records('vimipad_aifeedback'), $this->snapshot()]);
+            $this->ai($answer);
+            $page = $this->page_with_ai_score();
+            $this->assertSame((int) ($suggested !== null), substr_count($page, 'alert-secondary'));
+            $this->assertSame((int) ($suggested === null && $words !== null), substr_count($page, 'alert-warning mt-2'));
+            $this->assertStringContainsString($suggested ?? '', $page);
+            if ($words === null) {
+                $this->assertStringContainsString(get_string('error:aifailed', 'mod_vimipad'), $page);
+            } else {
+                $this->assertStringContainsString($words, $page);
+            }
+            $this->assertSame($before, json_encode([
+                $DB->get_records('vimipad_grade'), $DB->get_records('vimipad_aifeedback'), $this->snapshot(),
+            ]));
+        }
+    }
+
+    /**
+     * Opening the page asks nobody; neither does a link, a request without the
+     * session key, or a scorer the activity does not use. Who may not use the AI sees no
+     * trace of it.
+     */
+    public function test_ai_score_only_on_request(): void {
+        global $DB;
+        $this->prepare();
+        $this->ai('SCORE: 50', 0);
+        $this->assertStringContainsString('name="runai"', $this->page());
+
+        $_GET = $_POST = ['runai' => 1, 'sesskey' => sesskey()];
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $this->assertStringNotContainsString('50%', $this->page());
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_GET = [];
+        $_POST['sesskey'] = 'wrong';
+        try {
+            $this->assertStringNotContainsString('50%', $this->page());
+        } catch (\moodle_exception $e) {
+            ob_end_clean();
+            $this->assertSame('invalidsesskey', $e->errorcode);
+        }
+
+        $_POST = [];
+        foreach ([['aienabled', 0, 1], ['aienabled', 1, 0]] as [$field, $value, $site]) {
+            $DB->set_field('vimipad', $field, $value, ['id' => $this->instance->id]);
+            set_config('enableai', $site, 'mod_vimipad');
+            $page = $this->page();
+            $this->assertStringNotContainsString('name="runai"', $page);
+            $this->assertStringNotContainsString('name="genai"', $page);
+            $this->assertStringNotContainsString(get_string('ai:heading', 'mod_vimipad'), $page);
+        }
+    }
+
+    /**
+     * The service gets the task, the map and the notes, and nobody's name. The draft
+     * waits for the teacher, and is feedback only once accepted.
+     */
+    public function test_ai_draft(): void {
+        global $DB;
+        $this->prepare(['intro' => 'Explain the water cycle.']);
+        $sent = $this->ai('A solid <i>start</i>.');
+        $this->assertTrue($this->send(['genai' => 1, 'ainotes' => 'Ask about clouds.', 'aipoints' => '40']));
+
+        $prompt = $sent->prompts[0];
+        foreach (['Explain the water cycle.', 'River', 'Ask about clouds.', '40'] as $part) {
+            $this->assertStringContainsString($part, $prompt);
+        }
+        foreach ([$this->student, $this->teacher] as $person) {
+            foreach (['firstname', 'lastname', 'email', 'username'] as $field) {
+                $this->assertStringNotContainsString($person->$field, $prompt);
+            }
+        }
+        $draft = $DB->get_record('vimipad_aifeedback', [], '*', MUST_EXIST);
+        $this->assertNull($draft->promptcontextjson);
+        $this->assertNull($draft->acceptedtext);
+        $page = $this->page();
+        $this->assertStringContainsString('A solid &lt;i&gt;start&lt;/i&gt;.', $page);
+        $this->assertStringContainsString('m&lt;1&gt;', $page);
+        $this->assertSame(0, $DB->count_records('vimipad_grade'));
+
+        $this->assertTrue($this->send(['acceptai' => 1, 'aifeedbackid' => $draft->id, 'acceptedtext' => 'My own words.']));
+        $this->assertStringContainsString('My own words.', $this->page());
+        $this->assertSame(0, $DB->count_records('vimipad_grade'));
+    }
+
+    /**
+     * A failing service and a policy nobody agreed to leave no draft behind.
+     */
+    public function test_ai_draft_that_fails(): void {
+        global $DB;
+        $this->prepare();
+        $this->ai(new \RuntimeException('key sk-123 refused'));
+        $this->assertTrue($this->send(['genai' => 1]));
+        $this->assertSame(0, $DB->count_records('vimipad_aifeedback'));
+
+        $this->prepare();
+        $this->ai('Text', 0);
+        $DB->delete_records('ai_policy_register');
+        \cache::make('core', 'ai_policy')->purge();
+        $this->assertTrue($this->send(['genai' => 1]));
+        $this->assertSame(0, $DB->count_records('vimipad_aifeedback'));
+        $this->assertStringContainsString(get_string('ai:policyrequired', 'mod_vimipad'), $this->page());
     }
 
     /**

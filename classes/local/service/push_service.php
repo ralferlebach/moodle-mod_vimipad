@@ -78,6 +78,11 @@ class push_service {
      * Build the HTTP request (url, headers, body) that publishes a new-revision
      * event for a workspace. Separated from the transport for testability.
      *
+     * The update is private: the hub hands a public one to every subscriber,
+     * whatever its token names, and would so tell strangers when a map changes.
+     * The token publishes to this one topic, and the update says no more than
+     * that there is a new revision.
+     *
      * @param int $workspaceid The workspace id.
      * @param int $revision The new current revision.
      * @return array{url: string, headers: string[], body: string}
@@ -88,13 +93,16 @@ class push_service {
             $publishurl = (string) get_config('mod_vimipad', 'pushendpoint');
         }
         $token = self::encode_jwt(
-            ['mercure' => ['publish' => ['*']]],
+            ['mercure' => ['publish' => [self::topic($workspaceid)]]],
             (string) get_config('mod_vimipad', 'pushjwtkey')
         );
+        // Moodle 4.5 sets arg_separator.output to "&amp;", which is right for links only:
+        // the hub would read the fields "amp;private" and "amp;data" and take the update for public.
         $body = http_build_query([
             'topic' => self::topic($workspaceid),
+            'private' => 'on',
             'data' => json_encode(['revision' => $revision]),
-        ]);
+        ], '', '&');
         return [
             'url' => $publishurl,
             'headers' => ['Authorization: Bearer ' . $token],

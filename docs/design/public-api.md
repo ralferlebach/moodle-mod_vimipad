@@ -81,7 +81,9 @@ keine Aktivitätsinstanz, kein DB-Zugriff nötig.
   zählen allein die Begriffe. Eine identische Map erreicht immer die volle Wertung.
   Wer zwei gleichrangige Maps vergleicht, sollte beide Richtungen bewerten.
 - `score::fraction(string $responsejson, string $referencejson, string $scorerkey = 'reference', int $matchmode = self::MATCH_EXACT): ?float`
-  Bequemer Wrapper, der nur die Gesamtzahl (0.0-1.0) zurückgibt.
+  Bequemer Wrapper, der nur die Gesamtzahl (0.0-1.0) zurückgibt. `null`, wenn die
+  Eingaben unbrauchbar sind oder der Scorer keine Wertung abgibt, sondern nur eine
+  Übersicht (`informational`).
 - `score::reference_scorers(): string[]` - Keys der installierten,
   referenzbasierten Scorer (ohne referenzfreie und ohne KI-Scorer).
 - Konstanten `MATCH_EXACT`, `MATCH_FUZZY`, `MATCH_TOKEN` wählen die

@@ -573,6 +573,13 @@ class grading_panel {
             return;
         }
 
+        if ($result->score === null) {
+            // No score is not a score of 0. Say so instead of suggesting a grade.
+            echo html_writer::div(get_string('ai:noscore', 'mod_vimipad', $result->reason), 'alert alert-warning mt-2');
+            self::render_rationale($result);
+            return;
+        }
+
         $max = (float) $instance->grade;
         if ($max <= 0) {
             $max = 100.0;
@@ -599,8 +606,18 @@ class grading_panel {
             self::render_breakdown(get_string('propositions', 'mod_vimipad'), $result->propositions);
         }
 
+        self::render_rationale($result);
+    }
+
+    /**
+     * Render what a scorer has to say about its result, as plain text.
+     *
+     * @param result $result The scorer result.
+     * @return void
+     */
+    private static function render_rationale(result $result): void {
         if (!empty($result->metrics['rationale'])) {
-            echo html_writer::div(s($result->metrics['rationale']), 'small mt-1');
+            echo html_writer::div(nl2br(s($result->metrics['rationale'])), 'small mt-1');
         }
     }
 

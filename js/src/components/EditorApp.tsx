@@ -41,9 +41,9 @@ import {CanvasView} from './CanvasView';
 import {JournalPanel} from './JournalPanel';
 import {RelationListView} from './RelationListView';
 import {FA, Icon} from '../canvas/icons';
-import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiNode, VimiRelation} from '../types';
+import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
 import {decodeLayout, encodeLayout} from '../canvas/layout_codec';
-import {isGroupLocked} from '../canvas/element_lock';
+import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
 import {useConstraintHints} from '../hooks/use_constraint_hints';
 import {ConstraintBanner} from './ConstraintBanner';
@@ -76,13 +76,34 @@ function nodeCreateSpec(node: VimiNode): OpSpec {
  * @returns The relation_create op spec.
  */
 function relationCreateSpec(rel: VimiRelation): OpSpec {
-    return {
-        type: 'relation_create',
-        payload: {
-            stableid: rel.stableid, sourceid: rel.sourceid, targetid: rel.targetid,
-            type: rel.type, label: rel.label, direction: rel.direction,
-        },
+    const payload: Record<string, unknown> = {
+        stableid: rel.stableid, sourceid: rel.sourceid, targetid: rel.targetid,
+        type: rel.type, label: rel.label, direction: rel.direction,
     };
+    if (rel.metadatajson) {
+        payload.metadatajson = rel.metadatajson;
+    }
+    return {type: 'relation_create', payload};
+}
+
+/**
+ * Operation that recreates a container (used to undo a deletion).
+ *
+ * Everything the container carried has to come back: without its label and its
+ * metadata the restored box lost its name, its style and its template locks.
+ *
+ * @param container The container to reconstruct.
+ * @returns The container_create op spec.
+ */
+function containerCreateSpec(container: VimiContainer): OpSpec {
+    const payload: Record<string, unknown> = {
+        stableid: container.stableid, type: container.type, label: container.label,
+        geometryjson: container.geometryjson ?? '',
+    };
+    if (container.metadatajson) {
+        payload.metadatajson = container.metadatajson;
+    }
+    return {type: 'container_create', payload};
 }
 
 interface Props {
@@ -613,9 +634,7 @@ export function EditorApp(props: Props): React.ReactElement {
             () => dispatch({kind: 'deleteContainer', stableid}));
         if (res && existing) {
             pushHistory({
-                undo: [{type: 'container_create', payload: {
-                    stableid, type: existing.type, geometryjson: existing.geometryjson ?? '',
-                }}],
+                undo: [containerCreateSpec(existing)],
                 redo: [{type: 'container_delete', payload: {stableid}}],
             });
         }
@@ -974,15 +993,20 @@ export function EditorApp(props: Props): React.ReactElement {
         if (!src) {
             return;
         }
+        // A lock belongs to the template, not to a copy of it: who may not lift it
+        // could never delete the copy again.
+        const mayLock = state.canmanage === true || state.lockmodeforlearners === true;
+        const metadatajson = mayLock || !src.metadatajson
+            ? src.metadatajson ?? ''
+            : writeGroupLocks(src.metadatajson, {move: false, color: false, text: false});
         const res = await runOperation('node_create',
-            {type: src.type, label: src.label, metadatajson: src.metadatajson ?? ''},
+            {type: src.type, label: src.label, metadatajson},
             () => undefined);
         if (!res) {
             return;
         }
-        dispatch({kind: 'addNode', node: {
-            stableid: res.stableid, type: src.type, label: src.label, metadatajson: src.metadatajson,
-        }});
+        const copy = {stableid: res.stableid, type: src.type, label: src.label, metadatajson};
+        dispatch({kind: 'addNode', node: copy});
         // Offset the copy so it does not sit exactly on the original.
         const base = layout[stableid] ?? {x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2};
         const pos = clampToCanvas({x: base.x + 40, y: base.y + 40});
@@ -993,12 +1017,20 @@ export function EditorApp(props: Props): React.ReactElement {
         if (srcSize) {
             setSizes(nextSizes);
         }
+        pushHistory({
+            undo: [
+                {type: 'node_delete', payload: {stableid: res.stableid}},
+                {type: '__layout', payload: {positions: stored, sizes}},
+            ],
+            redo: [nodeCreateSpec(copy), {type: '__layout', payload: {positions: next, sizes: nextSizes}}],
+        });
         try {
             await api.saveLayout(state.workspaceid, encodeLayout(next, nextSizes));
         } catch (e) {
             setError((e as Error).message);
         }
-    }, [runOperation, state.nodes, state.workspaceid, api, layout, stored, sizes]);
+    }, [runOperation, state.nodes, state.workspaceid, state.canmanage, state.lockmodeforlearners, api, layout,
+        stored, sizes, pushHistory]);
 
     if (loading) {
         return <div className="vimipad-editor-loading">{t('editor:loading')}</div>;

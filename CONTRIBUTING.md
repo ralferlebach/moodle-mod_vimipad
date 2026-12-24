@@ -35,7 +35,7 @@ What the pipelines do
 |---|---|---|
 | moodle-ci.yml | development and pull requests to it | quick feedback on all supported Moodle versions |
 | moodle-release.yml | main and pull requests to it | qualifies the state that may be released |
-| playwright.yml | development, main, weekly, by hand | user stories in a real browser, on Moodle 4.5 and 5.3 |
+| playwright.yml | by hand, once before a release | user stories in a real browser, on Moodle 4.5 and 5.3 |
 | security.yml | changes and weekly | npm audit, workflow checks, Semgrep, PHPCompatibility, CodeQL, Scorecard (main only) |
 | release-artefact.yml | version tags, by hand | builds, checks and publishes the release ZIP |
 
@@ -50,14 +50,14 @@ Coverage is measured on Moodle 4.5 with PHP 8.3, for PHP and JavaScript apart an
 branches apart, and kept as an artefact of the run. `.github/scripts/coverage.sh` measures PHP: lines
 as PHPUnit counts them, for the code a test names in `@covers`, and branches as Xdebug counts them, for
 all code a test runs. Files without any test count as well. Pages such as view.php have figures of their
-own: unit tests cannot run them, so they stay at zero. `.github/scripts/page_coverage.php` measures them
-while browser tests run. `critical` in `.github/coverage.json` names the code that decides about access and
+own; `tests/pages_test.php` runs them. `.github/scripts/page_coverage.php` measures in addition what
+browser tests run of them. `critical` in `.github/coverage.json` names the code that decides about access and
 stored data; it has figures of its own, too.
 
 `.github/scripts/coverage_check.py` reads the reports. A missing or empty report, one from another
-commit, and one that leaves out a file of the plugin are errors. The floors in `.github/coverage.json`
-are what the last build reached. They only warn while `confirmed` is `false`; setting it to `true` is up
-to the maintainer. Raise a floor when the coverage has grown, never lower one to get a build through.
+commit, and one that leaves out a file of the plugin are errors. The maintainer has set the floors in
+`.github/coverage.json`: no figure below 90 %, those for changed lines included. A build below a floor
+fails. Raise a floor when the coverage has grown, never lower one to get a build through.
 
 The upload to Coveralls starts once the maintainer has registered the repository there and set the
 variable `COVERALLS_ENABLED` to `true`.

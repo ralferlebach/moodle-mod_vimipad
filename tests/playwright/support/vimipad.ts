@@ -53,25 +53,16 @@ export async function login(page: Page, baseURL: string, user: TestUser): Promis
         await page.locator('#username').fill(user.username);
         await page.locator('#password').fill(user.password);
 
-        // Submit and wait for the resulting navigation in one step, so a slow
-        // first sign-in (cold session, cache warm-up) does not race the URL
-        // check. That race was the cause of the first-attempt flakiness.
-        try {
-            await Promise.all([
-                page.waitForURL((url) => !/\/login\//.test(url.pathname), {timeout: 30_000}),
-                page.locator('#loginbtn').click(),
-            ]);
+        // Sometimes that script starts later still, and Moodle answers a blank password
+        // with its error message. So look for either outcome, and try again at once.
+        await page.locator('#loginbtn').click();
+        await page.locator('#loginerrormessage, body:not(.pagelayout-login)').first()
+            .waitFor({state: 'attached', timeout: 30_000});
+        if (await page.locator('#loginerrormessage').count() === 0) {
             return;
-        } catch (error) {
-            // A wrong-credentials page stays on /login with an error notice; a
-            // slow redirect is just slow. Retry either way, up to three times,
-            // and surface the last error if it never settles.
-            if (attempt === 3) {
-                throw error;
-            }
-            await page.waitForTimeout(1_000 * attempt);
         }
     }
+    throw new Error(`Moodle refused to log in ${user.username}.`);
 }
 
 /**

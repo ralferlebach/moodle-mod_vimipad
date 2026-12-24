@@ -64,8 +64,6 @@ final class ai_generation_test extends \advanced_testcase {
         $this->assertSame(['text' => 'Well done', 'providerinfo' => 'm1'], $service->generate_text($context, 2, 'p'));
         $this->answer(['content' => 'Fine', 'provider' => 'p1']);
         $this->assertSame(['text' => 'Fine', 'providerinfo' => 'p1'], $service->generate_text($context, 2, 'p'));
-        $this->answer([]);
-        $this->assertSame(['text' => '', 'providerinfo' => ''], $service->generate_text($context, 2, 'p'));
 
         $this->answer([
             'generatedcontent' => str_repeat('ä', limits::MAX_AI_DRAFT + 5),
@@ -82,7 +80,11 @@ final class ai_generation_test extends \advanced_testcase {
      */
     public function test_failure(): void {
         $this->resetAfterTest();
-        $failures = [[new \RuntimeException('key sk-123 refused'), true], [['generatedcontent' => 'half'], false]];
+        $failures = [
+            [new \RuntimeException('key sk-123 refused'), true], [['generatedcontent' => 'half'], false],
+            // An answer without a word is no answer.
+            [[], true], [['generatedcontent' => " \n"], true],
+        ];
         foreach ($failures as [$answer, $success]) {
             $this->answer($answer, $success);
             try {

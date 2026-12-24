@@ -1,14 +1,20 @@
 {
-  "confirmed": false,
+  "confirmed": true,
   "floors": {
-    "php-lines": 80,
+    "php-lines": 90,
+    "php-pages-lines": 90,
     "php-critical-lines": 93,
-    "php-branches": 85,
+    "php-changed-lines": 90,
+    "php-pages-changed-lines": 90,
+    "php-branches": 90,
+    "php-pages-branches": 90,
     "php-critical-branches": 92,
-    "ts-lines": 75,
-    "ts-branches": 62,
+    "ts-lines": 90,
+    "ts-branches": 90,
+    "ts-changed-lines": 90,
     "amd-lines": 100,
-    "amd-branches": 78
+    "amd-branches": 90,
+    "amd-changed-lines": 90
   },
   "critical": [
     "^classes/local/access\\.php$",

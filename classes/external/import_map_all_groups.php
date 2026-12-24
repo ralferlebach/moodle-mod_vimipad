@@ -103,7 +103,7 @@ class import_map_all_groups extends external_api {
         }
 
         $groupids = array_map('intval', array_column($groups, 'id'));
-        $totals = (new import_service())
+        $totals = (new import_service(null, has_capability('mod/vimipad:manageprofiles', $context)))
             ->import_into_groups($params['json'], $instance, $groupids, (int) $USER->id, $params['mode']);
 
         return [

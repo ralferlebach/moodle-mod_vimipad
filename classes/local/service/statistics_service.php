@@ -82,17 +82,18 @@ class statistics_service {
     }
 
     /**
-     * Per-workspace roll-up for a whole activity instance.
+     * Per-workspace roll-up for an activity.
      *
-     * @param int $vimipadid The vimipad instance id.
+     * @param array $scope Which workspaces, from {@see \mod_vimipad\local\access::report_scope()}.
      * @param int $limitfrom Zero-based row offset (0 = from the start).
      * @param int $limitnum Maximum rows (0 = no limit).
      * @return array<int, array{workspaceid: int, userid: ?int, groupid: ?int,
      *     total: int, contributors: int, lastactivity: int}>
      */
-    public function instance_overview(int $vimipadid, int $limitfrom = 0, int $limitnum = 0): array {
+    public function instance_overview(array $scope, int $limitfrom = 0, int $limitnum = 0): array {
         global $DB;
 
+        [$where, $params] = $scope;
         $sql = "SELECT ws.id AS workspaceid,
                        ws.userid,
                        ws.groupid,
@@ -101,12 +102,12 @@ class statistics_service {
                        COALESCE(MAX(o.timecreated), 0) AS lastactivity
                   FROM {vimipad_workspace} ws
              LEFT JOIN {vimipad_operation} o ON o.workspaceid = ws.id
-                 WHERE ws.vimipadid = :vid
+                 WHERE $where
               GROUP BY ws.id, ws.userid, ws.groupid
               ORDER BY lastactivity DESC, ws.id ASC";
 
         $rows = [];
-        foreach ($DB->get_records_sql($sql, ['vid' => $vimipadid], $limitfrom, $limitnum) as $row) {
+        foreach ($DB->get_records_sql($sql, $params, $limitfrom, $limitnum) as $row) {
             $rows[] = [
                 'workspaceid' => (int) $row->workspaceid,
                 'userid' => $row->userid !== null ? (int) $row->userid : null,
@@ -121,13 +122,25 @@ class statistics_service {
     }
 
     /**
-     * How many workspaces the instance overview covers.
+     * How many workspaces the overview covers.
      *
-     * @param int $vimipadid The vimipad instance id.
-     * @return int The workspace count.
+     * @param array $scope Which workspaces, from {@see \mod_vimipad\local\access::report_scope()}.
+     * @return int
      */
-    public function count_instance_workspaces(int $vimipadid): int {
+    public function count_workspaces(array $scope): int {
         global $DB;
-        return (int) $DB->count_records('vimipad_workspace', ['vimipadid' => $vimipadid]);
+
+        return $DB->count_records_sql("SELECT COUNT(1) FROM {vimipad_workspace} ws WHERE $scope[0]", $scope[1]);
+    }
+
+    /**
+     * Whether a workspace belongs to the overview.
+     *
+     * @param array $scope Which workspaces, from {@see \mod_vimipad\local\access::report_scope()}.
+     * @param int $workspaceid The workspace.
+     * @return bool
+     */
+    public function covers(array $scope, int $workspaceid): bool {
+        return $this->count_workspaces(["$scope[0] AND ws.id = :workspaceid", $scope[1] + ['workspaceid' => $workspaceid]]) > 0;
     }
 }

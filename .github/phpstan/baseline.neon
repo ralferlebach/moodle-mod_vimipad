@@ -184,10 +184,10 @@ parameters:
 			message: '#^Parameter \#2 \$format of function format_text expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
-			path: ../../view.php
+			path: ../../classes/local/page/view_page.php
 
 		-
 			message: '#^Parameter \#3 \$nothing of class core\\output\\url_select constructor expects array, null given\.$#'
 			identifier: argument.type
 			count: 1
-			path: ../../view.php
+			path: ../../classes/local/page/view_page.php

@@ -85,7 +85,7 @@ final class edge_cases_test extends \advanced_testcase {
              * Constructor.
              *
              * @param \moodle_database $real The database.
-             * @param \Closure $meanwhile What happens before the first update.
+             * @param \Closure|null $meanwhile What happens before the first update.
              */
             public function __construct(
                 /** @var \moodle_database The database. */

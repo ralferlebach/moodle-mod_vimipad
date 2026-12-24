@@ -32,8 +32,11 @@
  * Files no test loaded are loaded at the end, so that their branches count as missed.
  * Pages cannot be loaded without running them. A copy of each is started instead and
  * stopped where it loads config.php, which is enough to count its branches. All of them
- * count as missed: a unit test runs no page. What browser tests run of them is measured
- * by page_coverage.php.
+ * count as missed. What browser tests run of them is measured by page_coverage.php.
+ *
+ * A test can run a page too, by including it, but Xdebug starts afresh each time a file is
+ * included. So after every page the test calls vimi_keep_branches(), or only the last
+ * one would count.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
@@ -48,26 +51,58 @@ if (PHP_SAPI !== 'cli') {
 }
 
 if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_coverage')) {
+    /**
+     * Remember which branches of the pages have run so far.
+     *
+     * @return array For each page the names of its branches that have run, as keys.
+     */
+    function vimi_keep_branches(): array {
+        static $kept = [];
+        $root = dirname(__DIR__, 2) . '/';
+        foreach (xdebug_get_code_coverage() as $path => $file) {
+            // Pages are in the folder of the plugin itself.
+            if (dirname($path) . '/' !== $root) {
+                continue;
+            }
+            foreach ($file['functions'] ?? [] as $function => $entry) {
+                foreach ($entry['branches'] as $number => $branch) {
+                    if ($branch['hit']) {
+                        $kept[$path]["$function:$number"] = true;
+                    }
+                }
+            }
+        }
+        return $kept;
+    }
+
     (static function (): void {
         $root = dirname(__DIR__, 2) . '/';
         $output = getenv('VIMI_BRANCHES');
         $pid = getmypid();
-        xdebug_set_filter(XDEBUG_FILTER_CODE_COVERAGE, XDEBUG_PATH_INCLUDE, [$root]);
+        // Only what is measured, and not the tests: Xdebug 3.5 crashes when it follows the
+        // branches of a class with __call(), which a test may well have.
+        $skipped = '~(^|/)(tests|lang|tools|node_modules|\.github|\.git)/|(^|/)version\.php$~';
+        $measured = static function (string $folder) use (&$measured, $root, $skipped): array {
+            $paths = [];
+            foreach (new FilesystemIterator($root . $folder, FilesystemIterator::SKIP_DOTS) as $entry) {
+                $name = $folder . $entry->getFilename();
+                if ($entry->isDir() && !preg_match($skipped, "$name/")) {
+                    $paths = [...$paths, ...$measured("$name/")];
+                } else if ($entry->isFile() && $entry->getExtension() === 'php' && !preg_match($skipped, $name)) {
+                    $paths[] = $root . $name;
+                }
+            }
+            return $paths;
+        };
+        $paths = $measured('');
+        xdebug_set_filter(XDEBUG_FILTER_CODE_COVERAGE, XDEBUG_PATH_INCLUDE, $paths);
         xdebug_start_code_coverage(XDEBUG_CC_UNUSED | XDEBUG_CC_DEAD_CODE | XDEBUG_CC_BRANCH_CHECK);
-        register_shutdown_function(static function () use ($root, $output, $pid): void {
+        register_shutdown_function(static function () use ($root, $output, $pid, $paths): void {
             if (getmypid() !== $pid) {
                 return;
             }
             global $CFG;
-            $names = [];
-            $all = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
-            foreach ($all as $file) {
-                $name = substr($file->getPathname(), strlen($root));
-                $skip = '~(^|/)(tests|lang|tools|node_modules|\.github|\.git)/|(^|/)version\.php$~';
-                if ($file->getExtension() === 'php' && !preg_match($skip, $name)) {
-                    $names[] = $name;
-                }
-            }
+            $names = array_map(static fn(string $path): string => substr($path, strlen($root)), $paths);
             $loaded = get_included_files();
             foreach ($names as $name) {
                 $page = preg_match('~config\.php\'~', file_get_contents($root . $name)) || basename($name) === 'settings.php';
@@ -85,7 +120,7 @@ if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_cove
             $folder = sys_get_temp_dir() . '/vimi_pages_' . $pid;
             mkdir($folder);
             file_put_contents("$folder/stop.php", '<?php throw new RuntimeException("stop");');
-            xdebug_set_filter(XDEBUG_FILTER_CODE_COVERAGE, XDEBUG_PATH_INCLUDE, [$root, "$folder/"]);
+            xdebug_set_filter(XDEBUG_FILTER_CODE_COVERAGE, XDEBUG_PATH_INCLUDE, [...$paths, "$folder/"]);
             foreach ($names as $number => $name) {
                 if (in_array($root . $name, get_included_files(), true)) {
                     continue;
@@ -93,8 +128,8 @@ if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_cove
                 $code = file_get_contents($root . $name);
                 $copies[$name] = "$folder/$number.php";
                 file_put_contents($copies[$name], preg_replace(
-                    '~(require(?:_once)?)\s*\(?\s*[^;]*config\.php\'\)?~',
-                    "\$1(__DIR__ . '/stop.php')",
+                    '~require(?:_once)?\s*\(?\s*[^;]*config\.php\'\)?~',
+                    "require(__DIR__ . '/stop.php')",
                     $code,
                     1
                 ));
@@ -114,6 +149,7 @@ if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_cove
                 }
             }
             $data = xdebug_get_code_coverage();
+            $kept = vimi_keep_branches();
             array_map('unlink', glob("$folder/*.php"));
             rmdir($folder);
             $files = [];
@@ -127,10 +163,10 @@ if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_cove
                 $total = 0;
                 $hit = 0;
                 $missed = [];
-                foreach ($functions as $function) {
-                    foreach ($function['branches'] as $branch) {
+                foreach ($functions as $title => $function) {
+                    foreach ($function['branches'] as $number => $branch) {
                         $total++;
-                        if ($run && $branch['hit']) {
+                        if ($run && ($branch['hit'] || isset($kept[$root . $name]["$title:$number"]))) {
                             $hit++;
                         } else {
                             $missed[] = $branch['line_start'];

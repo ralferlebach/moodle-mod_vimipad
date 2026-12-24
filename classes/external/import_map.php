@@ -69,13 +69,12 @@ class import_map extends external_api {
 
         $workspace = null;
 
-        helper::validate_workspace_for_edit($params['cmid'], $params['workspaceid'], $instance, $workspace);
+        $context = helper::validate_workspace_for_edit($params['cmid'], $params['workspaceid'], $instance, $workspace);
 
-        $service = new import_service();
-        $importmode = $params['mode'] === 'replace' ? 'replace' : 'append';
+        $service = new import_service(null, has_capability('mod/vimipad:manageprofiles', $context));
         $counts = import_service::is_xml($params['json'])
-            ? $service->import_xml($params['json'], $workspace, (int) $USER->id, $importmode)
-            : $service->import_json($params['json'], $workspace, (int) $USER->id, $importmode);
+            ? $service->import_xml($params['json'], $workspace, (int) $USER->id, $params['mode'])
+            : $service->import_json($params['json'], $workspace, (int) $USER->id, $params['mode']);
 
         if ((int) $instance->completionminnodes > 0) {
             \mod_vimipad\local\completion_updater::refresh((int) $instance->id, [(int) $USER->id]);

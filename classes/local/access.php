@@ -255,6 +255,40 @@ class access {
     }
 
     /**
+     * The condition for the maps whose activity somebody may see in the report.
+     *
+     * Of group maps these are the ones they may open. Individual maps follow the group
+     * mode as everywhere in Moodle: with separate groups, whoever may not access all
+     * groups sees the members of their own groups in this activity.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return array{0: string, 1: array} SQL about the workspace table with the alias ws, and its parameters.
+     */
+    public static function report_scope(stdClass $instance, context_module $context, int $userid): array {
+        global $DB;
+
+        $groupids = array_keys(self::viewable_groups($instance, $context, $userid));
+        [$insql, $params] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'viewable', true, 0);
+        $sql = "ws.vimipadid = :instanceid AND (ws.groupid IS NULL OR ws.groupid $insql)";
+        $params['instanceid'] = $instance->id;
+
+        [, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+        if (
+            groups_get_activity_groupmode($cm) != SEPARATEGROUPS
+            || has_capability('moodle/site:accessallgroups', $context, $userid)
+        ) {
+            return [$sql, $params];
+        }
+        $groupids = array_keys(groups_get_activity_allowed_groups($cm, $userid));
+        [$insql, $allowed] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'allowed', true, 0);
+        $sql .= " AND (ws.userid IS NULL OR ws.userid = :self
+                       OR EXISTS (SELECT 1 FROM {groups_members} gm WHERE gm.userid = ws.userid AND gm.groupid $insql))";
+        return [$sql, $params + $allowed + ['self' => $userid]];
+    }
+
+    /**
      * Enforce read access to a workspace.
      *
      * @param stdClass $instance The vimipad instance.

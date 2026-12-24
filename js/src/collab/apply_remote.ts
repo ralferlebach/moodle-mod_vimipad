@@ -27,7 +27,7 @@
  */
 
 import {EditorAction} from '../store/reducer';
-import {PolledOperation, VimiContainer, VimiNode} from '../types';
+import {PolledOperation, VimiContainer, VimiNode, VimiRelation} from '../types';
 
 /**
  * Convert a polled operation into a reducer action, or null if it has no local
@@ -85,21 +85,23 @@ export function operationToAction(op: PolledOperation): EditorAction | null {
         }
         case 'node_delete':
             return {kind: 'deleteNode', stableid: str('stableid')};
-        case 'relation_create':
+        case 'relation_create': {
             if (!payload.stableid) {
                 return null;
             }
-            return {
-                kind: 'addRelation',
-                relation: {
-                    stableid: str('stableid'),
-                    sourceid: str('sourceid'),
-                    targetid: str('targetid'),
-                    type: str('type') || 'related',
-                    label: str('label'),
-                    direction: num('direction', 1),
-                },
+            const relation: VimiRelation = {
+                stableid: str('stableid'),
+                sourceid: str('sourceid'),
+                targetid: str('targetid'),
+                type: str('type') || 'related',
+                label: str('label'),
+                direction: num('direction', 1),
             };
+            if ('metadatajson' in payload) {
+                relation.metadatajson = str('metadatajson');
+            }
+            return {kind: 'addRelation', relation};
+        }
         case 'relation_update': {
             const action: EditorAction = {kind: 'updateRelation', stableid: str('stableid')};
             if ('label' in payload) {

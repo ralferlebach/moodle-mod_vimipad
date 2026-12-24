@@ -35,13 +35,19 @@ class import_service {
     /** @var layout_service Stores the imported positions and sizes. */
     private layout_service $layouts;
 
+    /** @var bool Whether replacing a map may remove elements a template lock protects. */
+    private bool $bypasslocks;
+
     /**
      * Constructor.
      *
      * @param layout_service|null $layouts The layout store, or null for the usual one.
+     * @param bool $bypasslocks True for users who manage the template: they replace a map
+     *     together with its locks. Learners, for whom the locks are, cannot.
      */
-    public function __construct(?layout_service $layouts = null) {
+    public function __construct(?layout_service $layouts = null, bool $bypasslocks = false) {
         $this->layouts = $layouts ?? new layout_service();
+        $this->bypasslocks = $bypasslocks;
     }
 
     /**
@@ -366,7 +372,7 @@ class import_service {
             throw new \invalid_parameter_exception('Unknown import mode: ' . $mode);
         }
 
-        $operationservice = new operation_service();
+        $operationservice = new operation_service($this->bypasslocks);
         $revision = (int) $workspace->currentrevision;
         $wsid = (int) $workspace->id;
         $idmap = [];

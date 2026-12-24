@@ -107,6 +107,16 @@ describe('value transport', () => {
         expect(JSON.parse(getValue()).layoutjson).toBe('{"n1":{"x":10,"y":20}}');
     });
 
+    test('moving one node keeps the places and sizes of the others', async () => {
+        const {transport, getState} = createValueTransport(JSON.stringify({
+            nodes: [], layoutjson: '{"v":1,"pos":{"a":{"x":1,"y":2},"b":{"x":3,"y":4}},"size":{"b":{"w":90,"h":40}}}',
+        }));
+        await transport('mod_vimipad_save_layout', {layoutjson: '{"v":1,"pos":{"a":{"x":9,"y":9}},"size":{}}', mode: 'merge'});
+        expect(JSON.parse(getState().layoutjson)).toEqual({
+            v: 1, pos: {a: {x: 9, y: 9}, b: {x: 3, y: 4}}, size: {b: {w: 90, h: 40}},
+        });
+    });
+
     test('read-only ignores operations and layout writes', async () => {
         const changes: string[] = [];
         const {transport, getValue} = createValueTransport('', {readonly: true, onChange: (v) => changes.push(v)});

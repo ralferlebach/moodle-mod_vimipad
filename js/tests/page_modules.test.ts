@@ -21,7 +21,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {readFileSync} from 'fs';
+import {readdirSync, readFileSync} from 'fs';
 
 const strings = jest.fn();
 const ajax = jest.fn();
@@ -36,6 +36,11 @@ import * as editor from '../../amd/src/init';
 import * as revision from '../../amd/src/revision';
 // @ts-expect-error The AMD sources have no type declarations.
 import {STRING_KEYS, load} from '../../amd/src/editor_strings';
+
+/** The string ids a source file names. */
+const idsIn = (files: string[]): string[] => [...new Set(files.flatMap(
+    file => [...readFileSync(file, 'utf-8').matchAll(/'((?:editor|constraint|journal|revision):[a-z_]+)'/g)].map(match => match[1]),
+))];
 
 const mount = jest.fn();
 const mountRevision = jest.fn();
@@ -137,6 +142,27 @@ describe('the revisions in the journal', () => {
         await expect(options.callService('mod_vimipad_y', {})).resolves.toBe('answer');
     });
 
+    test('has every string its map and list show', async() => {
+        document.body.innerHTML = page;
+        await revision.init(7);
+        document.querySelector('button')?.click();
+        const {getString} = mountRevision.mock.calls[0][1];
+        const used = idsIn(['CanvasView', 'RelationListView', 'RevisionViewer', 'RevisionPlayer', 'LockSubmenu', 'NodeFormatToolbar']
+            .map(name => `js/src/components/${name}.tsx`));
+        expect(used.length).toBeGreaterThan(20);
+        expect(used.filter(key => getString(key) !== `<${key}>`)).toEqual([]);
+    });
+
+    test('a button without numbers asks for nothing in particular', async() => {
+        document.body.innerHTML = '<button data-vimipad-revision></button><button data-vimipad-play-revision></button>'
+            + '<div id="vimipad-revision-viewer"></div>';
+        serve({default: {mountRevision, mountPlayer}});
+        await revision.init(7);
+        document.querySelectorAll('button').forEach(button => button.click());
+        expect(mountRevision.mock.calls[0][1]).toMatchObject({workspaceid: 0, revision: 0});
+        expect(mountPlayer.mock.calls[0][1]).toMatchObject({workspaceid: 0, maxRevision: 0});
+    });
+
     test('an old bundle without the viewer is reported', async() => {
         document.body.innerHTML = page;
         serve({mount});
@@ -149,6 +175,15 @@ describe('the strings of the editor', () => {
     test('are resolved for a page that embeds it', async() => {
         const getString = await load();
         expect(getString('editor:undo')).toBe('<editor:undo>');
+        expect(getString('editor:unheardof')).toBe('editor:unheardof');
+    });
+
+    test('are all those the editor names', () => {
+        const files = (readdirSync('js/src', {recursive: true}) as string[])
+            .filter(name => /\.tsx?$/.test(name)).map(name => `js/src/${name}`);
+        const missing = idsIn(files).filter(key => !STRING_KEYS.includes(key));
+        // The two views of past revisions add their own, see amd/src/revision.js.
+        expect(missing.filter(key => !/^(journal|revision):/.test(key))).toEqual([]);
     });
 
     test('all exist in the English language file', () => {

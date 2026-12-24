@@ -32,6 +32,8 @@ module.exports = {
         const {code, map} = transformSync(source.replace(/\brequire\(\[/g, 'window.require(['), {
             format: 'cjs', sourcefile: filename, sourcemap: 'external', target: 'node20',
         });
-        return {code, map};
+        // The helpers esbuild writes for the module format are no code of ours and
+        // are not in the coverage figures.
+        return {code: code.replace(/^(?=var __\w+ = )/gm, '/* istanbul ignore next */ '), map};
     },
 };

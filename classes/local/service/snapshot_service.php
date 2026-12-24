@@ -154,20 +154,6 @@ class snapshot_service {
         [$lock, $fresh] = $this->begin_submission($instance, $workspace);
 
         try {
-            // Hard submission gate: the map being frozen must satisfy the
-            // activity's constraints. Evaluated under the write lock on a
-            // consistent read; a no-op when no constraints are configured.
-            $config = \mod_vimipad\local\policy\constraint_config::from_instance($instance);
-            if (!$config->is_empty()) {
-                $report = \mod_vimipad\local\policy\constraint_policy::evaluate(
-                    $this->build_normalized($fresh, $instance->defaultprofile),
-                    $config
-                );
-                if (!$report->is_satisfied()) {
-                    throw new \moodle_exception('error:constraintsnotmet', 'mod_vimipad', '', $report->summary());
-                }
-            }
-
             // Group consensus: record this member's intent and hold the
             // submission until every submitting member has signalled readiness.
             if (
@@ -215,7 +201,7 @@ class snapshot_service {
      * @param stdClass $instance The activity instance.
      * @param stdClass $workspace The workspace.
      * @return array [\core\lock\lock $lock, stdClass $fresh]
-     * @throws \moodle_exception On a passed cut-off, lock contention or an already-submitted map.
+     * @throws \moodle_exception On a passed cut-off, lock contention, an already-submitted map or an unmet constraint.
      */
     public function begin_submission(stdClass $instance, stdClass $workspace): array {
         global $DB;
@@ -238,7 +224,39 @@ class snapshot_service {
             throw new \moodle_exception('error:alreadysubmitted', 'mod_vimipad');
         }
 
+        try {
+            $this->require_constraints($instance, $fresh);
+        } catch (\Throwable $e) {
+            $lock->release();
+            throw $e;
+        }
+
         return [$lock, $fresh];
+    }
+
+    /**
+     * Hard submission gate: the map being frozen must satisfy the activity's
+     * constraints. Evaluated under the write lock on a consistent read; a no-op
+     * when no constraints are configured. It stands in the step that every way to
+     * submit goes through, so that the vote of a group is no way around it.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $fresh The workspace, read under the lock.
+     * @return void
+     * @throws \moodle_exception If a constraint is not met.
+     */
+    private function require_constraints(stdClass $instance, stdClass $fresh): void {
+        $config = \mod_vimipad\local\policy\constraint_config::from_instance($instance);
+        if ($config->is_empty()) {
+            return;
+        }
+        $report = \mod_vimipad\local\policy\constraint_policy::evaluate(
+            $this->build_normalized($fresh, $instance->defaultprofile),
+            $config
+        );
+        if (!$report->is_satisfied()) {
+            throw new \moodle_exception('error:constraintsnotmet', 'mod_vimipad', '', $report->summary());
+        }
     }
 
     /**
@@ -297,7 +315,8 @@ class snapshot_service {
 
     /**
      * The user ids that must all submit before a group map is submitted:
-     * the group's members who hold the submit capability.
+     * the group's active members who may submit. A suspended member cannot, and
+     * would otherwise keep the others waiting for good.
      *
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
@@ -307,7 +326,7 @@ class snapshot_service {
         $members = groups_get_members((int) $workspace->groupid, 'u.id');
         $required = [];
         foreach ($members as $member) {
-            if (has_capability('mod/vimipad:submit', $context, $member->id)) {
+            if (is_enrolled($context, $member->id, 'mod/vimipad:submit', true)) {
                 $required[] = (int) $member->id;
             }
         }

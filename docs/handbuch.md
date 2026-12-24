@@ -79,7 +79,11 @@ Intervall zu warten. Es ist rein additiv: fällt der Hub aus oder ist Push aus,
 pollt der Editor normal weiter (Rückfallebene). Nur Server→Client — der Client
 publiziert nie — daher **SSE, kein WebSocket**. Das Ereignis trägt nur die
 Revisionsnummer; die eigentlichen Operationen holt der Client weiterhin über den
-serverautoritativen `get_operations`-Pfad (dem Hub wird nicht vertraut).
+serverautoritativen `get_operations`-Pfad (dem Hub wird nicht vertraut). Die
+Ereignisse sind als privat gekennzeichnet: Der Hub gibt sie nur an Abonnenten
+weiter, deren Token genau diese Map nennt. Ein solches Token bekommt nur, wer die
+Map öffnen darf; es gilt eine Stunde. Antwortet der Hub nicht, wartet der Server
+höchstens zwei Sekunden, und die Änderung ist trotzdem gespeichert.
 
 **Warum Mercure:** ein einzelnes, eigenständiges Go-Binary (Caddy-basiert, mit
 eigenem TLS) — **keine Abhängigkeit von nginx oder Apache**, keine mitgelieferte
@@ -109,6 +113,7 @@ sudo systemctl enable --now mercure
 ```
 - **`MERCURE_PUBLISHER_JWT_KEY` = `MERCURE_SUBSCRIBER_JWT_KEY` = dasselbe Geheimnis**,
   das du unten als Plugin-`pushjwtkey` einträgst (HS256).
+- Die Direktive **`anonymous`** nicht setzen; das Plugin braucht sie nicht.
 - **`cors_origins`** auf die Moodle-Herkunft setzen (für das `EventSource`-Abo mit
   Credentials).
 - Der Subscriber-Token wird als Cookie `mercureAuthorization` gesendet: Der Hub
@@ -125,6 +130,10 @@ sudo systemctl enable --now mercure
 | `pushendpoint` | öffentliche Hub-URL zum **Abonnieren**, z. B. `https://hub.example.com/.well-known/mercure` |
 | `pushpublishurl` | optional: interne **Publish**-URL (z. B. `http://127.0.0.1:PORT/.well-known/mercure`); leer → nutzt `pushendpoint` |
 | `pushjwtkey` | dasselbe Geheimnis wie die JWT-Keys des Hubs |
+
+Moodle sperrt von sich aus Anfragen an interne Adressen und an andere Ports als 80 und
+443 (*Website-Administration → Sicherheit → HTTP-Sicherheit*). Liegt die Publish-URL
+dort, zum Beispiel auf `127.0.0.1`, müssen Adresse und Port freigegeben sein.
 
 **Prüfen:** Zwei Nutzer in einer geteilten Map; eine Änderung des einen erscheint
 beim anderen **nahezu sofort** (statt erst nach dem Poll-Intervall). Bei
@@ -231,6 +240,20 @@ unterstützt die Formulierung.
 mit den Abschlussregeln verknüpfbar. Lehrende können eine Einreichung zur
 Weiterbearbeitung wieder **freigeben**.
 
+**Gemeinsam einreichen (Gruppen):** Wenn die Aktivität eine Bestätigung aller
+Mitglieder verlangt, zählen dabei nur Mitglieder, die einreichen dürfen und deren
+Einschreibung aktiv ist. Mindestumfang und andere Einreichungsvorgaben gelten auch
+hier; eine zu kleine Map lässt sich nicht einreichen.
+
+**Gesperrte Elemente (Vorlagen):** Lehrende können Elemente sperren, zum Beispiel in
+einer vorgegebenen Map. Lernende können gesperrte Elemente nicht ändern und die Sperre
+nicht aufheben, auch nicht über einen Import. Ein Element mit einer gesperrten
+Relation lässt sich nicht löschen, weil die Relation mit verschwände. Wenn die
+Einstellung `lockmodeforlearners` an ist, dürfen auch Lernende sperren und entsperren.
+
+**Bericht:** Der Bericht zeigt nur Maps, deren Gruppe die betrachtende Person öffnen
+darf. Wer alle Gruppen sehen darf, sieht alle.
+
 ### 3.2 Rubrik / Bewertungsleitfaden
 
 ViMi Pad baut **keine eigenen Rubriken** — es nutzt Moodles Kern
@@ -265,6 +288,14 @@ deklariert, welche Profile er unterstützt.
    Ergebnis erscheint als Kennzahl neben der Einreichung.
 3. Die Zahlen sind **Entscheidungshilfe** für die manuelle Note/Feedback, nicht
    die Note selbst.
+
+**Grenzen der KI-Bewertung (`llm`):** Der Text der Map geht an den KI-Dienst der
+Website, und Lernende haben ihn geschrieben. Er wird als fremdes Material
+gekennzeichnet, trotzdem kann er die KI beeinflussen. Deshalb setzt die KI nie eine
+Note; sie macht einen Vorschlag, und die Lehrperson entscheidet. Angenommen wird nur
+eine Antwort mit genau einer ganzen Zahl von 0 bis 100. Bei jeder anderen Antwort
+steht in der Bewertung, dass es keinen Vorschlag gibt und warum. Ein Vorschlag von
+0 Punkten ist davon klar zu unterscheiden.
 
 Fachlicher Hintergrund und weitere geplante Verfahren:
 [`design/assessment_architecture.md`](design/assessment_architecture.md).

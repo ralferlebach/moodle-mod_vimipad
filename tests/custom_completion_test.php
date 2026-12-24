@@ -346,4 +346,39 @@ final class custom_completion_test extends \advanced_testcase {
             $this->assertSame($completion, $this->stored_state($course, $instance, (int) $student->id));
         }
     }
+
+    /**
+     * A rule that is off, and one this activity does not know, complete nobody; the
+     * same goes for a user without any map to count, in every way of working together.
+     *
+     * @return void
+     */
+    public function test_nothing_completes_without_rule_or_map(): void {
+        global $DB;
+        $rules = ['completionsubmit', 'completionminnodes', 'completiongraded'];
+        $stranger = (int) $this->getDataGenerator()->create_user()->id;
+        foreach ([0, 1, 2] as $mode) {
+            $DB->set_field('vimipad', 'collaborationmode', $mode, ['id' => $this->instance->id]);
+            foreach ($rules as $rule) {
+                $DB->set_field('vimipad', $rule, 1, ['id' => $this->instance->id]);
+                $this->assertSame(COMPLETION_INCOMPLETE, (new custom_completion($this->cm, $stranger))->get_state($rule));
+            }
+        }
+        $DB->set_field('vimipad', 'collaborationmode', 0, ['id' => $this->instance->id]);
+        $this->add_node('node_a');
+        $DB->insert_record('vimipad_snapshot', (object) [
+            'workspaceid' => $this->workspaceid, 'revision' => 1, 'snapshotjson' => '{}', 'submittedby' => $this->userid,
+            'status' => \mod_vimipad\local\service\snapshot_service::STATUS_GRADED, 'timecreated' => 1,
+        ]);
+        foreach ($rules as $rule) {
+            $this->assertSame(COMPLETION_COMPLETE, $this->completion()->get_state($rule), $rule);
+            $DB->set_field('vimipad', $rule, 0, ['id' => $this->instance->id]);
+            $this->assertSame(COMPLETION_INCOMPLETE, $this->completion()->get_state($rule), $rule);
+        }
+        $this->assertSame($rules, custom_completion::get_defined_custom_rules());
+        $this->assertSame([], array_diff($rules, $this->completion()->get_sort_order()));
+        $this->assertSame($rules, array_keys($this->completion()->get_custom_rule_descriptions()));
+        $this->expectException(\coding_exception::class);
+        $this->completion()->get_state('completionbymagic');
+    }
 }

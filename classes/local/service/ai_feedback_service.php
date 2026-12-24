@@ -18,6 +18,8 @@ namespace mod_vimipad\local\service;
 
 use context;
 use context_module;
+use mod_vimipad\local\assess\prompt;
+use mod_vimipad\local\policy\limits;
 use stdClass;
 
 /**
@@ -105,40 +107,29 @@ class ai_feedback_service {
             ? get_string('ai:norelations', 'mod_vimipad')
             : implode("\n", $lines);
 
-        $parts = [];
-        $parts[] = get_string('ai:promptintro', 'mod_vimipad');
-        if ($task !== '') {
-            $parts[] = get_string('ai:prompttask', 'mod_vimipad') . "\n" . $task;
-        }
-        $parts[] = get_string('ai:promptprofile', 'mod_vimipad', $profile);
-        $parts[] = get_string('ai:promptmap', 'mod_vimipad') . "\n" . $relationtable;
+        $instructions = [
+            get_string('ai:promptintro', 'mod_vimipad'),
+            get_string('ai:promptformat', 'mod_vimipad'),
+            get_string('ai:promptnohallucinate', 'mod_vimipad'),
+            get_string('ai:promptprofile', 'mod_vimipad', $profile),
+        ];
         if ($points !== null) {
-            $parts[] = get_string(
+            $instructions[] = get_string(
                 'ai:promptpoints',
                 'mod_vimipad',
                 (object) ['points' => $points, 'max' => (int) $instance->grade]
             );
         }
+        $material = [];
+        if ($task !== '') {
+            $material[get_string('ai:prompttask', 'mod_vimipad')] = $task;
+        }
         if (trim($notes) !== '') {
-            // Bound the teacher notes fed into the prompt (truncate rather than
-            // reject, so the workflow is not interrupted).
-            $trimmednotes = trim($notes);
-            if (\core_text::strlen($trimmednotes) > \mod_vimipad\local\policy\limits::MAX_AI_NOTES) {
-                $trimmednotes = \core_text::substr($trimmednotes, 0, \mod_vimipad\local\policy\limits::MAX_AI_NOTES);
-            }
-            $parts[] = get_string('ai:promptnotes', 'mod_vimipad') . "\n" . $trimmednotes;
+            // Too long notes are cut rather than refused, so the work is not interrupted.
+            $material[get_string('ai:promptnotes', 'mod_vimipad')] = \core_text::substr(trim($notes), 0, limits::MAX_AI_NOTES);
         }
-        $parts[] = get_string('ai:promptformat', 'mod_vimipad');
-        $parts[] = get_string('ai:promptnohallucinate', 'mod_vimipad');
-
-        $prompt = implode("\n\n", $parts);
-        // Cap the overall prompt so a very large map cannot produce an unbounded
-        // provider request. The map section is the variable part, so truncating
-        // the assembled prompt bounds the total deterministically.
-        if (\core_text::strlen($prompt) > \mod_vimipad\local\policy\limits::MAX_AI_PROMPT) {
-            $prompt = \core_text::substr($prompt, 0, \mod_vimipad\local\policy\limits::MAX_AI_PROMPT);
-        }
-        return $prompt;
+        $material[get_string('ai:promptmap', 'mod_vimipad')] = $relationtable;
+        return prompt::build($instructions, $material, limits::MAX_AI_PROMPT);
     }
 
     /**
@@ -174,16 +165,20 @@ class ai_feedback_service {
         $data = $response->get_response_data();
         $text = (string) ($data['generatedcontent'] ?? ($data['content'] ?? ''));
         $providerinfo = (string) ($data['model'] ?? ($data['provider'] ?? ''));
+        if (trim($text) === '') {
+            // A provider that says nothing has failed, whatever it reports.
+            throw new \moodle_exception('error:aifailed', 'mod_vimipad');
+        }
 
         // Bound the provider's output before it reaches storage: cap the draft
         // length and clamp providerinfo to the char(255) column so a large or
         // malformed provider response cannot bloat the DB or be silently
         // truncated by the database.
-        if (\core_text::strlen($text) > \mod_vimipad\local\policy\limits::MAX_AI_DRAFT) {
-            $text = \core_text::substr($text, 0, \mod_vimipad\local\policy\limits::MAX_AI_DRAFT);
+        if (\core_text::strlen($text) > limits::MAX_AI_DRAFT) {
+            $text = \core_text::substr($text, 0, limits::MAX_AI_DRAFT);
         }
-        if (\core_text::strlen($providerinfo) > \mod_vimipad\local\policy\limits::MAX_AI_PROVIDERINFO) {
-            $providerinfo = \core_text::substr($providerinfo, 0, \mod_vimipad\local\policy\limits::MAX_AI_PROVIDERINFO);
+        if (\core_text::strlen($providerinfo) > limits::MAX_AI_PROVIDERINFO) {
+            $providerinfo = \core_text::substr($providerinfo, 0, limits::MAX_AI_PROVIDERINFO);
         }
 
         return ['text' => $text, 'providerinfo' => $providerinfo];
@@ -216,16 +211,16 @@ class ai_feedback_service {
         // Defensive bounds at the storage boundary, so a direct caller cannot
         // exceed the column sizes or bloat the row (generate_text already caps
         // its output, but store_draft is a public entry point too).
-        if (\core_text::strlen($drafttext) > \mod_vimipad\local\policy\limits::MAX_AI_DRAFT) {
-            $drafttext = \core_text::substr($drafttext, 0, \mod_vimipad\local\policy\limits::MAX_AI_DRAFT);
+        if (\core_text::strlen($drafttext) > limits::MAX_AI_DRAFT) {
+            $drafttext = \core_text::substr($drafttext, 0, limits::MAX_AI_DRAFT);
         }
-        if (\core_text::strlen($providerinfo) > \mod_vimipad\local\policy\limits::MAX_AI_PROVIDERINFO) {
-            $providerinfo = \core_text::substr($providerinfo, 0, \mod_vimipad\local\policy\limits::MAX_AI_PROVIDERINFO);
+        if (\core_text::strlen($providerinfo) > limits::MAX_AI_PROVIDERINFO) {
+            $providerinfo = \core_text::substr($providerinfo, 0, limits::MAX_AI_PROVIDERINFO);
         }
         $promptcontextjson = null;
         if ($storeprompts) {
-            $storedprompt = \core_text::strlen($prompt) > \mod_vimipad\local\policy\limits::MAX_AI_PROMPT
-                ? \core_text::substr($prompt, 0, \mod_vimipad\local\policy\limits::MAX_AI_PROMPT)
+            $storedprompt = \core_text::strlen($prompt) > limits::MAX_AI_PROMPT
+                ? \core_text::substr($prompt, 0, limits::MAX_AI_PROMPT)
                 : $prompt;
             $promptcontextjson = json_encode(['prompt' => $storedprompt]);
         }
@@ -291,9 +286,9 @@ class ai_feedback_service {
     public function accept_draft(int $aifeedbackid, int $snapshotid, string $acceptedtext): void {
         global $DB;
 
-        \mod_vimipad\local\policy\limits::check_text(
+        limits::check_text(
             $acceptedtext,
-            \mod_vimipad\local\policy\limits::MAX_TEXT,
+            limits::MAX_TEXT,
             'aiacceptedtext'
         );
 
