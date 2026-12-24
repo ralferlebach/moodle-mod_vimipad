@@ -25,8 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadform_causal';
-$plugin->version   = 2026122301;
+$plugin->version   = 2026122400;
 $plugin->requires  = 2024100700;
 $plugin->maturity  = MATURITY_ALPHA;
 $plugin->release   = '1.1.0-dev';
-$plugin->dependencies = ['mod_vimipad' => 2026122301];
+$plugin->dependencies = ['mod_vimipad' => 2026122400];

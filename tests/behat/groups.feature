@@ -49,3 +49,32 @@ Feature: ViMi Pad honours Moodle group modes
       | Working mode     | Group work          |
       | Group mode       | No groups           |
     Then I should see "A group map requires a group mode"
+
+  Scenario: The map of a group outside the grouping is closed
+    Given the following "groupings" exist:
+      | name       | course | idnumber |
+      | Workshop   | C1     | GG       |
+    And the following "grouping groups" exist:
+      | grouping | group |
+      | GG       | GA    |
+    And the following "activities" exist:
+      | activity | name       | course | idnumber | defaultprofile | collaborationmode | groupmode | grouping |
+      | vimipad  | Team map   | C1     | vimipad1 | conceptmap     | 1                 | 2         | GG       |
+    When I am on the "Team map" "vimipad activity" page logged in as student2
+    Then I should not see "Group B"
+    And I should not see "You are not a member of any group in this activity"
+    When I am on the "Team map" "vimipad activity" page logged in as student1
+    Then I should not see "You are not a member of any group in this activity"
+
+  Scenario: Somebody without a participating group is told so
+    Given the following "groupings" exist:
+      | name       | course | idnumber |
+      | Workshop   | C1     | GG       |
+    And the following "grouping groups" exist:
+      | grouping | group |
+      | GG       | GA    |
+    And the following "activities" exist:
+      | activity | name       | course | idnumber | defaultprofile | collaborationmode | groupmode | grouping |
+      | vimipad  | Team map   | C1     | vimipad1 | conceptmap     | 1                 | 1         | GG       |
+    When I am on the "Team map" "vimipad activity" page logged in as student2
+    Then I should see "You are not a member of any group in this activity"

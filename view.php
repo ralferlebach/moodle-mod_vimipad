@@ -286,6 +286,14 @@ if (!empty($instance->intro)) {
 
 echo $OUTPUT->tabtree($tabtree, $tab);
 
+if ($isgroup && !$activegroupid && in_array($tab, ['canvas', 'list', 'tools', 'journal'], true)) {
+    // No group whose map this person may open: say so instead of starting an editor
+    // that has nothing to load.
+    echo $OUTPUT->notification(get_string('error:nogroup', 'mod_vimipad'), \core\output\notification::NOTIFY_INFO, false);
+    echo $OUTPUT->footer();
+    exit;
+}
+
 switch ($tab) {
     case 'canvas':
     case 'list':

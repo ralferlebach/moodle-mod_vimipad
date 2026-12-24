@@ -16,12 +16,16 @@ SHA = 'a' * 40
 
 class CoverageTest(unittest.TestCase):
 
+    # Line hits of the files that stay the same in every report.
+    CODE = {'classes/untested.php': {2: 0}, 'view.php': {2: 0, 3: 0}}
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
         self.write('classes/a.php', '<?php\n1;\n2;\n')
         self.write('classes/untested.php', '<?php\n1;\n')
+        self.write('view.php', "<?php\nrequire('../../config.php');\n1;\n")
         self.write('tests/a_test.php', '<?php\n')
         self.write('lang/en/x.php', '<?php\n')
         self.write('version.php', '<?php\n')
@@ -30,9 +34,10 @@ class CoverageTest(unittest.TestCase):
         self.config(confirmed=True)
         self.git('init', '-q', '-b', 'main')
         self.commit()
-        self.clover({'classes/a.php': {2: 1, 3: 0}, 'classes/untested.php': {2: 0}})
+        self.clover({**self.CODE, 'classes/a.php': {2: 1, 3: 0}})
         self.write('out/branches.json', json.dumps({'files': {
-            'classes/a.php': {'branches': 4, 'covered': 3}, 'classes/untested.php': None}}))
+            'classes/a.php': {'branches': 4, 'covered': 3}, 'classes/untested.php': {'branches': 1, 'covered': 0},
+            'view.php': {'branches': 2, 'covered': 0}}}))
         self.write('out/lcov.info', 'SF:amd/src/m.js\nDA:1,1\nDA:2,1\nBRDA:1,0,0,1\nBRDA:1,0,1,-\nend_of_record\n')
         self.write('out/meta.json', json.dumps({'sha': SHA}))
 
@@ -51,9 +56,9 @@ class CoverageTest(unittest.TestCase):
         self.git('commit', '-q', '-m', 'x')
 
     def config(self, confirmed, **floors):
-        floors = floors or {'php_lines': 30, 'php_branches': 70, 'js_lines': 100, 'js_branches': 50}
+        floors = floors or {'php_lines': 30, 'php_branches': 60, 'php_pages_lines': 0, 'amd_lines': 100, 'amd_branches': 50}
         self.write('.github/coverage.json', json.dumps({
-            'confirmed': confirmed, 'floors': {key.replace('_', '-'): value for key, value in floors.items()}}))
+            'critical': ['^classes/a'], 'confirmed': confirmed, 'floors': {key.replace('_', '-'): value for key, value in floors.items()}}))
 
     def clover(self, files):
         rows = ''.join(
@@ -70,9 +75,17 @@ class CoverageTest(unittest.TestCase):
     def test_control(self):
         errors, warnings, figures = self.run_check()
         self.assertEqual(errors, [])
-        self.assertEqual(figures, {'php-lines': [1, 3], 'php-branches': [3, 4], 'js-lines': [2, 2], 'js-branches': [1, 2]})
-        self.assertEqual(len(warnings), 1)
-        self.assertIn('classes/untested.php', warnings[0])
+        self.assertEqual(warnings, [])
+        self.assertEqual(figures, {
+            'php-lines': [1, 3], 'php-pages-lines': [0, 2], 'php-critical-lines': [1, 2],
+            'php-branches': [3, 5], 'php-pages-branches': [0, 2], 'php-critical-branches': [3, 4],
+            'amd-lines': [2, 2], 'amd-branches': [1, 2],
+        })
+
+    def test_file_without_counted_branches(self):
+        self.write('out/branches.json', json.dumps({'files': {
+            'classes/a.php': {'branches': 4, 'covered': 3}, 'classes/untested.php': None, 'view.php': None}}))
+        self.assertIn('classes/untested.php, view.php', self.run_check()[0][0])
 
     def test_missing_reports(self):
         for name in ('php', 'branches', 'js', 'meta'):
@@ -91,7 +104,7 @@ class CoverageTest(unittest.TestCase):
         self.assertIn('not from', self.run_check(sha='b' * 40)[0][0])
 
     def test_untested_file_left_out(self):
-        self.clover({'classes/a.php': {2: 1, 3: 1}})
+        self.clover({'classes/a.php': {2: 1, 3: 1}, 'view.php': {2: 0}})
         self.assertIn('classes/untested.php', self.run_check()[0][0])
 
     def test_confirmed_floor(self):
@@ -108,8 +121,11 @@ class CoverageTest(unittest.TestCase):
         self.git('checkout', '-q', '-b', 'work')
         self.write('classes/a.php', '<?php\n1;\n2;\n3;\n4;\n')
         self.commit()
-        self.clover({'classes/a.php': {2: 0, 3: 1, 4: 1, 5: 0}, 'classes/untested.php': {2: 0}})
-        self.assertEqual(self.run_check(base='main')[2]['php-changed-lines'], [1, 2])
+        self.write('view.php', "<?php\nrequire('../../config.php');\n2;\n")
+        self.clover({**self.CODE, 'classes/a.php': {2: 0, 3: 1, 4: 1, 5: 0}})
+        figures = self.run_check(base='main')[2]
+        self.assertEqual(figures['php-changed-lines'], [1, 2])
+        self.assertEqual(figures['php-pages-changed-lines'], [0, 1])
 
 
 if __name__ == '__main__':

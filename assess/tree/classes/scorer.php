@@ -101,7 +101,10 @@ class scorer extends base_scorer {
         [$linkf1, $matched, $missing, $extra] =
             $this->compare_links(self::links($submission), self::links($reference), $matcher);
 
-        $score = self::WEIGHT_ROOT * $rootmatch + self::WEIGHT_LINKS * $linkf1;
+        // A reference with several roots or none has no root to be compared.
+        $score = self::root($reference) === ''
+            ? $linkf1
+            : self::WEIGHT_ROOT * $rootmatch + self::WEIGHT_LINKS * $linkf1;
 
         return new result(
             $score,

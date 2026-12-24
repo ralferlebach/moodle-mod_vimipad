@@ -28,7 +28,8 @@ use mod_vimipad\local\assess\submission;
  * the reference solution through the supplied matcher, yielding precision/recall
  * F1 per dimension. Proposition endpoints must match in the same direction; the
  * relation label contributes but weighs less than the endpoints. The overall
- * score favours propositions, the didactically richer signal. Everything is a
+ * score favours propositions, the didactically richer signal; a reference without
+ * any is compared by its concepts only. Everything is a
  * suggestion with a full matched/missing/extra breakdown.
  *
  * @package    vimipadassess_reference
@@ -99,7 +100,11 @@ class scorer extends base_scorer {
         [$propf1, $pmatched, $pmissing, $pextra] =
             $this->compare_propositions($submission->propositions, $reference->propositions, $matcher);
 
-        $score = self::WEIGHT_CONCEPTS * $conceptf1 + self::WEIGHT_PROPOSITIONS * $propf1;
+        // Only what the reference contains can be asked for. Without relations in it,
+        // the concepts alone decide, and an identical map gets the full score.
+        $score = empty($reference->propositions)
+            ? $conceptf1
+            : self::WEIGHT_CONCEPTS * $conceptf1 + self::WEIGHT_PROPOSITIONS * $propf1;
 
         return new result(
             $score,

@@ -64,13 +64,7 @@ class workspaces {
         $params = ['vimipadid' => (int) $instance->id];
         switch ((int) $instance->collaborationmode) {
             case workspace_service::MODE_GROUP:
-                // Only groups that take part in the activity. The activity itself
-                // lets members of any other group keep the map they once had; that
-                // is no reason to show it elsewhere.
-                $groups = array_intersect_key(
-                    access::viewable_groups($instance, $context, $userid),
-                    access::eligible_groups($context)
-                );
+                $groups = access::viewable_groups($instance, $context, $userid);
                 if (empty($groups)) {
                     return [];
                 }

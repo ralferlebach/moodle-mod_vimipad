@@ -109,6 +109,16 @@ final class import_all_groups_test extends \advanced_testcase {
     }
 
     /**
+     * The ids of groups.
+     *
+     * @param string ...$names The groups.
+     * @return int[]
+     */
+    private function group_ids(string ...$names): array {
+        return array_map(fn(string $name): int => (int) $this->groups[$name]->id, $names);
+    }
+
+    /**
      * The current map of a group.
      *
      * @param string $name The group.
@@ -240,7 +250,8 @@ final class import_all_groups_test extends \advanced_testcase {
         // Locked behind the back of the check, as a submission meanwhile would.
         $DB->set_field('vimipad_workspace', 'locked', 1, ['id' => $b->id]);
         try {
-            (new import_service())->import_into_many($this->template(), [$b, $a], 2, 'replace');
+            (new import_service())
+                ->import_into_groups($this->template(), $this->instance, $this->group_ids('B', 'A'), 2, 'replace');
             $this->fail('The import must not succeed.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:workspacelocked', $e->errorcode);
@@ -249,7 +260,7 @@ final class import_all_groups_test extends \advanced_testcase {
         $this->assertSame(['Old B', 'Second'], $this->labels('B'));
         // The write locks were given back: the next import works.
         $DB->set_field('vimipad_workspace', 'locked', 0, ['id' => $b->id]);
-        (new import_service())->import_into_many($this->template(), [$b, $a], 2, 'replace');
+        (new import_service())->import_into_groups($this->template(), $this->instance, $this->group_ids('B', 'A'), 2, 'replace');
         $this->assertSame(['Second', 'Template'], $this->labels('A'));
     }
 
@@ -268,6 +279,7 @@ final class import_all_groups_test extends \advanced_testcase {
         foreach ($tables as $table) {
             $state[$table] = $DB->get_records($table, null, 'id');
         }
+        $state['maps'] = $DB->get_records_menu('vimipad_workspace', null, 'id', 'id, groupid');
         $state['revisions'] = $DB->get_records_menu('vimipad_workspace', null, 'id', 'id, currentrevision');
         return $state;
     }
@@ -294,7 +306,7 @@ final class import_all_groups_test extends \advanced_testcase {
 
         $lock = local\service\layout_service::acquire_lock((int) $b->id, 'conceptmap');
         try {
-            (new import_service())->import_into_many($document, [$a, $b], 2, $mode);
+            (new import_service())->import_into_groups($document, $this->instance, $this->group_ids('A', 'B'), 2, $mode);
             $this->fail('The import must not report success.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:layoutbusy', $e->errorcode);
@@ -303,7 +315,7 @@ final class import_all_groups_test extends \advanced_testcase {
         }
         $this->assertEquals($before, $this->stored_state());
 
-        (new import_service())->import_into_many($document, [$a, $b], 2, $mode);
+        (new import_service())->import_into_groups($document, $this->instance, $this->group_ids('A', 'B'), 2, $mode);
         $this->assertSame($expected, $this->labels('A'));
     }
 
@@ -365,7 +377,8 @@ final class import_all_groups_test extends \advanced_testcase {
         };
         $before = $this->stored_state();
         try {
-            (new import_service($layouts))->import_into_many($this->template(), [$a, $b], 2, 'append');
+            (new import_service($layouts))
+                ->import_into_groups($this->template(), $this->instance, $this->group_ids('A', 'B'), 2, 'append');
             $this->fail('The import must not report success.');
         } catch (\dml_write_exception $e) {
             // Both maps had their new elements by then.
@@ -380,6 +393,73 @@ final class import_all_groups_test extends \advanced_testcase {
                 $this->assertEquals($mine($before[$table]), $mine($after[$table]), $table);
             }
         }
+    }
+
+    /**
+     * Where an import into all groups can fail while one group has no map yet.
+     *
+     * @return array[]
+     */
+    public static function failure_provider(): array {
+        return [
+            'the layout of another group is busy' => ['busylayout', 'error:layoutbusy'],
+            'another group has just been submitted' => ['locked', 'error:workspacelocked'],
+            'somebody else is creating the missing map' => ['creation', 'error:workspacelocked'],
+            'the layout of the new map cannot be written' => ['newlayout', 'dmlwriteexception'],
+        ];
+    }
+
+    /**
+     * A failed import leaves no empty map behind for a group that had none, and
+     * the repeated one creates exactly one.
+     *
+     * @dataProvider failure_provider
+     * @param string $failure What goes wrong.
+     * @param string $errorcode The error the caller sees.
+     */
+    public function test_a_failure_leaves_no_empty_map(string $failure, string $errorcode): void {
+        global $CFG, $DB;
+        $this->preventResetByRollback();
+        $this->prepare();
+        // This lock type also refuses a second lock from the same request.
+        $CFG->lock_factory = '\\core\\lock\\db_record_lock_factory';
+        $service = new workspace_service();
+        $b = $service->find_for_group($this->instance, (int) $this->groups['B']->id);
+        $document = $this->template();
+        $groups = $this->group_ids('A', 'B', 'C');
+        $before = $this->stored_state();
+
+        $lock = null;
+        $layouts = null;
+        if ($failure === 'busylayout') {
+            $lock = local\service\layout_service::acquire_lock((int) $b->id, 'conceptmap');
+        } else if ($failure === 'creation') {
+            $lock = $service->lock_creation((int) $this->instance->id, null, (int) $this->groups['C']->id);
+        } else if ($failure === 'locked') {
+            $DB->set_field('vimipad_workspace', 'locked', 1, ['id' => $b->id]);
+        } else {
+            $layouts = $this->createStub(local\service\layout_service::class);
+            $layouts->method('save_locked')->willReturnCallback(function (int $workspaceid) use ($DB): void {
+                if ((int) $DB->get_field('vimipad_workspace', 'groupid', ['id' => $workspaceid]) === (int) $this->groups['C']->id) {
+                    throw new \dml_write_exception('disk full');
+                }
+            });
+        }
+        try {
+            (new import_service($layouts))->import_into_groups($document, $this->instance, $groups, 2, 'append');
+            $this->fail('The import must not report success.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame($errorcode, $e->errorcode);
+        } finally {
+            $lock?->release();
+        }
+        $this->assertEquals($before, $this->stored_state());
+        $this->assertNull($this->map('C'));
+
+        $DB->set_field('vimipad_workspace', 'locked', 0, ['id' => $b->id]);
+        (new import_service())->import_into_groups($document, $this->instance, $groups, 2, 'append');
+        $this->assertSame(['Second', 'Template'], $this->labels('C'));
+        $this->assertSame(1, $DB->count_records('vimipad_workspace', ['groupid' => $this->groups['C']->id]));
     }
 
     /**

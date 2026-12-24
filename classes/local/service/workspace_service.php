@@ -163,10 +163,9 @@ class workspace_service {
     }
 
     /**
-     * Resolve (and lazily create) the workspace of a group for an operation that
-     * writes to several groups at once.
+     * Resolve (and lazily create) the workspace of a group.
      *
-     * The caller must have checked the cross-group edit right.
+     * The caller must have checked the right to edit it.
      *
      * @param stdClass $instance The vimipad instance record.
      * @param int $groupid The group.
@@ -175,6 +174,34 @@ class workspace_service {
     public function get_or_create_for_group(stdClass $instance, int $groupid): stdClass {
         return $this->find_for_group($instance, $groupid)
             ?? $this->create_unique((int) $instance->id, null, $groupid);
+    }
+
+    /**
+     * Create the workspace of a group while the caller holds the lock from
+     * {@see lock_creation()} and knows that there is none yet.
+     *
+     * For work that must not leave an empty map behind: the caller creates it in
+     * the same transaction as its content and releases the lock after the commit.
+     *
+     * @param stdClass $instance The vimipad instance record.
+     * @param int $groupid The group.
+     * @return stdClass The workspace record.
+     */
+    public function create_for_group(stdClass $instance, int $groupid): stdClass {
+        return $this->create((int) $instance->id, null, $groupid);
+    }
+
+    /**
+     * Keep everybody else from creating the workspace of an owner.
+     *
+     * @param int $vimipadid The vimipad instance id.
+     * @param int|null $userid Owner user id (individual mode) or null.
+     * @param int|null $groupid Owner group id (group mode) or null.
+     * @return \core\lock\lock|null The lock, to be released by the caller, or null if it is taken.
+     */
+    public function lock_creation(int $vimipadid, ?int $userid, ?int $groupid): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory('mod_vimipad_workspace')
+            ->get_lock($vimipadid . ':u' . ($userid ?? 0) . ':g' . ($groupid ?? 0), 10) ?: null;
     }
 
     /**
@@ -224,11 +251,8 @@ class workspace_service {
 
         $criteria = ['vimipadid' => $vimipadid, 'userid' => $userid, 'groupid' => $groupid];
 
-        $lockfactory = \core\lock\lock_config::get_lock_factory('mod_vimipad_workspace');
-        $lockkey = $vimipadid . ':u' . ($userid ?? 0) . ':g' . ($groupid ?? 0);
-        $lock = $lockfactory->get_lock($lockkey, 10);
-
-        if (!$lock) {
+        $lock = $this->lock_creation($vimipadid, $userid, $groupid);
+        if ($lock === null) {
             // Fail closed: do NOT create a second workspace while another
             // request may be creating the same one (the DB does not enforce
             // uniqueness on (vimipadid, userid|groupid)). Re-read; use an

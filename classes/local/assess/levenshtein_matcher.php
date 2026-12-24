@@ -48,12 +48,40 @@ class levenshtein_matcher implements matcher {
         if ($na === $nb) {
             return 1.0;
         }
-        // PHP's levenshtein() only handles strings up to 255 bytes.
-        if (strlen($na) > 255 || strlen($nb) > 255) {
+        $longest = max(\core_text::strlen($na), \core_text::strlen($nb));
+        $distance = self::distance($na, $nb);
+        // Longer texts are no labels to be compared letter by letter.
+        if ($longest > 255 || $distance === null) {
             return 0.0;
         }
-        $longest = max(strlen($na), strlen($nb));
-        $similarity = 1.0 - (levenshtein($na, $nb) / $longest);
+        $similarity = 1.0 - ($distance / $longest);
         return $similarity >= self::FLOOR ? $similarity : 0.0;
+    }
+
+    /**
+     * The edit distance in characters.
+     *
+     * PHP's levenshtein() counts bytes. Two different Cyrillic letters share their
+     * first byte and would pass for half the same, so every character is given a byte
+     * of its own first.
+     *
+     * @param string $a The first normalised label.
+     * @param string $b The second normalised label.
+     * @return int|null The distance, or null if the labels have more than 256 different characters.
+     */
+    private static function distance(string $a, string $b): ?int {
+        $codes = [];
+        $bytes = [];
+        foreach ([$a, $b] as $index => $label) {
+            $bytes[$index] = '';
+            foreach (mb_str_split($label, 1, 'UTF-8') as $character) {
+                $codes[$character] ??= count($codes);
+                if ($codes[$character] > 255) {
+                    return null;
+                }
+                $bytes[$index] .= chr($codes[$character]);
+            }
+        }
+        return levenshtein($bytes[0], $bytes[1]);
     }
 }

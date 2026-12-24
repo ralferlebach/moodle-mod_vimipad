@@ -9,8 +9,13 @@ commit, and one that leaves out files of the plugin. A file without any test bel
 the report with zero, or the figure looks better than it is.
 
 .github/coverage.json holds the floors. While "confirmed" is false, falling below one is
-a warning; the maintainer confirms the floors, not this script. Lines, statements and
-branches are never mixed, neither are the languages.
+a warning; the maintainer confirms the floors, not this script. Lines and branches are
+never mixed, neither are the languages, and each of these parts has figures of its own:
+
+    php           classes and functions, which unit tests can run
+    php-pages     pages such as view.php, which only browser tests can run
+    php-critical  what decides about access and about stored data, named in "critical"
+    ts, amd       the TypeScript sources of the editor, and the AMD modules
 """
 import argparse
 import json
@@ -92,6 +97,12 @@ def changed_lines(base, root):
     return result
 
 
+def is_page(root, name):
+    """Whether a PHP file is a page: something a browser asks for, not a class or library."""
+    path = root / name
+    return name.split('/')[-1] == 'settings.php' or "config.php'" in path.read_text(encoding='utf-8', errors='replace')
+
+
 def ratio(hits):
     """Covered and total over {file: {line: hits}}."""
     values = [count for file in hits.values() for count in file.values()]
@@ -108,6 +119,18 @@ def check(args, root=ROOT):
     names = set(tracked(root))
     config = json.loads((root / '.github/coverage.json').read_text(encoding='utf-8'))
     hits = {}
+    pages = {name for name in names if name.endswith('.php') and is_page(root, name)}
+    critical = {name for name in names if any(re.search(pattern, name) for pattern in config.get('critical', []))}
+    parts = {
+        'php': lambda name: name not in pages, 'php-pages': lambda name: name in pages,
+        'php-critical': lambda name: name in critical,
+        'ts': lambda name: name.startswith('js/'), 'amd': lambda name: name.startswith('amd/'),
+    }
+
+    def add(key, measure, pairs):
+        chosen = [pair for name, pair in pairs.items() if parts[key](name)]
+        if chosen:
+            figures[f'{key}-{measure}'] = [sum(pair[0] for pair in chosen), sum(pair[1] for pair in chosen)]
 
     if args.meta:
         try:
@@ -128,26 +151,29 @@ def check(args, root=ROOT):
         try:
             hits['php'] = read_clover(args.php, names)
             scope(hits['php'], r'\.php$', 'PHP')
-            figures['php-lines'] = ratio(hits['php'])
+            for key in ('php', 'php-pages', 'php-critical'):
+                add(key, 'lines', {name: ratio({name: lines}) for name, lines in hits['php'].items()})
         except (OSError, ValueError, TypeError, ElementTree.ParseError) as error:
             errors.append(f'No usable PHP report: {error}')
     if args.branches:
         try:
             report = json.loads(pathlib.Path(args.branches).read_text(encoding='utf-8'))['files']
             scope(report, r'\.php$', 'PHP branch')
-            known = [entry for entry in report.values() if entry]
-            figures['php-branches'] = [sum(e['covered'] for e in known), sum(e['branches'] for e in known)]
-            unloaded = sorted(name for name, entry in report.items() if entry is None)
-            if unloaded:
-                warnings.append('Never loaded by a unit test, so not among the PHP branches: ' + ', '.join(unloaded))
+            uncounted = sorted(name for name, entry in report.items() if entry is None and name in names)
+            if uncounted:
+                errors.append('No branches were counted for: ' + ', '.join(uncounted))
+            for key in ('php', 'php-pages', 'php-critical'):
+                add(key, 'branches', {name: (entry['covered'], entry['branches'])
+                                      for name, entry in report.items() if entry and name in names})
         except (OSError, ValueError, KeyError, TypeError) as error:
             errors.append(f'No usable PHP branch report: {error}')
     if args.js:
         try:
             hits['js'], branches = read_lcov(args.js, names)
             scope(hits['js'], config.get('jsfiles', r'^(js/src/.*\.tsx?|amd/src/.*\.js)$'), 'JavaScript')
-            figures['js-lines'] = ratio(hits['js'])
-            figures['js-branches'] = [sum(b[0] for b in branches.values()), sum(b[1] for b in branches.values())]
+            for key in ('ts', 'amd'):
+                add(key, 'lines', {name: ratio({name: lines}) for name, lines in hits['js'].items()})
+                add(key, 'branches', branches)
         except (OSError, ValueError, IndexError) as error:
             errors.append(f'No usable JavaScript report: {error}')
 
@@ -155,10 +181,11 @@ def check(args, root=ROOT):
         changed = changed_lines(args.base, root)
         for language, files in hits.items():
             touched = {name: {n: c for n, c in lines.items() if n in changed.get(name, ())} for name, lines in files.items()}
-            figures[f'{language}-changed-lines'] = ratio(touched)
+            for key in ('php', 'php-pages') if language == 'php' else ('ts', 'amd'):
+                add(key, 'changed-lines', {name: ratio({name: lines}) for name, lines in touched.items()})
 
     for key, pair in figures.items():
-        if key.endswith('changed-lines') is False and pair[1] == 0:
+        if not key.endswith('changed-lines') and pair[1] == 0 and not key.endswith('branches'):
             errors.append(f'{key}: the report holds nothing.')
         floor = config.get('floors', {}).get(key)
         if floor is not None and pair[1] and percent(pair) + 0.005 < floor:

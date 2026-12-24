@@ -102,18 +102,13 @@ class import_map_all_groups extends external_api {
             throw new \moodle_exception('error:importsubmitted', 'mod_vimipad', '', implode(', ', $submitted));
         }
 
-        $importer = new import_service();
-        $importer->assert_importable($params['json']);
-
-        $workspaces = array_map(
-            static fn(\stdClass $group): \stdClass => $service->get_or_create_for_group($instance, (int) $group->id),
-            array_values($groups)
-        );
-        $totals = $importer->import_into_many($params['json'], $workspaces, (int) $USER->id, $params['mode']);
+        $groupids = array_map('intval', array_column($groups, 'id'));
+        $totals = (new import_service())
+            ->import_into_groups($params['json'], $instance, $groupids, (int) $USER->id, $params['mode']);
 
         return [
-            'groups' => count($groups),
-            'workspaces' => count($workspaces),
+            'groups' => count($groupids),
+            'workspaces' => count($groupids),
         ] + $totals;
     }
 

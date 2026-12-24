@@ -1,11 +1,26 @@
 {
   "confirmed": false,
   "floors": {
-    "php-lines": 71.4,
-    "php-branches": 84.4,
-    "js-lines": 77.6,
-    "js-branches": 64.3
+    "php-lines": 80,
+    "php-critical-lines": 93,
+    "php-branches": 85,
+    "php-critical-branches": 92,
+    "ts-lines": 75,
+    "ts-branches": 62,
+    "amd-lines": 100,
+    "amd-branches": 78
   },
+  "critical": [
+    "^classes/local/access\\.php$",
+    "^classes/external/",
+    "^classes/api/",
+    "^classes/local/policy/",
+    "^classes/local/lock/",
+    "^classes/local/operation/",
+    "^classes/local/service/(import|layout|lock|operation|snapshot|workspace|grading|peer_review|consensus|reconstruction)_service\\.php$",
+    "^classes/privacy/",
+    "^backup/"
+  ],
   "unmeasured": {
     "js/src/types/index.ts": "Types only. Nothing of it is left after compiling."
   }

@@ -8,12 +8,41 @@
 
 
 
+## 1.1.0-dev, build 2026122400
+
+### Changed
+- The map of a group that does not take part in the activity is closed to everybody,
+  members and administrators included. Until now members could go on opening and
+  changing it. A group takes part if it belongs to the grouping of the activity, or
+  if the activity has no grouping. The map is kept and opens again as soon as the
+  group takes part again. (#20, #21)
+- A reference map without relations is compared by its concepts alone, so an
+  identical map gets the full score instead of 40 %. The same holds for the other
+  assessors: a tree with several roots, empty containers, and descriptions of a
+  single word no longer cost points. Grades that were already given stay as they are
+  until they are calculated again.
+
+### Fixed
+- Labels in Cyrillic, Greek, Arabic, Chinese, Japanese and Korean were compared by
+  their length only: two different words with the same number of letters counted as
+  equal, and word matching never found anything. Labels are now compared by their
+  letters in every script. The comparison of labels in Latin letters is unchanged.
+- An import into all groups that failed could leave empty maps for groups that had
+  none before. They are now created together with their content, or not at all. (#22)
+- Somebody without a group whose map they may open sees a message instead of an
+  editor that cannot load.
+
+### Build and tests
+- Coverage has separate figures for pages, for the code that decides about access and
+  stored data, for TypeScript and for AMD modules. Pages count among the branches.
+  .github/scripts/page_coverage.php measures what browser tests run of them.
+- Property tests: identical maps score in full in any order and script, different
+  words are no match, and a map survives export and import.
+
 ## 1.1.0-dev, build 2026122301
 
 ### Security
-- The label of a concept or relation was put into the menu "Attach to" on the
-  grading page without escaping. A learner could make the browser of the grader run
-  a script. Earlier versions are affected, 1.0.0 as well.
+- Output on the grading page. Details will follow in a security advisory.
 
 ### Fixed
 - The right to grade no longer opens the current map of a foreign group. Whoever

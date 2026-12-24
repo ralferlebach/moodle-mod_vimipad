@@ -66,17 +66,61 @@ class import_service {
      * included, happens in one transaction. A failure in the last group therefore
      * also undoes the first, and the import can simply be repeated.
      *
+     * A group without a map gets one in the same transaction. If the import fails,
+     * it still has none afterwards.
+     *
+     * The caller must have checked that the user may change the maps of these groups.
+     *
      * @param string $document The JSON or XML export document.
-     * @param stdClass[] $workspaces The target workspace records.
+     * @param stdClass $instance The vimipad instance record.
+     * @param int[] $groupids The target groups.
      * @param int $userid The acting user id.
      * @param string $mode 'append' or 'replace'.
      * @return array{nodes: int, relations: int, containers: int, memberships: int} Totals over all maps.
      * @throws \moodle_exception If the document is invalid or a map cannot be written.
      */
-    public function import_into_many(string $document, array $workspaces, int $userid, string $mode): array {
+    public function import_into_groups(
+        string $document,
+        stdClass $instance,
+        array $groupids,
+        int $userid,
+        string $mode
+    ): array {
         $data = self::is_xml($document) ? $this->parse_xml($document) : $this->parse_json($document);
-        $ids = array_map(static fn(stdClass $workspace): int => (int) $workspace->id, $workspaces);
-        return $this->write_maps($data, $ids, $userid, $mode);
+        $service = new workspace_service();
+        // A fixed order here as well, see write_maps().
+        sort($groupids);
+        $locks = [];
+        try {
+            $ids = [];
+            $missing = [];
+            foreach ($groupids as $groupid) {
+                $workspace = $service->find_for_group($instance, $groupid);
+                if ($workspace === null) {
+                    // Held until after the commit: until then nobody else can see the
+                    // new map, and would create a second one.
+                    $lock = $service->lock_creation((int) $instance->id, null, $groupid);
+                    if ($lock === null) {
+                        throw new \moodle_exception('error:workspacelocked', 'mod_vimipad');
+                    }
+                    $locks[] = $lock;
+                    $workspace = $service->find_for_group($instance, $groupid);
+                }
+                if ($workspace === null) {
+                    $missing[] = $groupid;
+                } else {
+                    $ids[] = (int) $workspace->id;
+                }
+            }
+            return $this->write_maps($data, $ids, $userid, $mode, static fn(): array => array_map(
+                static fn(int $groupid): int => (int) $service->create_for_group($instance, $groupid)->id,
+                $missing
+            ));
+        } finally {
+            foreach (array_reverse($locks) as $lock) {
+                $lock->release();
+            }
+        }
     }
 
     /**
@@ -87,10 +131,18 @@ class import_service {
      * @param int[] $ids The target workspace ids.
      * @param int $userid The acting user id.
      * @param string $mode 'append' or 'replace'.
+     * @param callable|null $create Creates further target maps inside the transaction and returns
+     *     their ids. Nobody else can see these yet, so they need no write lock.
      * @return array{nodes: int, relations: int, containers: int, memberships: int} Totals over all maps.
      * @throws \moodle_exception If a map or its layout is busy or cannot be written.
      */
-    private function write_maps(array $data, array $ids, int $userid, string $mode): array {
+    private function write_maps(
+        array $data,
+        array $ids,
+        int $userid,
+        string $mode,
+        ?callable $create = null
+    ): array {
         global $DB;
 
         // A fixed order, so two of these running at once cannot each hold a lock
@@ -98,33 +150,24 @@ class import_service {
         sort($ids);
 
         $totals = ['nodes' => 0, 'relations' => 0, 'containers' => 0, 'memberships' => 0];
-        $profiles = [];
         $locks = [];
         try {
             foreach ($ids as $id) {
                 $locks[] = \mod_vimipad\local\lock\workspace_writelock::acquire($id);
             }
             foreach ($ids as $id) {
-                $profiles[$id] = (string) $DB->get_field_sql(
-                    "SELECT v.defaultprofile
-                       FROM {vimipad} v
-                       JOIN {vimipad_workspace} w ON w.vimipadid = v.id
-                      WHERE w.id = ?",
-                    [$id],
-                    MUST_EXIST
-                );
                 // Held until after the commit: a position saved from an open editor
                 // in between would otherwise be merged into the old layout.
-                $locks[] = layout_service::acquire_lock($id, $profiles[$id]);
+                $locks[] = layout_service::acquire_lock($id, self::default_profile($id));
             }
 
             $transaction = $DB->start_delegated_transaction();
             try {
-                foreach ($ids as $id) {
+                foreach ([...$ids, ...($create === null ? [] : $create())] as $id) {
                     // Read under the lock: the revision may have moved meanwhile.
                     $workspace = $DB->get_record('vimipad_workspace', ['id' => $id], '*', MUST_EXIST);
                     [$counts, $idmap] = $this->write_elements($data, $workspace, $userid, $mode);
-                    $this->write_layout($data, $id, $profiles[$id], $idmap, $userid, $mode);
+                    $this->write_layout($data, $id, self::default_profile($id), $idmap, $userid, $mode);
                     foreach ($counts as $kind => $count) {
                         $totals[$kind] += $count;
                     }
@@ -147,18 +190,22 @@ class import_service {
     }
 
     /**
-     * Check that a document can be read, without importing it.
+     * The diagram form a map is stored under.
      *
-     * @param string $document The JSON or XML export document.
-     * @return void
-     * @throws \moodle_exception If the document is not a valid ViMi Pad export.
+     * @param int $workspaceid The workspace id.
+     * @return string The profile key.
      */
-    public function assert_importable(string $document): void {
-        if (self::is_xml($document)) {
-            $this->parse_xml($document);
-        } else {
-            $this->parse_json($document);
-        }
+    private static function default_profile(int $workspaceid): string {
+        global $DB;
+
+        return (string) $DB->get_field_sql(
+            "SELECT v.defaultprofile
+               FROM {vimipad} v
+               JOIN {vimipad_workspace} w ON w.vimipadid = v.id
+              WHERE w.id = ?",
+            [$workspaceid],
+            MUST_EXIST
+        );
     }
 
     /**

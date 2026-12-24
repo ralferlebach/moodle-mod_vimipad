@@ -30,8 +30,10 @@
  * covered if any test ran it, whatever the test names in its covers annotation.
  *
  * Files no test loaded are loaded at the end, so that their branches count as missed.
- * Pages cannot be loaded without running them. They are listed with null, never as
- * covered; browser tests go through them.
+ * Pages cannot be loaded without running them. A copy of each is started instead and
+ * stopped where it loads config.php, which is enough to count its branches. All of them
+ * count as missed: a unit test runs no page. What browser tests run of them is measured
+ * by page_coverage.php.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
@@ -79,10 +81,45 @@ if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_cove
                     }
                 }
             }
+            $copies = [];
+            $folder = sys_get_temp_dir() . '/vimi_pages_' . $pid;
+            mkdir($folder);
+            file_put_contents("$folder/stop.php", '<?php throw new RuntimeException("stop");');
+            xdebug_set_filter(XDEBUG_FILTER_CODE_COVERAGE, XDEBUG_PATH_INCLUDE, [$root, "$folder/"]);
+            foreach ($names as $number => $name) {
+                if (in_array($root . $name, get_included_files(), true)) {
+                    continue;
+                }
+                $code = file_get_contents($root . $name);
+                $copies[$name] = "$folder/$number.php";
+                file_put_contents($copies[$name], preg_replace(
+                    '~(require(?:_once)?)\s*\(?\s*[^;]*config\.php\'\)?~',
+                    "\$1(__DIR__ . '/stop.php')",
+                    $code,
+                    1
+                ));
+                try {
+                    (static function (string $path): void {
+                        // What the administration tree hands to a settings.php.
+                        $ADMIN = (object) ['fulltree' => false];
+                        ob_start();
+                        @include($path);
+                    })($copies[$name]);
+                } catch (Throwable $stopped) {
+                    if ($stopped->getMessage() !== 'stop') {
+                        fwrite(STDERR, "Not counted: $name, " . $stopped->getMessage() . "\n");
+                    }
+                } finally {
+                    ob_end_clean();
+                }
+            }
             $data = xdebug_get_code_coverage();
+            array_map('unlink', glob("$folder/*.php"));
+            rmdir($folder);
             $files = [];
             foreach ($names as $name) {
-                $functions = $data[$root . $name]['functions'] ?? null;
+                $run = !isset($copies[$name]);
+                $functions = $data[$copies[$name] ?? $root . $name]['functions'] ?? null;
                 if ($functions === null) {
                     $files[$name] = null;
                     continue;
@@ -93,7 +130,7 @@ if (getenv('VIMI_BRANCHES') !== false && function_exists('xdebug_start_code_cove
                 foreach ($functions as $function) {
                     foreach ($function['branches'] as $branch) {
                         $total++;
-                        if ($branch['hit']) {
+                        if ($run && $branch['hit']) {
                             $hit++;
                         } else {
                             $missed[] = $branch['line_start'];

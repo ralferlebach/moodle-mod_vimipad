@@ -25,11 +25,11 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadform_semanticnetwork';
-$plugin->version   = 2026122301;
+$plugin->version   = 2026122400;
 $plugin->requires  = 2024100700;   // Moodle 4.5.0.
 $plugin->maturity  = MATURITY_ALPHA;
 $plugin->release   = '1.1.0-dev';
 $plugin->dependencies = [
     // Requires the per-type relation-layout contract added in mod_vimipad 0.8.30.
-    'mod_vimipad' => 2026122301,
+    'mod_vimipad' => 2026122400,
 ];

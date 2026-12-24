@@ -49,8 +49,10 @@ Coverage
 Coverage is measured on Moodle 4.5 with PHP 8.3, for PHP and JavaScript apart and for lines and
 branches apart, and kept as an artefact of the run. `.github/scripts/coverage.sh` measures PHP: lines
 as PHPUnit counts them, for the code a test names in `@covers`, and branches as Xdebug counts them, for
-all code a test runs. Files without any test count as well. Pages such as view.php are not part of the
-branches, because loading them would run them; browser stories go through them.
+all code a test runs. Files without any test count as well. Pages such as view.php have figures of their
+own: unit tests cannot run them, so they stay at zero. `.github/scripts/page_coverage.php` measures them
+while browser tests run. `critical` in `.github/coverage.json` names the code that decides about access and
+stored data; it has figures of its own, too.
 
 `.github/scripts/coverage_check.py` reads the reports. A missing or empty report, one from another
 commit, and one that leaves out a file of the plugin are errors. The floors in `.github/coverage.json`

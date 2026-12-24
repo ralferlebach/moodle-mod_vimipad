@@ -37,11 +37,13 @@ PYTHON
 test -n "$suites"
 
 rm -f "$out/coverage.xml" "$out/branches.json"
+# The property tests stay out of the second run. Xdebug follows every path through every
+# loop, and what takes seconds without it takes hours with it.
 XDEBUG_MODE=coverage php "${driver[@]}" vendor/bin/phpunit -c phpunit-coverage.xml --testsuite "$suites" \
     --fail-on-warning --fail-on-skipped --coverage-clover "$out/coverage.xml"
 XDEBUG_MODE=coverage VIMI_BRANCHES="$out/branches.json" php "${driver[@]}" \
     -d "auto_prepend_file=$PWD/${plugin%/}/.github/scripts/branch_coverage.php" \
-    vendor/bin/phpunit --testsuite "$suites" --fail-on-warning --fail-on-skipped
+    vendor/bin/phpunit --testsuite "$suites" --exclude-group property --fail-on-warning --fail-on-skipped
 rm -f phpunit-coverage.xml
 # Paths as they are in the repository, so that other tools find the files.
 sed -i "s#\"$PWD/${plugin%/}/#\"#g" "$out/coverage.xml"

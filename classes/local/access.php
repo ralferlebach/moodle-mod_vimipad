@@ -34,6 +34,11 @@ use stdClass;
  * - Edit: mod/vimipad:editgroup, and one of: member of the group; editallgroups
  *   or moodle/site:accessallgroups while the activity allows cross-group editing.
  *
+ * Both only for groups that take part in the activity: those of its grouping, or
+ * every participating group of the course when it has none. The map of any other
+ * group is closed to everybody, members included. It is kept, and opens again as
+ * soon as the group takes part again.
+ *
  * The two activity settings never grant anything. They switch the cross-group
  * rights off for one activity, including the core right, because an editing
  * teacher holds that by default and the setting would otherwise do nothing.
@@ -105,13 +110,8 @@ class access {
         if (!has_capability('mod/vimipad:view', $context, $userid)) {
             return false;
         }
-        if (self::is_member($context, $groupid, $userid)) {
-            return true;
-        }
-        if (!self::can_view_all_groups($instance, $context, $userid)) {
-            return false;
-        }
-        return isset(self::eligible_groups($context)[$groupid]);
+        return self::takes_part($context, $groupid)
+            && (groups_is_member($groupid, $userid) || self::can_view_all_groups($instance, $context, $userid));
     }
 
     /**
@@ -132,11 +132,8 @@ class access {
         if (isguestuser($userid) || !has_capability('mod/vimipad:editgroup', $context, $userid)) {
             return false;
         }
-        if (self::is_member($context, $groupid, $userid)) {
-            return true;
-        }
-        return self::can_edit_all_groups($instance, $context, $userid)
-            && isset(self::eligible_groups($context)[$groupid]);
+        return self::takes_part($context, $groupid)
+            && (groups_is_member($groupid, $userid) || self::can_edit_all_groups($instance, $context, $userid));
     }
 
     /**
@@ -214,10 +211,6 @@ class access {
         }
         [$course, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
         $groups = groups_get_all_groups($course->id, $userid, (int) $cm->groupingid, 'g.*', false, true);
-        if (empty($groups)) {
-            // Members of a group outside the grouping keep the map they had.
-            $groups = groups_get_all_groups($course->id, $userid);
-        }
         if (self::can_view_all_groups($instance, $context, $userid)) {
             $groups += self::eligible_groups($context);
         }
@@ -285,21 +278,16 @@ class access {
     }
 
     /**
-     * Whether a user belongs to a group of this activity's course.
+     * Whether a group takes part in the activity.
      *
-     * Group ids arrive from the browser, so the course is part of the question:
-     * a membership elsewhere must not open or create a map here.
+     * Group ids arrive from the browser. A group of another course, or one outside
+     * the grouping, must neither open nor create a map here.
      *
      * @param context_module $context The module context.
      * @param int $groupid The group.
-     * @param int $userid The user.
      * @return bool
      */
-    public static function is_member(context_module $context, int $groupid, int $userid): bool {
-        if (!groups_is_member($groupid, $userid)) {
-            return false;
-        }
-        $group = groups_get_group($groupid);
-        return $group && (int) $group->courseid === (int) $context->get_course_context()->instanceid;
+    private static function takes_part(context_module $context, int $groupid): bool {
+        return isset(self::eligible_groups($context)[$groupid]);
     }
 }

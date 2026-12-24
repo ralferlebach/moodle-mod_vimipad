@@ -18,6 +18,7 @@ namespace vimipadassess_reference;
 
 use mod_vimipad\local\assess\exact_matcher;
 use mod_vimipad\local\assess\registry;
+use mod_vimipad\local\assess\result;
 use mod_vimipad\local\assess\submission;
 
 /**
@@ -63,6 +64,30 @@ final class scorer_test extends \advanced_testcase {
         $this->assertSame([], $result->concepts['missing']);
         $this->assertSame([], $result->concepts['extra']);
         $this->assertSame([], $result->propositions['missing']);
+    }
+
+    /**
+     * A reference without relations is compared by its concepts alone.
+     *
+     * @return void
+     */
+    public function test_reference_without_relations(): void {
+        $ref = $this->make(['Plant', 'Oxygen'], []);
+        $score = fn(array $concepts, array $relations = []): result => (new scorer())
+            ->score($this->make($concepts, $relations), [$ref], new exact_matcher());
+
+        $this->assertEqualsWithDelta(1.0, $score(['Oxygen', 'Plant'])->score, 0.0001);
+        // Half of the concepts: precision 1, recall 1/2.
+        $this->assertEqualsWithDelta(2 / 3, $score(['Plant'])->score, 0.0001);
+        $this->assertSame(0.0, $score(['Stone'])->score);
+        $this->assertSame(0.0, $score([])->score);
+        // Relations nobody asked for cost nothing, but are named.
+        $more = $score(['Plant', 'Oxygen'], [['Plant', 'produces', 'Oxygen']]);
+        $this->assertEqualsWithDelta(1.0, $more->score, 0.0001);
+        $this->assertCount(1, $more->propositions['extra']);
+        // Nothing in the reference is nothing to be right about.
+        $empty = (new scorer())->score($this->make(['Plant'], []), [$this->make([], [])], new exact_matcher());
+        $this->assertSame(0.0, $empty->score);
     }
 
     /**

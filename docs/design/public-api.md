@@ -55,8 +55,9 @@ danach `map::current_value()` auf.
 - `workspaces::can_view(int $workspaceid, int $userid): bool`
   ist genau dann wahr, wenn `viewable()` die Map aufführt.
 
-Gruppen außerhalb der Gruppierung der Aktivität erscheinen hier nicht, auch wenn
-ihre Mitglieder ihre bestehende Map in der Aktivität selbst weiter öffnen können.
+Maps von Gruppen außerhalb der Gruppierung der Aktivität sind geschlossen, hier wie
+in der Aktivität selbst und auch für ihre Mitglieder. Sie bleiben gespeichert und
+öffnen sich wieder, sobald die Gruppe wieder teilnimmt.
 Das Bewertungsrecht allein öffnet keine aktuelle Map einer fremden Gruppe; bewertet
 wird der eingereichte Stand.
 
@@ -76,6 +77,9 @@ keine Aktivitätsinstanz, kein DB-Zugriff nötig.
   'propositions' => [...], 'metrics' => [...], 'informational' => bool]` oder
   `null`, wenn die Eingaben unbrauchbar sind (ungültiges JSON oder Scorer nicht
   installiert).
+  Verlangt wird nur, was die Referenz enthält: Ohne Relationen in der Referenz
+  zählen allein die Begriffe. Eine identische Map erreicht immer die volle Wertung.
+  Wer zwei gleichrangige Maps vergleicht, sollte beide Richtungen bewerten.
 - `score::fraction(string $responsejson, string $referencejson, string $scorerkey = 'reference', int $matchmode = self::MATCH_EXACT): ?float`
   Bequemer Wrapper, der nur die Gesamtzahl (0.0-1.0) zurückgibt.
 - `score::reference_scorers(): string[]` - Keys der installierten,

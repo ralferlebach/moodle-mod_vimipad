@@ -400,10 +400,63 @@ final class group_access_test extends \advanced_testcase {
     }
 
     /**
-     * Members of a group that does not take part in the activity keep the map
-     * they have, but it is not handed on to other plugins.
+     * Everybody who could open the map of a group while it took part.
+     *
+     * @return array[]
      */
-    public function test_group_outside_the_grouping(): void {
+    public static function outside_provider(): array {
+        return [
+            'member' => ['student', true, SEPARATEGROUPS],
+            'member, visible groups' => ['student', true, VISIBLEGROUPS],
+            'learner, visible groups' => ['student', false, VISIBLEGROUPS],
+            'editing teacher' => ['editingteacher', false, SEPARATEGROUPS],
+            'manager' => ['manager', false, SEPARATEGROUPS],
+        ];
+    }
+
+    /**
+     * The map of a group that does not take part in the activity is closed to
+     * everybody: page, web services, operations and other plugins agree. It is kept,
+     * and opens again once the group takes part again.
+     *
+     * @dataProvider outside_provider
+     * @param string $role The role.
+     * @param bool $member Whether the user belongs to the group.
+     * @param int $groupmode The Moodle group mode.
+     */
+    public function test_group_outside_the_grouping(string $role, bool $member, int $groupmode): void {
+        global $DB;
+        $this->prepare($groupmode);
+        $gen = $this->getDataGenerator();
+        $grouping = $gen->create_grouping(['courseid' => $this->course->id]);
+        $gen->create_grouping_group(['groupingid' => $grouping->id, 'groupid' => $this->own->id]);
+        $DB->set_field('course_modules', 'groupingid', $grouping->id, ['id' => $this->instance->cmid]);
+        rebuild_course_cache($this->course->id, true);
+        $user = $gen->create_and_enrol($this->course, $role);
+        if ($member) {
+            $gen->create_group_member(['groupid' => $this->foreign->id, 'userid' => $user->id]);
+        }
+        $workspace = (new workspace_service())->find_for_group($this->instance, (int) $this->foreign->id);
+        $stored = $DB->get_record('vimipad_workspace', ['id' => $workspace->id]);
+
+        $this->assert_foreign($user, false, false);
+        $this->assert_foreign(get_admin(), false, false);
+        $this->assertFalse(api\workspaces::can_view((int) $workspace->id, (int) $user->id));
+        $this->assertNotContains(
+            (int) $workspace->id,
+            array_column(api\workspaces::viewable((int) $this->instance->cmid, (int) $user->id), 'id')
+        );
+        $this->assertEquals($stored, $DB->get_record('vimipad_workspace', ['id' => $workspace->id]));
+
+        $gen->create_grouping_group(['groupingid' => $grouping->id, 'groupid' => $this->foreign->id]);
+        $this->assertTrue(access::can_view_workspace($this->instance, $this->context, $workspace, (int) $user->id));
+        $this->assertTrue(api\workspaces::can_view((int) $workspace->id, (int) $user->id));
+    }
+
+    /**
+     * A member of no participating group gets no map: none is opened, none is made.
+     */
+    public function test_member_of_an_outside_group_only(): void {
         global $DB;
         $this->prepare();
         $gen = $this->getDataGenerator();
@@ -411,13 +464,20 @@ final class group_access_test extends \advanced_testcase {
         $gen->create_grouping_group(['groupingid' => $grouping->id, 'groupid' => $this->own->id]);
         $DB->set_field('course_modules', 'groupingid', $grouping->id, ['id' => $this->instance->cmid]);
         rebuild_course_cache($this->course->id, true);
-        $outsider = $gen->create_and_enrol($this->course, 'student');
-        $gen->create_group_member(['groupid' => $this->foreign->id, 'userid' => $outsider->id]);
-        $workspace = (new workspace_service())->find_for_group($this->instance, (int) $this->foreign->id);
-
-        $this->assertTrue(access::can_view_workspace($this->instance, $this->context, $workspace, (int) $outsider->id));
-        $this->assertFalse(api\workspaces::can_view((int) $workspace->id, (int) $outsider->id));
-        $this->assertSame([], api\workspaces::viewable((int) $this->instance->cmid, (int) $outsider->id));
+        $late = $gen->create_group(['courseid' => $this->course->id]);
+        $user = $gen->create_and_enrol($this->course, 'student');
+        $gen->create_group_member(['groupid' => $late->id, 'userid' => $user->id]);
+        $this->setUser($user);
+        $before = $DB->count_records('vimipad_workspace');
+        foreach ([0, (int) $late->id, (int) $this->foreign->id] as $groupid) {
+            try {
+                get_workspace::execute((int) $this->instance->cmid, $groupid);
+                $this->fail('Opened a map for group ' . $groupid);
+            } catch (\moodle_exception $e) {
+                $this->assertContains($e->errorcode, ['error:nogroup', 'error:notingroup']);
+            }
+        }
+        $this->assertSame($before, $DB->count_records('vimipad_workspace'));
     }
 
     /**

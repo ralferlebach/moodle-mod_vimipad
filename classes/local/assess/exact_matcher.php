@@ -47,16 +47,27 @@ class exact_matcher implements matcher {
     /**
      * Lower-case, collapse whitespace and strip diacritics for comparison.
      *
+     * Letters without a counterpart in ASCII stay as they are. Replacing them, as
+     * iconv() does with a question mark, would make any two words of the same length
+     * equal in Cyrillic, Greek, Arabic, Chinese, Japanese or Korean.
+     *
      * @param string $value The raw label.
      * @return string
      */
     public static function normalise(string $value): string {
+        static $plain = [];
+
         $value = \core_text::strtolower(trim($value));
-        $value = preg_replace('/\s+/u', ' ', $value);
-        $transliterated = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
-        if ($transliterated !== false) {
-            $value = $transliterated;
-        }
-        return trim($value);
+        // One spelling for letters that can be written in one or two code points.
+        $value = \Normalizer::normalize($value, \Normalizer::FORM_KC) ?: $value;
+        $value = preg_replace_callback('/[^\x00-\x7F]/u', static function (array $match) use (&$plain): string {
+            $character = $match[0];
+            if (!isset($plain[$character])) {
+                $ascii = @iconv('UTF-8', 'ASCII//TRANSLIT', $character);
+                $plain[$character] = $ascii === false || $ascii === '' || str_contains($ascii, '?') ? $character : $ascii;
+            }
+            return $plain[$character];
+        }, $value) ?? $value;
+        return trim(preg_replace('/\s+/u', ' ', $value) ?? $value);
     }
 }
