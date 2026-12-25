@@ -73,13 +73,19 @@ Moodle-Web-Service. Für den Regelbetrieb ist **nichts zusätzlich einzurichten*
 
 **Optionaler Echtzeit-Push über Mercure (SSE) ✅.** Für niedrige Latenz kann ein
 **Mercure-Hub** angebunden werden: bei aktiviertem Push publiziert der Server nach
-jeder Operation ein „neue Revision"-Ereignis an ein pro-Workspace-Thema; der
+jeder gespeicherten Änderung ein „neue Revision"-Ereignis an ein pro-Workspace-Thema; der
 Editor abonniert es per `EventSource` und **weckt sofort ein Poll**, statt aufs
 Intervall zu warten. Es ist rein additiv: fällt der Hub aus oder ist Push aus,
 pollt der Editor normal weiter (Rückfallebene). Nur Server→Client — der Client
 publiziert nie — daher **SSE, kein WebSocket**. Das Ereignis trägt nur die
 Revisionsnummer; die eigentlichen Operationen holt der Client weiterhin über den
-serverautoritativen `get_operations`-Pfad (dem Hub wird nicht vertraut).
+serverautoritativen `get_operations`-Pfad (dem Hub wird nicht vertraut). Die
+Ereignisse sind als privat gekennzeichnet: Der Hub gibt sie nur an Abonnenten
+weiter, deren Token genau diese Map nennt. Ein solches Token bekommt nur, wer die
+Map öffnen darf; es gilt eine Stunde. Antwortet der Hub nicht, wartet der Server
+höchstens zwei Sekunden, und die Änderung ist trotzdem gespeichert. Gemeldet wird erst,
+wenn alles gespeichert ist: ein Import meldet jede Map einmal am Ende, ein abgebrochener
+gar nichts.
 
 **Warum Mercure:** ein einzelnes, eigenständiges Go-Binary (Caddy-basiert, mit
 eigenem TLS) — **keine Abhängigkeit von nginx oder Apache**, keine mitgelieferte
@@ -93,13 +99,13 @@ curl -sSL -o mercure.tar.gz \
   https://github.com/dunglas/mercure/releases/latest/download/mercure_Linux_x86_64.tar.gz
 tar xzf mercure.tar.gz && sudo mv mercure /usr/local/bin/
 
-# 2. Als systemd-Dienst betreiben (eigenes TLS via Caddy, eigener Port/Domain)
+# 2. Als systemd-Dienst betreiben (eigenes TLS via Caddy, eigener Port, Hostname von Moodle)
 sudo tee /etc/systemd/system/mercure.service >/dev/null <<'EOF'
 [Service]
 Environment=MERCURE_PUBLISHER_JWT_KEY=DEIN_GEHEIMNIS
 Environment=MERCURE_SUBSCRIBER_JWT_KEY=DEIN_GEHEIMNIS
-Environment=SERVER_NAME=hub.example.com
-Environment=MERCURE_EXTRA_DIRECTIVES=cors_origins https://moodle.example.com
+Environment=SERVER_NAME=moodle.example.com:8443
+Environment="MERCURE_EXTRA_DIRECTIVES=protocol_version_compatibility 8\ncors_origins https://moodle.example.com"
 ExecStart=/usr/local/bin/mercure run
 Restart=always
 [Install]
@@ -109,22 +115,34 @@ sudo systemctl enable --now mercure
 ```
 - **`MERCURE_PUBLISHER_JWT_KEY` = `MERCURE_SUBSCRIBER_JWT_KEY` = dasselbe Geheimnis**,
   das du unten als Plugin-`pushjwtkey` einträgst (HS256).
+- **`protocol_version_compatibility 8`** ist bei Mercure 1.x nötig. Das Plugin verwendet
+  Token, Abfrageparameter und Cookie der 0.x-Schnittstelle. Ohne diese Einstellung lehnt
+  ein Hub der Version 1.x alles ab, und der Editor fragt weiter im Intervall ab. Die
+  fertigen Programme des Mercure-Projekts können das; wer selbst baut, braucht die
+  Build-Tags `deprecated_topic` und `deprecated_claim`. Geprüft ist das Zusammenspiel mit
+  Mercure 1.1.10.
+- Die Direktive **`anonymous`** nicht setzen; das Plugin braucht sie nicht. Ist sie gesetzt,
+  bekommt jemand ohne Token trotzdem keine Ereignisse des Plugins, weil sie privat sind.
 - **`cors_origins`** auf die Moodle-Herkunft setzen (für das `EventSource`-Abo mit
-  Credentials).
-- Der Subscriber-Token wird als Cookie `mercureAuthorization` gesendet: Der Hub
-  sollte daher **unter derselben Site** erreichbar sein — entweder als
-  Subdomain (`hub.example.com` bei Moodle `moodle.example.com`) oder unter der
-  Moodle-Herkunft reverse-proxied. Die Wahl des Reverse-Proxys (falls genutzt)
-  ist deine Infrastruktur; das Plugin ist davon unabhängig.
+  Credentials), wenn der Hub einen anderen Port hat als Moodle.
+- Der Subscriber-Token wird als Cookie `mercureAuthorization` gesendet, und der Browser
+  schickt es nur an den Hostnamen von Moodle. Der Hub muss daher **unter demselben
+  Hostnamen** erreichbar sein: per Reverse-Proxy unter der Moodle-Herkunft oder auf einem
+  eigenen Port. Eine Subdomain wie `hub.example.com` genügt nicht. Die Wahl des
+  Reverse-Proxys (falls genutzt) ist deine Infrastruktur; das Plugin ist davon unabhängig.
 
 **Im Plugin konfigurieren** (*Website-Administration → … → ViMi Pad*):
 
 | Einstellung | Wert |
 |-------------|------|
 | `pushenabled` | an |
-| `pushendpoint` | öffentliche Hub-URL zum **Abonnieren**, z. B. `https://hub.example.com/.well-known/mercure` |
+| `pushendpoint` | öffentliche Hub-URL zum **Abonnieren**, z. B. `https://moodle.example.com:8443/.well-known/mercure` |
 | `pushpublishurl` | optional: interne **Publish**-URL (z. B. `http://127.0.0.1:PORT/.well-known/mercure`); leer → nutzt `pushendpoint` |
 | `pushjwtkey` | dasselbe Geheimnis wie die JWT-Keys des Hubs |
+
+Moodle sperrt von sich aus Anfragen an interne Adressen und an andere Ports als 80 und
+443 (*Website-Administration → Sicherheit → HTTP-Sicherheit*). Liegt die Publish-URL
+dort, zum Beispiel auf `127.0.0.1`, müssen Adresse und Port freigegeben sein.
 
 **Prüfen:** Zwei Nutzer in einer geteilten Map; eine Änderung des einen erscheint
 beim anderen **nahezu sofort** (statt erst nach dem Poll-Intervall). Bei
@@ -154,7 +172,7 @@ er verborgen.
 |------|-----------|
 | **Name** | Titel der Aktivität. |
 | **Standard-Profil** (`defaultprofile`) ✅ | Darstellungsform (siehe [2](#2-darstellungsformen)). |
-| **Bearbeitungsmodus** (`collaborationmode`) ✅ | Einzeln / Gruppe / ganzer Kurs. |
+| **Bearbeitungsmodus** (`collaborationmode`) ✅ | Einzeln / Gruppe / ganzer Kurs. Siehe [Wechsel des Bearbeitungsmodus](#wechsel-des-bearbeitungsmodus). |
 | **KI aktiv** (`aienabled`) ✅ | KI-Feedback-Entwurf in der Bewertung erlauben. |
 | **Peer-Review** (`peerreviewmode`) ✅ | Peer-Review-Ebene einschalten (siehe [3.4](#34-peer-review)). |
 | **Mindestknoten / -relationen** (`minnodes`, `minrelations`) ✅ | Umfangsvorgaben; Grundlage für Abschlussregeln. |
@@ -163,6 +181,27 @@ er verborgen.
 Bewertungsmethode (Punkte/Rubrik/Leitfaden) wird wie bei anderen Aktivitäten im
 Abschnitt **Bewertung** des Formulars bzw. über *Erweiterte Bewertung* gesetzt
 (siehe [3.2](#32-rubrik--bewertungsleitfaden)).
+
+#### Wechsel des Bearbeitungsmodus
+
+Eine Map behält ihre Art: Sie gehört einer Person, einer Gruppe oder allen. Wird der
+Bearbeitungsmodus geändert, bleiben die bisherigen Maps erhalten, lassen sich aber nur
+noch lesen. Das gilt für alle, auch für Administratorinnen und Administratoren, und für
+jeden Weg: Bearbeiten, Anordnen, Sperren, Journal, Import und Abgabe. Lesen darf eine
+solche Map, wem sie gehört, und wer bewertet; die frühere gemeinsame Map eines Kurses nur,
+wer bewertet. Eine eigene Seite dafür gibt es nicht. Lehrende sehen im Bericht,
+dass es sie gibt; den Inhalt liefert der Export unter
+`/mod/vimipad/export.php?cmid=…&workspaceid=…`, die Nummer steht in der Adresse des Berichts. Bereits abgegebene Maps können weiter bewertet werden. Wird der alte Modus
+wieder eingestellt, geht es mit den alten Maps weiter wie zuvor.
+
+#### Einzelne Maps bei getrennten Gruppen
+
+Gelten für die Aktivität getrennte Gruppen, erreicht eine bewertende Person ohne Zugriff auf
+alle Gruppen (`moodle/site:accessallgroups`) nur die Mitglieder der eigenen Gruppen: in der
+Auswahl, beim Ansehen, beim Export, in der Liste der Abgaben und beim Bewerten. Personen
+ohne Gruppe erreicht sie nicht. Das Formular setzt den Gruppenmodus bei Einzelarbeit auf
+„Keine Gruppen“; getrennte Gruppen entstehen dort durch eine Änderung auf der Kursseite
+oder durch einen Gruppenmodus, den der Kurs vorschreibt.
 
 ---
 
@@ -231,6 +270,31 @@ unterstützt die Formulierung.
 mit den Abschlussregeln verknüpfbar. Lehrende können eine Einreichung zur
 Weiterbearbeitung wieder **freigeben**.
 
+**Gemeinsam einreichen (Gruppen):** Wenn die Aktivität eine Bestätigung aller
+Mitglieder verlangt, zählen dabei nur Mitglieder, die einreichen dürfen und deren
+Einschreibung aktiv ist. Mindestumfang und andere Einreichungsvorgaben gelten auch
+hier; eine zu kleine Map lässt sich nicht einreichen. Zugestimmt wird immer dem Stand, der
+zu sehen ist. Ändert danach jemand die Map, verfallen alle Zustimmungen, und die Gruppe
+beginnt neu. Verschieben zählt nur als Änderung, wenn dadurch ein Element in einen anderen
+Container gerät. Auch eine andere Diagrammform der Aktivität nimmt Zustimmungen zurück.
+Wer die Seite vorher geöffnet hat und dann starten, zustimmen oder abbrechen will, bekommt
+eine Meldung und sieht zuerst den neuen Stand. Webservices schicken dafür den Wert
+`statetoken` mit, den `get_consensus_status` liefert; ohne ihn gibt es keine Zustimmung.
+Eine abgegebene Map lässt sich auch nicht mehr verschieben.
+
+**Punkte:** Punkte müssen eine Zahl zwischen 0 und dem Höchstwert sein. Ein leeres Feld
+heißt „keine Bewertung“ und ist etwas anderes als 0. Alles andere wird mit einer Meldung
+abgelehnt, und nichts ändert sich.
+
+**Gesperrte Elemente (Vorlagen):** Lehrende können Elemente sperren, zum Beispiel in
+einer vorgegebenen Map. Lernende können gesperrte Elemente nicht ändern und die Sperre
+nicht aufheben, auch nicht über einen Import. Ein Element mit einer gesperrten
+Relation lässt sich nicht löschen, weil die Relation mit verschwände. Wenn die
+Einstellung `lockmodeforlearners` an ist, dürfen auch Lernende sperren und entsperren.
+
+**Bericht:** Der Bericht zeigt nur Maps, deren Gruppe die betrachtende Person öffnen
+darf. Wer alle Gruppen sehen darf, sieht alle.
+
 ### 3.2 Rubrik / Bewertungsleitfaden
 
 ViMi Pad baut **keine eigenen Rubriken** — es nutzt Moodles Kern
@@ -265,6 +329,14 @@ deklariert, welche Profile er unterstützt.
    Ergebnis erscheint als Kennzahl neben der Einreichung.
 3. Die Zahlen sind **Entscheidungshilfe** für die manuelle Note/Feedback, nicht
    die Note selbst.
+
+**Grenzen der KI-Bewertung (`llm`):** Der Text der Map geht an den KI-Dienst der
+Website, und Lernende haben ihn geschrieben. Er wird als fremdes Material
+gekennzeichnet, trotzdem kann er die KI beeinflussen. Deshalb setzt die KI nie eine
+Note; sie macht einen Vorschlag, und die Lehrperson entscheidet. Angenommen wird nur
+eine Antwort mit genau einer ganzen Zahl von 0 bis 100. Bei jeder anderen Antwort
+steht in der Bewertung, dass es keinen Vorschlag gibt und warum. Ein Vorschlag von
+0 Punkten ist davon klar zu unterscheiden.
 
 Fachlicher Hintergrund und weitere geplante Verfahren:
 [`design/assessment_architecture.md`](design/assessment_architecture.md).

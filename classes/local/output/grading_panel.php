@@ -22,6 +22,7 @@ use html_writer;
 use html_table;
 use moodle_url;
 use stdClass;
+use mod_vimipad\local\policy\points_input;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\ai_feedback_service;
 use mod_vimipad\local\assess\registry;
@@ -153,8 +154,7 @@ class grading_panel {
         if (optional_param('genai', 0, PARAM_BOOL) && confirm_sesskey()) {
             require_capability('mod/vimipad:useai', $context);
             $notes = optional_param('ainotes', '', PARAM_TEXT);
-            $points = optional_param('aipoints', '', PARAM_RAW_TRIMMED);
-            $pointsval = ($points === '') ? null : (int) $points;
+            $points = points_input::read('aipoints', (float) $instance->grade, $pageurl);
 
             if (!ai_feedback_service::is_available($context, $instance)) {
                 redirect(
@@ -178,7 +178,7 @@ class grading_panel {
                     $instance,
                     $snapshot,
                     $notes,
-                    $pointsval,
+                    $points,
                     (int) $USER->id
                 );
                 redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
@@ -217,9 +217,8 @@ class grading_panel {
                 );
             }
         } else if (optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
-            $gradeval = optional_param('grade', '', PARAM_RAW_TRIMMED);
+            $rawgrade = points_input::read('grade', (float) $instance->grade, $pageurl);
             $feedback = optional_param('feedback', '', PARAM_TEXT);
-            $rawgrade = ($gradeval === '') ? null : (float) $gradeval;
             (new grading_service())->save_grade(
                 $instance,
                 $workspace,
@@ -335,7 +334,7 @@ class grading_panel {
         }
 
         // Existing annotations.
-        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC');
+        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC, id ASC');
         if ($annotations) {
             echo html_writer::tag('h4', get_string('annotations', 'mod_vimipad'));
             $list = [];
@@ -573,6 +572,13 @@ class grading_panel {
             return;
         }
 
+        if ($result->score === null) {
+            // No score is not a score of 0. Say so instead of suggesting a grade.
+            echo html_writer::div(get_string('ai:noscore', 'mod_vimipad', $result->reason), 'alert alert-warning mt-2');
+            self::render_rationale($result);
+            return;
+        }
+
         $max = (float) $instance->grade;
         if ($max <= 0) {
             $max = 100.0;
@@ -599,8 +605,18 @@ class grading_panel {
             self::render_breakdown(get_string('propositions', 'mod_vimipad'), $result->propositions);
         }
 
+        self::render_rationale($result);
+    }
+
+    /**
+     * Render what a scorer has to say about its result, as plain text.
+     *
+     * @param result $result The scorer result.
+     * @return void
+     */
+    private static function render_rationale(result $result): void {
         if (!empty($result->metrics['rationale'])) {
-            echo html_writer::div(s($result->metrics['rationale']), 'small mt-1');
+            echo html_writer::div(nl2br(s($result->metrics['rationale'])), 'small mt-1');
         }
     }
 
@@ -657,6 +673,8 @@ class grading_panel {
         if (!$controller || !$controller->is_form_available()) {
             return null;
         }
+        // Without this the rubric or guide does not know what its points are worth, and there is no grade.
+        $controller->set_grade_range(make_grades_menu((int) $instance->grade), true);
 
         $itemid = (int) $snapshot->id;
         $storedid = (int) ($DB->get_field(
@@ -722,10 +740,11 @@ class grading_panel {
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'addannotation', 'value' => 1]);
 
+        // Labels come from learners, and html_writer::select() prints option texts as they are.
         $targetoptions = ['map' => get_string('annotationtarget_map', 'mod_vimipad')];
         foreach (($data['nodes'] ?? []) as $node) {
             $targetoptions['node:' . $node['stableid']] =
-                get_string('annotationtarget_node', 'mod_vimipad', $node['label']);
+                get_string('annotationtarget_node', 'mod_vimipad', s($node['label']));
         }
         foreach (($data['relations'] ?? []) as $rel) {
             if (empty($rel['stableid'])) {
@@ -735,7 +754,7 @@ class grading_panel {
                 ? $rel['label']
                 : (($labels[$rel['sourceid']] ?? '?') . ' → ' . ($labels[$rel['targetid']] ?? '?'));
             $targetoptions['relation:' . $rel['stableid']] =
-                get_string('annotationtarget_relation', 'mod_vimipad', $rlabel);
+                get_string('annotationtarget_relation', 'mod_vimipad', s($rlabel));
         }
         echo html_writer::tag(
             'label',

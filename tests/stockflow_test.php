@@ -253,7 +253,7 @@ final class stockflow_test extends \advanced_testcase {
             $this->assertStringNotContainsString('polarity', $document, 'The format must carry no polarity field.');
 
             $target = $DB->insert_record('vimipad_workspace', (object) [
-                'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
+                'vimipadid' => $instance->id, 'userid' => $user->id, 'groupid' => null,
                 'name' => 'import ' . $format, 'currentrevision' => 0, 'locked' => 0,
                 'timecreated' => $now, 'timemodified' => $now,
             ]);

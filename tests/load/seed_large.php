@@ -33,6 +33,15 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+// phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
+
+// A tool for the command line only. This stands before everything else, so a copy
+// in a site installed from a Git checkout neither runs nor says anything on the web.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit(1);
+}
+
 define('CLI_SCRIPT', true);
 
 require(__DIR__ . '/../../../../config.php');

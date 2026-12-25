@@ -4,11 +4,236 @@
 > (`$plugin->release` / `$plugin->version`). Some early Session-002 entries below
 > used an exploratory 0.5.0–0.9.1 numbering that was later reset to the 0.2.x
 > line; those entries are kept for historical reference only. The current
-> release is **0.9.15**.
+> release line is **1.1.0-dev**.
 
 
 
-## Unreleased
+## 1.1.0-dev, build 2026122501
+
+### Security
+- Whoever agrees to a joint submission, or cancels one, always names the state that they
+  have seen. It covers the elements, what is in which container, and the process itself.
+  The state that somebody saw could be left out before. This holds for the page, for all
+  web services and for create_snapshot where all members have to agree.
+- Layouts, edits, imports, votes and submissions take turns, and whoever waits is checked
+  again when it is their turn: membership of the group, the kind of the map, the closing
+  date, the requirements for submitting, and whether the map has been handed in.
+
+### Changed
+- start_consensus, confirm_consensus and cancel_consensus need the new parameter
+  statetoken, which get_consensus_status returns. It replaces the parameter revision of
+  build 2026122402. create_snapshot takes it as well.
+- Moving elements of a map that has been handed in is refused. It used to be stored
+  without effect on the submission.
+- Another diagram form of the activity takes back the consent given so far.
+
+### Fixed
+- The elements of a map always come in the order in which they were made: in the editor,
+  in submissions, exports and backups. The order was left to the database, so a restored
+  map could draw its elements in another order, mostly on MariaDB. (#23)
+- If the last confirmation cannot hand the map in, it is not stored either.
+
+### Build and tests
+- The restore of a submission is tested with rows that no database hands out in the order
+  in which they were made. (#23)
+- What happens while somebody waits for their turn is tested step by step.
+- No known vulnerability of any level in the packages for building and testing. esbuild
+  is at 0.28, and parse5 at 8.1.1 for the tests, so that no exception is left. Findings
+  of a lower level are named in the log from now on. (#24)
+
+## 1.1.0-dev, build 2026122402
+
+### Security
+- The rules on who may change, see and hand in a map are checked in one place, for every
+  way to a map.
+- Before anything goes to an AI, both ways there check the same conditions.
+
+### Changed
+- After a change of the collaboration mode the maps made before are kept but can only be
+  read, by the same people as before. Going back makes them usable again.
+- Consent to a joint submission is given for the map as it is shown. When the map changes,
+  all consent lapses and the group starts again. start_consensus and confirm_consensus
+  take the revision that somebody has seen.
+- With separate groups, whoever grades individual maps without access to all groups
+  reaches the members of their own groups only, now in the menu, the list, the map, the
+  export and the grading as well. The report did so already.
+- Points that are no number from 0 to the maximum are refused with a message. They used
+  to be cut to a number, "abc" to 0. An empty field still means no grade. Decimal points
+  reach the AI as well.
+- A Mercure hub hears of a change when it is stored: once for each map after an import,
+  and not at all if the import was undone.
+- Looking at the state of a joint submission creates no map, and shows the names of the
+  members to them and to graders only.
+
+### Fixed
+- Grading with a rubric or a marking guide stored the feedback but no grade.
+
+### Documentation
+- The manual says what Mercure 1.x needs (protocol_version_compatibility 8) and that the
+  hub has to have the host name of Moodle; a subdomain does not work. Both was wrong or
+  missing. Checked with Mercure 1.1.10.
+
+### Build and tests
+- The PHPUnit jobs run the tests of the assessors in every combination of Moodle, PHP and
+  database, and check that every test file has run. (#23, #27)
+- A coverage figure that has a floor and is missing, or that has nothing to count, now fails
+  the check, and so does code without a floor. Exceptions need a written reason.
+- More code counts as critical: the pages, the panels for grading and review, everything
+  about AI and push.
+
+## 1.1.0-dev, build 2026122401
+
+### Security
+- Only those who may manage locks can lift the lock of an element, and with "Allow
+  learners to use lock mode" learners as well. An element stays as long as a locked
+  relation is attached to it.
+- The report shows the maps that a person may open, not those of other groups.
+- Messages to a Mercure hub are private and hold the number of the revision only. The
+  token of the server is good for one map.
+- Text of learners goes to an AI marked as material, and an answer without exactly one
+  whole number from 0 to 100 is no score. (#27)
+
+### Changed
+- If the AI gives no usable score, the grading page says so and why. Before, it looked
+  like a suggestion of 0 %. A real 0 is still shown as 0. Grades that were already given
+  stay as they are. (#27)
+- api\score::fraction() returns null for assessors that give no score, only an overview.
+- A submission that all group members confirm has to meet the same requirements as any
+  other. Members who are suspended or may not submit are not asked.
+- An import with an unknown mode is refused. It used to add the elements.
+
+### Fixed
+- On Moodle 4.5 a Mercure hub received damaged messages.
+- Undoing the deletion of a container or a relation brings back its label, style and
+  locks. Duplicating a node can be undone.
+- Backspace in the name of a container deleted the selected elements.
+- In a quiz or a database, moving one element dropped the stored places and sizes of all
+  others.
+- Changing the colour of an element removed its lock.
+- Tooltips of the revision viewer showed the names of strings instead of their text.
+
+### Build and tests
+- Every coverage figure is at least 90 %, and the pipelines fail below that. This holds
+  for lines and branches, pages, code that decides about access, TypeScript, AMD modules
+  and changed lines.
+- The measurement no longer crashes with Xdebug 3.5: only files of the plugin are
+  measured, not what the tests put in place of the database.
+- New tests for every web service, for every upgrade step from the first version on, for
+  the pages and for the editor. They found the faults listed above.
+- The browser stories run when somebody starts them, no longer at every push. They must
+  have run on the commit before a release.
+- The browser stories log in again at once if Moodle has emptied the password field.
+- Two log files that had been committed by mistake are gone, now for good.
+
+## 1.1.0-dev, build 2026122400
+
+### Changed
+- The map of a group that does not take part in the activity is closed to everybody,
+  members and administrators included. Until now members could go on opening and
+  changing it. A group takes part if it belongs to the grouping of the activity, or
+  if the activity has no grouping. The map is kept and opens again as soon as the
+  group takes part again. (#20, #21)
+- A reference map without relations is compared by its concepts alone, so an
+  identical map gets the full score instead of 40 %. The same holds for the other
+  assessors: a tree with several roots, empty containers, and descriptions of a
+  single word no longer cost points. Grades that were already given stay as they are
+  until they are calculated again.
+
+### Fixed
+- Labels in Cyrillic, Greek, Arabic, Chinese, Japanese and Korean were compared by
+  their length only: two different words with the same number of letters counted as
+  equal, and word matching never found anything. Labels are now compared by their
+  letters in every script. The comparison of labels in Latin letters is unchanged.
+- An import into all groups that failed could leave empty maps for groups that had
+  none before. They are now created together with their content, or not at all. (#22)
+- Somebody without a group whose map they may open sees a message instead of an
+  editor that cannot load.
+
+### Build and tests
+- Coverage has separate figures for pages, for the code that decides about access and
+  stored data, for TypeScript and for AMD modules. Pages count among the branches.
+  .github/scripts/page_coverage.php measures what browser tests run of them.
+- Property tests: identical maps score in full in any order and script, different
+  words are no match, and a map survives export and import.
+
+## 1.1.0-dev, build 2026122301
+
+### Security
+- Output on the grading page. Details will follow in a security advisory.
+
+### Fixed
+- The right to grade no longer opens the current map of a foreign group. Whoever
+  grades still sees the submission itself, on the grading page. (#20, #21)
+- An import reports success only if positions and sizes were stored as well. Before,
+  the map could arrive without its layout and nobody was told. Elements and layout
+  are now one step: all of it or nothing. A broken layout is refused. (#22)
+- api\workspaces no longer lists groups outside the grouping of the activity.
+
+### Build and tests
+- Coverage counts lines and branches, separately for PHP and JavaScript, and shows
+  the changed lines on their own. A missing report, one from another commit, or one
+  that leaves out a file of the plugin stops the pipeline. The floors in
+  .github/coverage.json warn until the maintainer confirms them.
+- PHPCompatibility for PHP 8.2 to 8.4, and Semgrep with own rules for the ways data
+  enters and leaves a Moodle plugin. Both are tried on examples first.
+- The browser stories run on development as well, on Moodle 4.5 and 5.3.
+- A release also needs the security workflow and the browser stories of both
+  Moodle versions. A skipped PHP unit test fails the run.
+- Load test with several people on one map, conflicts included, and a check of the
+  database afterwards: tests/load/collaboration.php.
+- Two log files that had been committed by mistake are gone.
+
+## 1.1.0-dev, build 2026122300
+
+### Added
+- Two capabilities for people who look after several groups: "View the maps of
+  all groups" and "Edit the maps of all groups". Two activity settings switch
+  them off for one activity. A tutor role can now help every group without being
+  able to grade. Custom roles that may grade keep the view they had. (#21)
+- Import into all groups: a map file is appended to, or replaces, the maps of all
+  groups of the activity in one step. If one group cannot take it, no group is
+  changed. (#22)
+- api\map::current_value() and api\workspaces give other plugins read access to
+  the current state of a map. See docs/design/public-api.md. (#18)
+
+### Fixed
+- Site administrators, managers and teachers with the right to edit all groups
+  found every foreign group read-only. The page, the group menu and the web
+  services now ask one shared policy. (#20)
+- The revision view and the replay ignored stored node sizes, so resized nodes
+  jumped back and connectors ended in the wrong place. (#19)
+- The replay could show the wrong revision when the slider was moved while the
+  history was still loading.
+- The completion rules "graded", "submitted" for a group, and "minimum number of
+  concepts" were not stored when the condition was met.
+- A refused operation or import left its database transaction open until the end
+  of the request.
+- A group id of another course was accepted when a map was opened.
+- Relations whose ends had been deleted were kept in snapshots.
+
+### Build and tests
+- PHP 8.1 is no longer tested. The supported Moodle range is unchanged.
+- The pipelines pin their actions, moodle-plugin-ci and PHPStan, keep coverage
+  reports for PHP and JavaScript, and have a separate security workflow (npm
+  audit, workflow checks, CodeQL, Scorecard) and Dependabot.
+- A tagged release needs every check in .github/release-requirements.json,
+  successful and on the commit that is packed. Missing, skipped or neutral checks
+  stop it, and the published ZIP must be the one that was installed for the test.
+- Developer scripts answer the web with 404 and an empty page, and are tested for
+  it. Development files stay out of the release ZIP.
+- PHPStan (level 5, with a baseline of reviewed findings) runs against a real
+  Moodle code base.
+- Accessibility stories: WCAG 2.2 A and AA rules with axe, use by keyboard alone,
+  and use at 200 % zoom.
+- Browser stories for groups, bulk import, node sizes in the replay, and the way
+  of a map from submission to grade, feedback and completion.
+- SECURITY.md and CONTRIBUTING.md; the README names the tested combinations, and
+  its badge shows the release pipeline of main.
+
+## 1.1.0-dev, builds up to 2026100601
+
+- Development line after 1.0.0: MATURITY_ALPHA, release 1.1.0-dev. Version
+  numbers now advance with every delivered build.
 
 ### Added
 - js/tests/snapshot_display.test.ts mounts a map in exactly the shape a

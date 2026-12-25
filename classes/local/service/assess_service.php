@@ -169,16 +169,7 @@ class assess_service {
         // acting user needs useai, AI must be enabled site-wide and on the
         // activity, and the user must have accepted the AI policy. Callers may
         // hide UI on the same conditions, but must not be relied upon for it.
-        require_capability('mod/vimipad:useai', $context, $userid);
-        if (
-            !$context instanceof \context_module
-                || !ai_feedback_service::is_available($context, $instance, $userid)
-        ) {
-            throw new \moodle_exception('error:aiunavailable', 'mod_vimipad');
-        }
-        if (!ai_feedback_service::policy_accepted($userid)) {
-            throw new \moodle_exception('ai:policyrequired', 'mod_vimipad');
-        }
+        ai_feedback_service::require_allowed($context, $instance, $snapshotid, $userid);
 
         $scorer = registry::get($scorerkey);
         if (!$scorer instanceof prompt_scorer || !$this->scorer_enabled($instance, $scorerkey)) {

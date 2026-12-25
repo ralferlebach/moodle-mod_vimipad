@@ -462,5 +462,39 @@ function xmldb_vimipad_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026072775, 'vimipad');
     }
 
+    if ($oldversion < 2026122300) {
+        // Two switches per activity for the cross-group rights. On by default,
+        // so nobody who could look after groups before loses that.
+        $table = new xmldb_table('vimipad');
+        $field = new xmldb_field(
+            'allowcrossgroupview',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'lockmodeforlearners'
+        );
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $field = new xmldb_field(
+            'allowcrossgroupedit',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'allowcrossgroupview'
+        );
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        upgrade_mod_savepoint(true, 2026122300, 'vimipad');
+    }
+
     return true;
 }

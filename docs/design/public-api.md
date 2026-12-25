@@ -33,6 +33,33 @@ selbst Kontext/Capability prüfen.
 - `map::state_at(int $workspaceid, int $revision): array`
   liefert `['nodes' => [...], 'relations' => [...], 'containers' => [...]]`
   (jeweils lebende stdClass-Records bei dieser Revision).
+- `map::current_value(int $workspaceid, string $profile): array`
+  liefert den **aktuellen** normalisierten Wert einer vorhandenen Map, mit
+  derselben Struktur wie Snapshot und Export (alle drei entstehen im selben
+  Code): `profile`, `revision`, `nodes`, `relations`, `containers`,
+  `memberships`, `layout` (Positionen **und** Größen, sonst `null`), `metadata`.
+  Direkt JSON-kodierbar und für die Nur-Lese-Anzeige geeignet. Rein lesend: legt
+  weder Workspace noch Snapshot an und ändert Revision, Layout und
+  Operationslog nicht. Ein unbekannter Workspace löst eine Exception aus.
+
+### `\mod_vimipad\api\workspaces`
+
+Beantwortet, welche Maps jemand nach den Regeln der Aktivität sehen darf
+(Zusammenarbeitsmodus, Gruppenmodus, Gruppierung, Rechte, Aktivitätsschalter).
+Abgeleitete Plugins fragen hier, statt diese Regeln nachzubauen, und rufen erst
+danach `map::current_value()` auf.
+
+- `workspaces::viewable(int $cmid, int $userid, int $limit = 0): stdClass[]`
+  liefert die vorhandenen sichtbaren Maps (`id`, `userid`, `groupid`,
+  `revision`, `timemodified`, `profile`), legt aber nie eine an.
+- `workspaces::can_view(int $workspaceid, int $userid): bool`
+  ist genau dann wahr, wenn `viewable()` die Map aufführt.
+
+Maps von Gruppen außerhalb der Gruppierung der Aktivität sind geschlossen, hier wie
+in der Aktivität selbst und auch für ihre Mitglieder. Sie bleiben gespeichert und
+öffnen sich wieder, sobald die Gruppe wieder teilnimmt.
+Das Bewertungsrecht allein öffnet keine aktuelle Map einer fremden Gruppe; bewertet
+wird der eingereichte Stand.
 
 ### `\mod_vimipad\api\score`
 
@@ -50,8 +77,13 @@ keine Aktivitätsinstanz, kein DB-Zugriff nötig.
   'propositions' => [...], 'metrics' => [...], 'informational' => bool]` oder
   `null`, wenn die Eingaben unbrauchbar sind (ungültiges JSON oder Scorer nicht
   installiert).
+  Verlangt wird nur, was die Referenz enthält: Ohne Relationen in der Referenz
+  zählen allein die Begriffe. Eine identische Map erreicht immer die volle Wertung.
+  Wer zwei gleichrangige Maps vergleicht, sollte beide Richtungen bewerten.
 - `score::fraction(string $responsejson, string $referencejson, string $scorerkey = 'reference', int $matchmode = self::MATCH_EXACT): ?float`
-  Bequemer Wrapper, der nur die Gesamtzahl (0.0-1.0) zurückgibt.
+  Bequemer Wrapper, der nur die Gesamtzahl (0.0-1.0) zurückgibt. `null`, wenn die
+  Eingaben unbrauchbar sind oder der Scorer keine Wertung abgibt, sondern nur eine
+  Übersicht (`informational`).
 - `score::reference_scorers(): string[]` - Keys der installierten,
   referenzbasierten Scorer (ohne referenzfreie und ohne KI-Scorer).
 - Konstanten `MATCH_EXACT`, `MATCH_FUZZY`, `MATCH_TOKEN` wählen die

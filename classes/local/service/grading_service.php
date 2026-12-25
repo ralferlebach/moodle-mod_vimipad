@@ -63,11 +63,13 @@ class grading_service {
 
         // Server-side grade domain: 0 <= grade <= activity maximum (points
         // grading only). UI limits are not a contract.
-        if ($grade !== null) {
-            $max = (float) $instance->grade;
-            if ($max <= 0 || $grade < 0 || $grade > $max) {
-                throw new \moodle_exception('error:gradeoutofrange', 'mod_vimipad', '', format_float($max, 2));
-            }
+        if ($grade !== null && !\mod_vimipad\local\policy\points_input::in_range($grade, (float) $instance->grade)) {
+            throw new \moodle_exception(
+                'error:gradeoutofrange',
+                'mod_vimipad',
+                '',
+                format_float((float) $instance->grade, 2)
+            );
         }
 
         $cm = get_coursemodule_from_instance('vimipad', $instance->id, 0, false, MUST_EXIST);
@@ -145,6 +147,8 @@ class grading_service {
             $eventdata['relateduserid'] = (int) $workspace->userid;
         }
         \mod_vimipad\event\snapshot_graded::create($eventdata)->trigger();
+
+        \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $recipients);
     }
 
     /**

@@ -16,6 +16,7 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\local\service\operation_service;
 use mod_vimipad\local\service\push_service;
 
 /**
@@ -105,9 +106,15 @@ final class push_service_test extends \advanced_testcase {
         $this->assertStringStartsWith('Authorization: Bearer ', $req['headers'][0]);
         $token = substr($req['headers'][0], strlen('Authorization: Bearer '));
         [, $payload] = $this->decode($token, 'shared-secret');
-        $this->assertSame(['*'], $payload['mercure']['publish']);
-        $this->assertStringContainsString('topic=vimipad%2Fworkspace%2F7', $req['body']);
-        $this->assertStringContainsString('data=' . urlencode(json_encode(['revision' => 99])), $req['body']);
+        // The token reaches one topic, to publish only; the update is private, so the
+        // hub asks every subscriber for a token of its own, and it names the revision only.
+        $this->assertSame(['publish' => ['vimipad/workspace/7']], $payload['mercure']);
+        parse_str($req['body'], $fields);
+        $this->assertSame([
+            'topic' => 'vimipad/workspace/7',
+            'private' => 'on',
+            'data' => '{"revision":99}',
+        ], $fields);
 
         // A distinct internal publish URL is used when set.
         set_config('pushpublishurl', 'http://127.0.0.1:3000/.well-known/mercure', 'mod_vimipad');
@@ -125,5 +132,121 @@ final class push_service_test extends \advanced_testcase {
         // Must simply return without error.
         push_service::publish(7, 1);
         $this->assertFalse(push_service::is_enabled());
+    }
+
+    /**
+     * Turn push on.
+     *
+     * @param string $endpoint The hub.
+     * @return void
+     */
+    private function enable(string $endpoint = 'https://hub.example/.well-known/mercure'): void {
+        $this->resetAfterTest();
+        set_config('pushenabled', 1, 'mod_vimipad');
+        set_config('pushendpoint', $endpoint, 'mod_vimipad');
+        set_config('pushjwtkey', 'shared-secret', 'mod_vimipad');
+    }
+
+    /**
+     * A subscriber hears of its own map, never of another one, whatever way the
+     * two are related.
+     *
+     * @return void
+     */
+    public function test_scopes_do_not_overlap(): void {
+        $this->enable();
+        foreach ([1, 7, 77, 70] as $id) {
+            [, $payload] = $this->decode(push_service::subscriber_token($id), 'shared-secret');
+            foreach ([1, 7, 77, 70] as $other) {
+                parse_str(push_service::publish_request($other, 3)['body'], $fields);
+                $this->assertSame($id === $other, in_array($fields['topic'], $payload['mercure']['subscribe'], true));
+            }
+        }
+        $this->assertSame('', push_service::encode_jwt(['mercure' => []], ''));
+    }
+
+    /**
+     * The token for a map goes only to those who may see the map: a member of the
+     * group gets one, a member of another group neither the map nor a token, and
+     * without push nobody does.
+     *
+     * @return void
+     */
+    public function test_only_readers_get_a_token(): void {
+        global $DB;
+        $this->enable();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $instance = $generator->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 1]);
+        $member = $generator->create_and_enrol($course, 'student');
+        $stranger = $generator->create_and_enrol($course, 'student');
+        $own = $generator->create_group(['courseid' => $course->id]);
+        $other = $generator->create_group(['courseid' => $course->id]);
+        groups_add_member($own, $member);
+        groups_add_member($other, $stranger);
+
+        $this->setUser($member);
+        $state = \mod_vimipad\external\get_workspace::execute($instance->cmid, $own->id);
+        [, $payload] = $this->decode($state['collab']['pushtoken'], 'shared-secret');
+        $this->assertSame([push_service::topic($state['workspaceid'])], $payload['mercure']['subscribe']);
+        $this->assertSame(push_service::topic($state['workspaceid']), $state['collab']['pushtopic']);
+        $this->assertStringNotContainsString('shared-secret', json_encode($state));
+
+        $this->setUser($stranger);
+        try {
+            $foreign = \mod_vimipad\external\get_workspace::execute($instance->cmid, $own->id);
+            $this->assertNotSame($state['workspaceid'], $foreign['workspaceid']);
+            $this->assertNotSame($state['collab']['pushtopic'], $foreign['collab']['pushtopic']);
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:notingroup', $e->errorcode);
+        }
+
+        set_config('pushenabled', 0, 'mod_vimipad');
+        $this->setUser($member);
+        $state = \mod_vimipad\external\get_workspace::execute($instance->cmid, $own->id);
+        $this->assertSame(['', ''], [$state['collab']['pushtopic'], $state['collab']['pushtoken']]);
+        $this->assertTrue($DB->record_exists('vimipad_workspace', ['id' => $state['workspaceid']]));
+    }
+
+    /**
+     * An edit counts whether or not the hub answers: an accepted update, a refusing
+     * hub and one out of reach leave the same revision, within the time limit.
+     *
+     * @return void
+     */
+    public function test_an_edit_does_not_wait_for_the_hub(): void {
+        global $DB, $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+        $this->enable();
+        $instance = $this->getDataGenerator()->create_module(
+            'vimipad',
+            ['course' => $this->getDataGenerator()->create_course()->id, 'collaborationmode' => 2]
+        );
+        $wsid = (int) $DB->insert_record('vimipad_workspace', (object) [
+            'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null, 'currentrevision' => 0, 'locked' => 0,
+            'timecreated' => 1, 'timemodified' => 1,
+        ]);
+        $service = new operation_service();
+        $edit = static fn(int $revision): array =>
+            $service->apply($wsid, $revision, 'node_create', ['type' => 'concept', 'label' => 'n' . $revision], 2);
+
+        \curl::mock_response('urn:uuid:1');
+        $this->assertSame(1, $edit(0)['revision']);
+        $this->assertDebuggingNotCalled();
+        \curl::mock_response('Unauthorized');
+        $this->assertSame(2, $edit(1)['revision']);
+
+        // Nothing listens there; the address is not worth waiting for.
+        set_config('curlsecurityblockedhosts', '');
+        set_config('curlsecurityallowedport', '');
+        set_config('pushendpoint', 'http://127.0.0.1:9/hub', 'mod_vimipad');
+        $start = microtime(true);
+        $this->assertSame(3, $edit(2)['revision']);
+        $this->assertLessThan(5, microtime(true) - $start);
+        $message = $this->getDebuggingMessages()[0]->message ?? '';
+        $this->assertStringContainsString('push publish failed', $message);
+        $this->assertStringNotContainsString('shared-secret', $message);
+        $this->resetDebugging();
+        $this->assertSame(3, $DB->count_records('vimipad_node', ['workspaceid' => $wsid]));
     }
 }

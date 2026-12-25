@@ -86,7 +86,14 @@ class scorer extends base_scorer {
      */
     public function score(submission $submission, array $references, matcher $matcher): result {
         $reference = $references ? reset($references) : null;
-        if ($reference === null || empty($reference->submaps)) {
+        // An empty container says nothing about how concepts belong together.
+        $filled = static fn(?submission $map): array => array_values(array_filter(
+            $map->submaps ?? [],
+            static fn(array $submap): bool => !empty($submap['concepts'])
+        ));
+        $expected = $filled($reference);
+        $given = $filled($submission);
+        if (empty($expected)) {
             return new result(
                 0.0,
                 [],
@@ -97,22 +104,22 @@ class scorer extends base_scorer {
             );
         }
 
-        $recall = $this->coverage($reference->submaps, $submission->submaps, $matcher);
-        $precision = $this->coverage($submission->submaps, $reference->submaps, $matcher);
+        $recall = $this->coverage($expected, $given, $matcher);
+        $precision = $this->coverage($given, $expected, $matcher);
         $f1 = ($precision + $recall) > 0 ? (2 * $precision * $recall) / ($precision + $recall) : 0.0;
 
         $matched = [];
         $missing = [];
-        foreach ($reference->submaps as $submap) {
-            if ($this->best_overlap($submap, $submission->submaps, $matcher) >= self::MATCH_THRESHOLD) {
+        foreach ($expected as $submap) {
+            if ($this->best_overlap($submap, $given, $matcher) >= self::MATCH_THRESHOLD) {
                 $matched[] = self::submapstr($submap);
             } else {
                 $missing[] = self::submapstr($submap);
             }
         }
         $extra = [];
-        foreach ($submission->submaps as $submap) {
-            if ($this->best_overlap($submap, $reference->submaps, $matcher) < self::MATCH_THRESHOLD) {
+        foreach ($given as $submap) {
+            if ($this->best_overlap($submap, $expected, $matcher) < self::MATCH_THRESHOLD) {
                 $extra[] = self::submapstr($submap);
             }
         }

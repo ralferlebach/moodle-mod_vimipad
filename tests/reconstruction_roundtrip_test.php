@@ -34,6 +34,8 @@ require_once(__DIR__ . '/fixtures/workspace_fixture.php');
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\service\reconstruction_service
+ * @covers     \mod_vimipad\local\service\operation_service
+ * @covers     \mod_vimipad\local\operation\operation_type
  */
 final class reconstruction_roundtrip_test extends \advanced_testcase {
     use \mod_vimipad\workspace_fixture;
@@ -128,7 +130,7 @@ final class reconstruction_roundtrip_test extends \advanced_testcase {
         $service = new operation_service();
         $rev = 0;
         $apply = function (string $type, array $payload) use ($service, &$rev): ?string {
-            $r = $service->apply($this->workspaceid, $rev, $type, $payload, 1);
+            $r = $service->apply($this->workspaceid, $rev, $type, $payload, 2);
             $rev = (int) $r['revision'];
             return $r['stableid'] ?? null;
         };

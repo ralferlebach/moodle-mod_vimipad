@@ -380,7 +380,7 @@ final class operation_service_test extends \advanced_testcase {
                 $rev,
                 'node_create',
                 ['type' => 'concept', 'label' => 'N' . $i],
-                1
+                $this->userid
             );
             $rev = (int) $result['revision'];
         }
@@ -391,5 +391,27 @@ final class operation_service_test extends \advanced_testcase {
         $this->assertCount(2, $limited);
         $this->assertSame(1, (int) $limited[0]->revision);
         $this->assertSame(2, (int) $limited[1]->revision);
+    }
+
+    /**
+     * A refused operation is undone at once, not at the end of the request.
+     *
+     * Otherwise the write lock is free again while the half-done change is still
+     * open, and an import running several operations could not undo them.
+     */
+    public function test_refused_operation_leaves_no_open_transaction(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->preventResetByRollback();
+        $course = $this->getDataGenerator()->create_course();
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $workspace = $this->getDataGenerator()->get_plugin_generator('mod_vimipad')->create_workspace($instance, 2);
+        try {
+            (new operation_service())->apply((int) $workspace->id, 99, 'node_create', ['type' => 'concept'], 2);
+            $this->fail('A stale revision must be refused.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:revisionconflict', $e->errorcode);
+        }
+        $this->assertFalse($DB->is_transaction_started());
     }
 }

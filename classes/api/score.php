@@ -103,7 +103,8 @@ final class score {
      * @param string $referencejson Serialised snapshot JSON of the reference map.
      * @param string $scorerkey The vimipadassess scorer key to use (default 'reference').
      * @param int $matchmode One of the MATCH_* constants.
-     * @return float|null The fraction, or null when the inputs are unusable.
+     * @return float|null The fraction, or null when the inputs are unusable or the
+     *     scorer gives no score, only an overview.
      */
     public static function fraction(
         string $responsejson,
@@ -112,7 +113,7 @@ final class score {
         int $matchmode = self::MATCH_EXACT
     ): ?float {
         $result = self::against_reference($responsejson, $referencejson, $scorerkey, $matchmode);
-        return $result === null ? null : (float) $result['score'];
+        return $result === null || $result['informational'] ? null : $result['score'];
     }
 
     /**

@@ -50,7 +50,7 @@ final class import_hardening_and_read_access_test extends \advanced_testcase {
 
         global $DB;
         $course = $this->getDataGenerator()->create_course();
-        $this->instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $this->instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $now = time();
         $this->workspaceid = (int) $DB->insert_record('vimipad_workspace', (object) [
             'vimipadid' => $this->instance->id, 'userid' => null, 'groupid' => null,
@@ -85,7 +85,7 @@ final class import_hardening_and_read_access_test extends \advanced_testcase {
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspaceid], '*', MUST_EXIST);
 
         try {
-            (new import_service())->import_json($this->envelope(['formatversion' => 2]), $workspace, 1);
+            (new import_service())->import_json($this->envelope(['formatversion' => 2]), $workspace, 2);
             $this->fail('Expected error:importversion was not thrown.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:importversion', $e->errorcode);
@@ -94,7 +94,7 @@ final class import_hardening_and_read_access_test extends \advanced_testcase {
         // A missing version is read as 1 (legacy tolerance) and imports fine.
         $doc = json_decode($this->envelope(), true);
         unset($doc['formatversion']);
-        $counts = (new import_service())->import_json(json_encode($doc), $workspace, 1);
+        $counts = (new import_service())->import_json(json_encode($doc), $workspace, 2);
         $this->assertSame(1, $counts['nodes']);
     }
 
@@ -108,7 +108,7 @@ final class import_hardening_and_read_access_test extends \advanced_testcase {
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspaceid], '*', MUST_EXIST);
 
         $this->expectException(\invalid_parameter_exception::class);
-        (new import_service())->import_json($this->envelope(), $workspace, 1, 'overwrite');
+        (new import_service())->import_json($this->envelope(), $workspace, 2, 'overwrite');
     }
 
     /**
@@ -121,24 +121,24 @@ final class import_hardening_and_read_access_test extends \advanced_testcase {
         global $DB;
         $service = new operation_service();
         $rev = 0;
-        $r = $service->apply($this->workspaceid, $rev, 'node_create', ['type' => 'concept', 'label' => 'Old'], 1);
+        $r = $service->apply($this->workspaceid, $rev, 'node_create', ['type' => 'concept', 'label' => 'Old'], 2);
         $rev = (int) $r['revision'];
         $oldnode = $r['stableid'];
         $r = $service->apply($this->workspaceid, $rev, 'container_create', [
             'type' => 'group', 'label' => 'OldGroup',
             'geometryjson' => json_encode(['x' => 0, 'y' => 0, 'w' => 100, 'h' => 100]),
-        ], 1);
+        ], 2);
         $rev = (int) $r['revision'];
         $oldcontainer = $r['stableid'];
         $service->apply($this->workspaceid, $rev, 'membership_add', [
             'containerstableid' => $oldcontainer, 'itemtype' => 'node', 'itemstableid' => $oldnode,
-        ], 1);
+        ], 2);
         (new layout_service())->save($this->workspaceid, $this->instance->defaultprofile, json_encode([
             'v' => 1, 'pos' => [$oldnode => ['x' => 5, 'y' => 5]], 'size' => [],
-        ]), '', 1);
+        ]), '', 2);
 
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspaceid], '*', MUST_EXIST);
-        $counts = (new import_service())->import_json($this->envelope(), $workspace, 1, 'replace');
+        $counts = (new import_service())->import_json($this->envelope(), $workspace, 2, 'replace');
         $this->assertSame(1, $counts['nodes']);
 
         // Old node and container are gone (soft-deleted), memberships purged.

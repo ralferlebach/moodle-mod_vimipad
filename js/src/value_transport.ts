@@ -34,6 +34,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+import {decodeLayout, encodeLayout} from './canvas/layout_codec';
 import {operationToAction} from './collab/apply_remote';
 import {reduce} from './store/reducer';
 import {PolledOperation, ServiceTransport, WorkspaceState} from './types';
@@ -242,7 +243,9 @@ export function createValueTransport(
                 if (options.readonly) {
                     return {};
                 }
-                state = {...state, layoutjson: String(args.layoutjson ?? '')};
+                state = {...state, layoutjson: args.mode === 'merge'
+                    ? mergeLayout(state.layoutjson, String(args.layoutjson ?? ''))
+                    : String(args.layoutjson ?? '')};
                 emit();
                 return {};
             }
@@ -270,6 +273,23 @@ export function createValueTransport(
         getValue: (): string => serialise(state),
         getState: (): WorkspaceState => state,
     };
+}
+
+/**
+ * Put a layout patch into the stored layout, as the server does.
+ *
+ * After a drag the editor sends the moved node only. Storing that patch as the
+ * whole layout dropped the places and sizes of every other node from the value
+ * of a database field or a quiz answer.
+ *
+ * @param stored The stored layout JSON.
+ * @param patch The layout JSON holding the changed nodes only.
+ * @returns The merged layout JSON.
+ */
+function mergeLayout(stored: string, patch: string): string {
+    const base = decodeLayout(stored);
+    const change = decodeLayout(patch);
+    return encodeLayout({...base.positions, ...change.positions}, {...base.sizes, ...change.sizes});
 }
 
 /** Stable id prefix per create operation, as the server's stable_id class uses. */

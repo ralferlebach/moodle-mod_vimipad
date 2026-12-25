@@ -62,3 +62,26 @@ interaction target).
 95th-percentile latency of `get_operations` and `get_revision_state` as the
 op-log grows: a jump that scales with history size points at an N+1 or a missing
 index rather than raw data volume.
+
+## Several people on one map
+
+The runs above only read. This one writes, with several people on the same map at the same time, and
+then looks at what is in the database:
+
+```bash
+php mod/vimipad/tests/load/collaboration.php seed 10 > /tmp/collab.json
+k6 run -e FIXTURE=/tmp/collab.json -e SUMMARY=/tmp/summary.json -e DURATION=60s \
+    mod/vimipad/tests/load/vimipad-collaboration.k6.js
+php mod/vimipad/tests/load/collaboration.php verify /tmp/collab.json /tmp/summary.json
+```
+
+| Limit | Why |
+|---|---|
+| no error, no change accepted from an old state | either would mean lost work; no tolerance |
+| every refused change goes through after fetching what is new | the editor promises this to its users |
+| at least one conflict | without one the run has not tested what it is for |
+| write and poll below 1500 ms for 95 % | the editor polls every few seconds and writes in the background |
+| as many log entries as confirmed changes, revisions without a gap | the check afterwards |
+| the map equals what the log leads to, no relation without an end | the check afterwards |
+
+Needs a disposable site. The fixture holds web service tokens: do not keep or publish it.

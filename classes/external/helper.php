@@ -70,6 +70,21 @@ class helper extends external_api {
     }
 
     /**
+     * The parameter definition of the functions that start, confirm or cancel a submission.
+     *
+     * @return external_function_parameters
+     */
+    public static function consensus_step_parameters(): external_function_parameters {
+        return new external_function_parameters(self::consensus_parameters()->keys + [
+            'statetoken' => new external_value(
+                PARAM_ALPHANUM,
+                'What the user has seen: the statetoken that get_consensus_status returned with the map. '
+                    . 'The call fails if the map or the process has changed since'
+            ),
+        ]);
+    }
+
+    /**
      * The return structure shared by all consensus functions.
      *
      * @return external_single_structure
@@ -77,6 +92,7 @@ class helper extends external_api {
     public static function consensus_returns(): external_single_structure {
         return new external_single_structure([
             'state' => new external_value(PARAM_INT, 'Consensus state: 0 open, 1 voting, 2 submitted'),
+            'statetoken' => new external_value(PARAM_ALPHANUM, 'Identity of the map and the process, for the next step'),
             'snapshotid' => new external_value(PARAM_INT, 'Snapshot id if just submitted, else 0'),
             'startedby' => new external_value(PARAM_INT, 'User id who started the process, or 0'),
             'timestarted' => new external_value(PARAM_INT, 'Unix time the process started, or 0'),
@@ -97,6 +113,7 @@ class helper extends external_api {
     public static function consensus_payload(array $status, int $snapshotid): array {
         return [
             'state' => (int) $status['state'],
+            'statetoken' => $status['statetoken'],
             'snapshotid' => $snapshotid,
             'startedby' => (int) $status['startedby'],
             'timestarted' => (int) $status['timestarted'],
@@ -119,7 +136,60 @@ class helper extends external_api {
      * @return array [stdClass $instance, stdClass $workspace, \context_module $context]
      */
     public static function consensus_context(int $cmid, int $groupid, string $capability): array {
-        global $USER, $DB;
+        global $USER;
+
+        [$instance, $context, $groupid] = self::consensus_activity($cmid, $groupid, $capability);
+        $workspace = (new workspace_service())->get_or_create_for_user(
+            $instance,
+            $context,
+            (int) $USER->id,
+            $groupid ?: null
+        );
+        return [$instance, $workspace, $context];
+    }
+
+    /**
+     * Resolve the group map whose submission process somebody wants to look at.
+     *
+     * Nothing is created: if the group has not begun, the result stands for an empty map.
+     * The names behind the ids are the members', so only they and graders get them.
+     *
+     * @param int $cmid Course module id.
+     * @param int $groupid Group id (0 to auto-select).
+     * @return array [stdClass $instance, stdClass $workspace, \context_module $context]
+     */
+    public static function consensus_context_for_read(int $cmid, int $groupid): array {
+        global $USER;
+
+        [$instance, $context, $groupid] = self::consensus_activity($cmid, $groupid, 'mod/vimipad:view');
+        if ($groupid === 0) {
+            $groups = access::viewable_groups($instance, $context, (int) $USER->id);
+            if (empty($groups)) {
+                throw new \moodle_exception('error:nogroup', 'mod_vimipad');
+            }
+            $groupid = (int) reset($groups)->id;
+        }
+        if (
+            !access::can_view_group($instance, $context, $groupid, (int) $USER->id)
+            || !(groups_is_member($groupid, (int) $USER->id) || has_capability('mod/vimipad:grade', $context))
+        ) {
+            throw new \moodle_exception('error:notingroup', 'mod_vimipad');
+        }
+        $workspace = (new workspace_service())->find_for_group($instance, $groupid)
+            ?? (object) ['id' => 0, 'userid' => null, 'groupid' => $groupid, 'locked' => 0];
+        return [$instance, $workspace, $context];
+    }
+
+    /**
+     * Validate a consensus request as far as the activity is concerned.
+     *
+     * @param int $cmid Course module id.
+     * @param int $groupid Group id (0 to auto-select).
+     * @param string $capability The capability to require.
+     * @return array [stdClass $instance, \context_module $context, int $groupid]
+     */
+    private static function consensus_activity(int $cmid, int $groupid, string $capability): array {
+        global $DB;
 
         $params = self::validate_parameters(self::consensus_parameters(), ['cmid' => $cmid, 'groupid' => $groupid]);
         [, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'vimipad');
@@ -128,13 +198,11 @@ class helper extends external_api {
         require_capability($capability, $context);
 
         $instance = $DB->get_record('vimipad', ['id' => $cm->instance], '*', MUST_EXIST);
-        $workspace = (new workspace_service())->get_or_create_for_user(
-            $instance,
-            $context,
-            (int) $USER->id,
-            $params['groupid'] ?: null
-        );
-        return [$instance, $workspace, $context];
+        if (!consensus_service::applies($instance)) {
+            // Before anything else: no other kind of activity gets a map by this way.
+            throw new \moodle_exception('error:noconsensus', 'mod_vimipad');
+        }
+        return [$instance, $context, (int) $params['groupid']];
     }
 
     /**
@@ -154,7 +222,9 @@ class helper extends external_api {
     ): array {
         global $DB;
 
-        $fresh = $DB->get_record('vimipad_workspace', ['id' => (int) $workspace->id], '*', MUST_EXIST);
+        $fresh = (int) $workspace->id === 0
+            ? $workspace
+            : $DB->get_record('vimipad_workspace', ['id' => (int) $workspace->id], '*', MUST_EXIST);
         $status = (new consensus_service())->get_status($instance, $fresh, $context);
         return self::consensus_payload($status, $snapshotid);
     }
@@ -188,8 +258,8 @@ class helper extends external_api {
     }
 
     /**
-     * Resolve and validate a workspace for a read, enforcing view access and
-     * the "own map, or grader for someone else's" rule. Mirrors
+     * Resolve and validate a workspace for a read, enforcing the shared view
+     * policy in {@see access::can_view_workspace()}. Mirrors
      * {@see validate_workspace_for_edit} for read-only external functions.
      *
      * @param int $cmid Course module id.
@@ -222,18 +292,7 @@ class helper extends external_api {
             MUST_EXIST
         );
 
-        // A user may read their own map (individual: owner; group: member). In
-        // course mode the single shared workspace is everyone's map, so any
-        // enrolled user with view may read it. Inspecting another learner's map
-        // needs grading.
-        $iscourseworkspace = empty($workspace->userid) && empty($workspace->groupid)
-            && (int) $instance->collaborationmode === \mod_vimipad\local\service\workspace_service::MODE_COURSE;
-        $isown = $iscourseworkspace
-            || ((int) $workspace->userid === (int) $USER->id)
-            || (!empty($workspace->groupid) && groups_is_member((int) $workspace->groupid, (int) $USER->id));
-        if (!$isown) {
-            require_capability('mod/vimipad:grade', $context);
-        }
+        access::require_view($instance, $context, $workspace, (int) $USER->id);
 
         return $context;
     }

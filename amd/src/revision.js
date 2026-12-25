@@ -28,18 +28,18 @@
 import {get_strings as getStrings} from 'core/str';
 import {call as fetchMany} from 'core/ajax';
 import Notification from 'core/notification';
+import {STRING_KEYS as EDITOR_KEYS} from 'mod_vimipad/editor_strings';
 
 /**
- * Strings the read-only viewer may render. Mirrors the editor's set (the viewer
- * reuses the canvas and relation-list components) plus the viewer title.
+ * Strings the read-only viewer may render: all of the editor's, whose canvas and
+ * relation list it shows, plus its own. A shorter list left the ids of the
+ * missing ones on the page.
  *
  * @type {string[]}
  */
 const STRING_KEYS = [
-    'editor:canvasaria', 'editor:canvashint', 'editor:canvasview', 'editor:listview',
-    'editor:loading', 'editor:nodelabel', 'editor:norelations', 'editor:object',
-    'editor:relation', 'editor:relations', 'editor:reledit', 'editor:retarget',
-    'editor:reverse', 'journal:revisiontitle',
+    ...EDITOR_KEYS,
+    'journal:revisiontitle',
     'revision:play', 'revision:pause', 'revision:playtitle', 'revision:scrubber',
     'revision:speed',
     'revision:historyincomplete',

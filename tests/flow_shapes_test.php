@@ -200,7 +200,7 @@ final class flow_shapes_test extends \advanced_testcase {
         ];
         foreach ($documents as $format => $document) {
             $target = $DB->insert_record('vimipad_workspace', (object) [
-                'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
+                'vimipadid' => $instance->id, 'userid' => $user->id, 'groupid' => null,
                 'name' => 'import ' . $format, 'currentrevision' => 0, 'locked' => 0,
                 'timecreated' => $now, 'timemodified' => $now,
             ]);

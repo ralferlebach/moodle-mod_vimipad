@@ -35,7 +35,7 @@ class start_consensus extends external_api {
      * @return external_function_parameters
      */
     public static function execute_parameters(): external_function_parameters {
-        return helper::consensus_parameters();
+        return helper::consensus_step_parameters();
     }
 
     /**
@@ -43,13 +43,18 @@ class start_consensus extends external_api {
      *
      * @param int $cmid Course module id.
      * @param int $groupid Group id (0 to auto-select).
+     * @param string $statetoken What the user has seen, from get_consensus_status.
      * @return array
      */
-    public static function execute(int $cmid, int $groupid = 0): array {
+    public static function execute(int $cmid, int $groupid, string $statetoken): array {
         global $USER;
 
+        ['statetoken' => $statetoken] = self::validate_parameters(
+            self::execute_parameters(),
+            ['cmid' => $cmid, 'groupid' => $groupid, 'statetoken' => $statetoken]
+        );
         [$instance, $workspace, $context] = helper::consensus_context($cmid, $groupid, 'mod/vimipad:submit');
-        $result = (new consensus_service())->start($instance, $workspace, $context, (int) $USER->id);
+        $result = (new consensus_service())->start($instance, $workspace, $context, (int) $USER->id, $statetoken);
         return helper::consensus_result($instance, $workspace, $context, (int) ($result['snapshotid'] ?? 0));
     }
 

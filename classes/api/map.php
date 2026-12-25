@@ -17,19 +17,20 @@
 namespace mod_vimipad\api;
 
 use mod_vimipad\local\service\reconstruction_service;
+use mod_vimipad\local\service\snapshot_service;
 
 /**
  * Public, stable facade for reading a reconstructed map state.
  *
  * A map's authoritative history lives in the server-validated operation log.
  * This facade lets a dependent plugin (e.g. a question type embedding a map,
- * or a report) reconstruct the surviving state at any revision without knowing
- * the internal service layout.
+ * a gallery or a report) read the current value of a map, or reconstruct the
+ * surviving state at any revision, without knowing the internal service layout.
  *
- * Access control is the caller's responsibility: this facade performs pure
- * reconstruction and does NOT check capabilities or context. Callers exposing
- * it over the web must enforce their own access checks first (the module's own
- * external functions do so via \mod_vimipad\external\helper).
+ * Access control is the caller's responsibility: this facade only reads and does
+ * NOT check capabilities, groups or context, and a workspace id alone says
+ * nothing about who may see the map. Callers must decide that first;
+ * {@see workspaces} answers it by the activity's own rules.
  *
  * This class is part of the intentionally stable contract under
  * \mod_vimipad\api; its signatures are treated as stable across minor releases,
@@ -63,5 +64,33 @@ class map {
             throw new \invalid_parameter_exception('revision must be non-negative');
         }
         return (new reconstruction_service())->reconstruct($workspaceid, $revision);
+    }
+
+    /**
+     * Read the current value of an existing map.
+     *
+     * The result has the structure a submitted snapshot and an export carry,
+     * because all three are built by the same code: 'profile', 'revision',
+     * 'nodes', 'relations', 'containers', 'memberships', 'layout' (positions and
+     * sizes, or null if none was saved) and 'metadata'. It can be encoded as
+     * JSON as it is and handed to the read-only editor. Deleted elements, and
+     * relations whose source or target no longer exists, are left out.
+     *
+     * The method only reads. It creates no workspace and no snapshot, and it
+     * changes neither the revision nor the layout nor the operation log.
+     *
+     * Access control is the caller's responsibility, see the class description.
+     *
+     * @param int $workspaceid The workspace id.
+     * @param string $profile The diagram profile whose layout is wanted, normally
+     *     the default profile of the activity.
+     * @return array The normalised map value.
+     * @throws \dml_missing_record_exception If the workspace does not exist.
+     */
+    public static function current_value(int $workspaceid, string $profile): array {
+        global $DB;
+
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspaceid], '*', MUST_EXIST);
+        return (new snapshot_service())->build_normalized($workspace, $profile);
     }
 }

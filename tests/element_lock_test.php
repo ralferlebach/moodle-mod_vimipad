@@ -83,14 +83,14 @@ final class element_lock_test extends \advanced_testcase {
         $service = new operation_service();
 
         try {
-            $service->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 1);
+            $service->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 2);
             $this->fail('Deleting a locked node should be rejected.');
         } catch (\moodle_exception $e) {
             $this->assertStringContainsString('elementlocked', $e->errorcode);
         }
 
         try {
-            $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'label' => 'X'], 1);
+            $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'label' => 'X'], 2);
             $this->fail('Updating a locked node without a whitelist should be rejected.');
         } catch (\moodle_exception $e) {
             $this->assertStringContainsString('elementlocked', $e->errorcode);
@@ -112,7 +112,7 @@ final class element_lock_test extends \advanced_testcase {
         $service = new operation_service();
 
         // Label is a text change and text is unlocked: allowed.
-        $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'label' => 'Renamed'], 1);
+        $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'label' => 'Renamed'], 2);
         $this->assertSame('Renamed', $DB->get_field('vimipad_node', 'label', ['stableid' => $id]));
 
         // Changing the fill colour is a colour change and colour is locked: rejected.
@@ -124,7 +124,7 @@ final class element_lock_test extends \advanced_testcase {
                     'locks' => ['move' => true, 'color' => true, 'text' => false],
                     'fill' => '#ff0000',
                 ]),
-            ], 1);
+            ], 2);
             $this->fail('Changing a locked colour group should be rejected.');
         } catch (\moodle_exception $e) {
             $this->assertStringContainsString('elementlocked', $e->errorcode);
@@ -145,7 +145,7 @@ final class element_lock_test extends \advanced_testcase {
             try {
                 $service->apply($this->workspaceid, $this->rev(), 'node_update', [
                     'stableid' => $id, $field => $value,
-                ], 1);
+                ], 2);
                 $this->fail("Legacy global lock should reject changing $field.");
             } catch (\moodle_exception $e) {
                 $this->assertStringContainsString('elementlocked', $e->errorcode);
@@ -163,10 +163,10 @@ final class element_lock_test extends \advanced_testcase {
         $id = $this->make_node('node_freeaaaaaaa', null);
         $service = new operation_service();
 
-        $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'type' => 'goal'], 1);
+        $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'type' => 'goal'], 2);
         $this->assertSame('goal', $DB->get_field('vimipad_node', 'type', ['stableid' => $id]));
 
-        $service->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 1);
+        $service->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 2);
         $this->assertEquals(1, $DB->get_field('vimipad_node', 'deleted', ['stableid' => $id]));
     }
 
@@ -181,11 +181,11 @@ final class element_lock_test extends \advanced_testcase {
         $service = new operation_service(true);
 
         // Update the locked node's label: allowed under bypass.
-        $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'label' => 'Edited'], 1);
+        $service->apply($this->workspaceid, $this->rev(), 'node_update', ['stableid' => $id, 'label' => 'Edited'], 2);
         $this->assertSame('Edited', $DB->get_field('vimipad_node', 'label', ['stableid' => $id]));
 
         // Delete it: also allowed under bypass.
-        $service->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 1);
+        $service->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 2);
         $this->assertEquals(1, $DB->get_field('vimipad_node', 'deleted', ['stableid' => $id]));
     }
 
@@ -210,17 +210,157 @@ final class element_lock_test extends \advanced_testcase {
         try {
             $service->apply($this->workspaceid, $this->rev(), 'relation_retarget', [
                 'stableid' => 'rel_lockedaaaaaa', 'newtarget' => $a,
-            ], 1);
+            ], 2);
             $this->fail('Retargeting a locked relation should be rejected.');
         } catch (\moodle_exception $e) {
             $this->assertStringContainsString('elementlocked', $e->errorcode);
         }
 
         try {
-            $service->apply($this->workspaceid, $this->rev(), 'relation_delete', ['stableid' => 'rel_lockedaaaaaa'], 1);
+            $service->apply($this->workspaceid, $this->rev(), 'relation_delete', ['stableid' => 'rel_lockedaaaaaa'], 2);
             $this->fail('Deleting a locked relation should be rejected.');
         } catch (\moodle_exception $e) {
             $this->assertStringContainsString('elementlocked', $e->errorcode);
         }
+    }
+
+    /**
+     * Whom a lock binds cannot take it off, loosen it or move it elsewhere,
+     * be it with the metadata of a style change or on its own.
+     *
+     * @return void
+     */
+    public function test_the_lock_itself_is_protected(): void {
+        global $DB;
+        // Refused operations roll their transaction back, for real.
+        $this->preventResetByRollback();
+        $locks = ['move' => true, 'color' => false, 'text' => false];
+        $locked = json_encode(['locked' => true, 'locks' => $locks]);
+        $id = $this->make_node('node_lockedcccccc', $locked);
+        $service = new operation_service();
+
+        foreach (
+            [
+                '',
+                '{}',
+                '{"fill":"#ff0000"}',
+                json_encode(['locked' => false, 'locks' => $locks]),
+                json_encode(['locked' => true, 'locks' => ['move' => false] + $locks]),
+                json_encode(['locked' => true]),
+            ] as $metadata
+        ) {
+            try {
+                $service->apply(
+                    $this->workspaceid,
+                    $this->rev(),
+                    'node_update',
+                    ['stableid' => $id, 'metadatajson' => $metadata],
+                    2
+                );
+                $this->fail('The lock was changed with ' . $metadata);
+            } catch (\moodle_exception $e) {
+                $this->assertSame('error:elementlocked', $e->errorcode);
+            }
+        }
+        $this->assertSame($locked, $DB->get_field('vimipad_node', 'metadatajson', ['stableid' => $id]));
+
+        // What is not locked stays open, with the lock in place.
+        $service->apply($this->workspaceid, $this->rev(), 'node_update', [
+            'stableid' => $id,
+            'metadatajson' => json_encode(['fill' => '#ff0000', 'locked' => true, 'locks' => $locks]),
+        ], 2);
+
+        // Who may use lock mode lifts the lock, but does not change what it protects.
+        $locker = new operation_service(false, true);
+        try {
+            $locker->apply($this->workspaceid, $this->rev(), 'node_update', [
+                'stableid' => $id,
+                'metadatajson' => '{"shape":"rect"}',
+            ], 2);
+            $this->fail('Lifting the lock must not carry a protected change along.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:elementlocked', $e->errorcode);
+        }
+        $locker->apply($this->workspaceid, $this->rev(), 'node_update', [
+            'stableid' => $id,
+            'metadatajson' => '{"fill":"#ff0000"}',
+        ], 2);
+        $this->assertSame('{"fill":"#ff0000"}', $DB->get_field('vimipad_node', 'metadatajson', ['stableid' => $id]));
+    }
+
+    /**
+     * Creating an element with the stable id of a live one is no way around its
+     * lock; reviving a deleted one works as before.
+     *
+     * @return void
+     */
+    public function test_create_does_not_overwrite_a_live_element(): void {
+        global $DB;
+        // Refused operations roll their transaction back, for real.
+        $this->preventResetByRollback();
+        $locked = json_encode(['locked' => true]);
+        $a = $this->make_node('node_aaaaaaaaaaaa', $locked);
+        $b = $this->make_node('node_bbbbbbbbbbbb', '');
+        $author = new operation_service(true);
+        $rel = ['stableid' => 'rel_aaaaaaaaaaaa', 'sourceid' => $a, 'targetid' => $b, 'type' => 'related'];
+        $box = ['stableid' => 'cont_aaaaaaaaaaaa', 'type' => 'group'];
+        $author->apply($this->workspaceid, $this->rev(), 'relation_create', $rel + ['metadatajson' => $locked], 2);
+        $author->apply($this->workspaceid, $this->rev(), 'container_create', $box + ['metadatajson' => $locked], 2);
+
+        foreach (
+            [
+                ['node_create', ['stableid' => $a, 'type' => 'concept', 'label' => 'Taken']],
+                ['relation_create', $rel + ['label' => 'Taken']],
+                ['container_create', $box + ['label' => 'Taken']],
+            ] as [$type, $payload]
+        ) {
+            foreach ([new operation_service(), $author] as $service) {
+                try {
+                    $service->apply($this->workspaceid, $this->rev(), $type, $payload, 2);
+                    $this->fail($type . ' overwrote a live element.');
+                } catch (\invalid_parameter_exception $e) {
+                    $this->assertStringContainsString($payload['stableid'], $e->debuginfo);
+                }
+            }
+        }
+        $live = ['vimipad_node' => $a, 'vimipad_relation' => $rel['stableid'], 'vimipad_container' => $box['stableid']];
+        foreach ($live as $table => $id) {
+            $this->assertSame($locked, $DB->get_field($table, 'metadatajson', ['stableid' => $id]));
+        }
+
+        $author->apply($this->workspaceid, $this->rev(), 'container_delete', ['stableid' => $box['stableid']], 2);
+        $author->apply($this->workspaceid, $this->rev(), 'container_create', $box + ['label' => 'Back'], 2);
+        $this->assertSame(1, $DB->count_records('vimipad_container', ['workspaceid' => $this->workspaceid, 'deleted' => 0]));
+    }
+
+    /**
+     * Deleting a node would delete its relations with it, so a locked relation
+     * keeps both its ends.
+     *
+     * @return void
+     */
+    public function test_a_locked_relation_keeps_its_ends(): void {
+        global $DB;
+        // Refused operations roll their transaction back, for real.
+        $this->preventResetByRollback();
+        $a = $this->make_node('node_aaaaaaaaaaaa', '');
+        $b = $this->make_node('node_bbbbbbbbbbbb', '');
+        $author = new operation_service(true);
+        $author->apply($this->workspaceid, $this->rev(), 'relation_create', [
+            'stableid' => 'rel_aaaaaaaaaaaa', 'sourceid' => $a, 'targetid' => $b, 'type' => 'related',
+            'metadatajson' => json_encode(['locked' => true]),
+        ], 2);
+
+        foreach ([$a, $b] as $id) {
+            try {
+                (new operation_service())->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $id], 2);
+                $this->fail('A locked relation lost an end.');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('error:elementlocked', $e->errorcode);
+            }
+        }
+        $this->assertSame(2, $DB->count_records('vimipad_node', ['workspaceid' => $this->workspaceid, 'deleted' => 0]));
+        $author->apply($this->workspaceid, $this->rev(), 'node_delete', ['stableid' => $a], 2);
+        $this->assertSame(0, $DB->count_records('vimipad_relation', ['workspaceid' => $this->workspaceid, 'deleted' => 0]));
     }
 }

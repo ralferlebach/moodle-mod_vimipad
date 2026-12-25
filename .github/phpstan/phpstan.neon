@@ -1,0 +1,26 @@
+# Static analysis with the real Moodle API. See README.md in this folder.
+includes:
+    - baseline.neon
+
+parameters:
+    level: 5
+    bootstrapFiles:
+        - bootstrap.php
+    paths:
+        - ../..
+    excludePaths:
+        analyse:
+            - ../../.github
+            - */tests/*
+            - ../../tools
+            - ../../node_modules (?)
+            - ../../coverage (?)
+            - */lang/*
+            - ../../version.php
+            - */version.php
+    treatPhpDocTypesAsCertain: false
+    reportUnmatchedIgnoredErrors: true
+    ignoreErrors:
+        # Moodle sets these before it includes a page, a settings.php or a db file.
+        - message: '#^Variable \$(DB|PAGE|OUTPUT|CFG|USER|COURSE|ADMIN|settings|SITE|SESSION|hassiteconfig) might not be defined\.$#'
+          reportUnmatched: false

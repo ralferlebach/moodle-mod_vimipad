@@ -40,7 +40,7 @@ final class api_map_test extends \advanced_testcase {
         $this->resetAfterTest();
 
         $course = $this->getDataGenerator()->create_course();
-        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $ws = (object) [
             'vimipadid' => $vimipad->id,
             'userid' => 0,
@@ -58,21 +58,21 @@ final class api_map_test extends \advanced_testcase {
         $nb = ids::new_node_id();
         $rel = ids::new_relation_id();
         $cont = ids::new_container_id();
-        $rev = $svc->apply($ws->id, 0, 'node_create', ['stableid' => $na, 'type' => 'concept', 'label' => 'A'], 1)['revision'];
-        $rev = $svc->apply($ws->id, $rev, 'node_create', ['stableid' => $nb, 'type' => 'concept', 'label' => 'B'], 1)['revision'];
+        $rev = $svc->apply($ws->id, 0, 'node_create', ['stableid' => $na, 'type' => 'concept', 'label' => 'A'], 2)['revision'];
+        $rev = $svc->apply($ws->id, $rev, 'node_create', ['stableid' => $nb, 'type' => 'concept', 'label' => 'B'], 2)['revision'];
         $rev = $svc->apply(
             $ws->id,
             $rev,
             'relation_create',
             ['stableid' => $rel, 'sourceid' => $na, 'targetid' => $nb, 'type' => 'link', 'label' => 'r', 'direction' => 1],
-            1
+            2
         )['revision'];
         $rev = $svc->apply(
             $ws->id,
             $rev,
             'container_create',
             ['stableid' => $cont, 'type' => 'group', 'label' => 'C', 'geometryjson' => '{"x":0,"y":0,"w":100,"h":100}'],
-            1
+            2
         )['revision'];
 
         $state = map::state_at($ws->id, $rev);
@@ -95,7 +95,7 @@ final class api_map_test extends \advanced_testcase {
         $this->resetAfterTest();
 
         $course = $this->getDataGenerator()->create_course();
-        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $ws = (object) [
             'vimipadid' => $vimipad->id, 'userid' => 0, 'groupid' => 0,
             'currentrevision' => 0, 'timecreated' => time(), 'timemodified' => time(),
@@ -105,8 +105,8 @@ final class api_map_test extends \advanced_testcase {
         $svc = new operation_service();
         $na = ids::new_node_id();
         $nb = ids::new_node_id();
-        $rev1 = $svc->apply($ws->id, 0, 'node_create', ['stableid' => $na, 'type' => 'concept', 'label' => 'A'], 1)['revision'];
-        $rev2 = $svc->apply($ws->id, $rev1, 'node_create', ['stableid' => $nb, 'type' => 'concept', 'label' => 'B'], 1)['revision'];
+        $rev1 = $svc->apply($ws->id, 0, 'node_create', ['stableid' => $na, 'type' => 'concept', 'label' => 'A'], 2)['revision'];
+        $rev2 = $svc->apply($ws->id, $rev1, 'node_create', ['stableid' => $nb, 'type' => 'concept', 'label' => 'B'], 2)['revision'];
 
         // At the first revision only one node existed.
         $this->assertCount(1, map::state_at($ws->id, $rev1)['nodes']);

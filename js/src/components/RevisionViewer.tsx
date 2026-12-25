@@ -112,16 +112,14 @@ export function RevisionViewer(props: Props): React.ReactElement {
         };
     }, [api, workspaceid, revision]);
 
+    // Positions and sizes come from the one layout recorded for this revision, so
+    // the past map renders with the geometry it actually had. Nodes without a
+    // recorded position fall back to the deterministic auto-layout, nodes without
+    // a recorded size to the label-derived size.
+    const recorded = useMemo(() => decodeLayout(state.layoutjson ?? ''), [state.layoutjson]);
     const layout = useMemo(
-        () => {
-            // Use the historical node layout recorded for this revision, so the
-            // past map renders with the topology it actually had. Nodes without a
-            // recorded position (e.g. from before layout history existed) fall
-            // back to the deterministic auto-layout.
-            const stored = decodeLayout(state.layoutjson ?? '').positions;
-            return computeLayout(state.nodes, stored, state.relations, state.profile);
-        },
-        [state.nodes, state.relations, state.profile, state.layoutjson]
+        () => computeLayout(state.nodes, recorded.positions, state.relations, state.profile),
+        [state.nodes, state.relations, state.profile, recorded]
     );
 
     if (loading) {
@@ -167,7 +165,7 @@ export function RevisionViewer(props: Props): React.ReactElement {
                     layout={layout}
                     profile={state.profile}
                     formconfig={state.formconfig}
-                    sizes={{}}
+                    sizes={recorded.sizes}
                     disabled={true}
                     onNodeMoved={noop}
                     t={t}

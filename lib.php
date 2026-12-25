@@ -117,7 +117,13 @@ function vimipad_update_instance(stdClass $data, ?mod_vimipad_mod_form $mform = 
     vimipad_enforce_group_consistency($data);
     vimipad_normalise_profile($data);
 
+    $profile = $DB->get_field('vimipad', 'defaultprofile', ['id' => $data->id]);
     $result = $DB->update_record('vimipad', $data);
+    if ($profile !== $data->defaultprofile) {
+        // Each form has a layout of its own, and so other elements in its containers. Who
+        // agreed to hand the map in agreed to what it was in the old form.
+        \mod_vimipad\local\service\consensus_service::withdraw_all((int) $data->id);
+    }
 
     vimipad_grade_item_update($data);
 

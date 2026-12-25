@@ -19,7 +19,6 @@ namespace mod_vimipad;
 use mod_vimipad\local\service\assess_service;
 use mod_vimipad\local\assess\registry;
 
-
 /**
  * The assess (scorer) subplugins are separately installable/uninstallable.
  * Uninstalling a scorer must degrade gracefully: scoring against a missing

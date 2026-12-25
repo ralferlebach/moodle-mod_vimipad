@@ -96,4 +96,50 @@ final class check_test extends \advanced_testcase {
         $this->assertSame(result::OK, $result->get_status());
         $this->assertStringContainsString('0', $result->get_details());
     }
+
+    /**
+     * What does not fit shows as a warning that names it.
+     *
+     * @return void
+     */
+    public function test_warnings(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $DB->insert_record('vimipad_membership', (object) [
+            'containerid' => 999999, 'itemtype' => 'node', 'itemstableid' => 'node_a', 'sortorder' => 0,
+        ]);
+        $result = (new data_integrity())->get_result();
+        $this->assertSame(result::WARNING, $result->get_status());
+        $this->assertStringContainsString('vimipad_membership', $result->get_details());
+
+        // A subplugin whose files are there and whose installation is not.
+        $DB->delete_records('config_plugins', ['plugin' => 'vimipadform_tree', 'name' => 'version']);
+        \cache_helper::purge_all();
+        \core_plugin_manager::reset_caches();
+        $result = (new subplugins())->get_result();
+        $this->assertSame(result::WARNING, $result->get_status());
+        $this->assertStringContainsString('vimipadform_tree', $result->get_details());
+        \core_plugin_manager::reset_caches();
+
+        // Counting is all this one does with the database, so a database that counts is enough.
+        $real = $DB;
+        $DB = new class {
+            /**
+             * More rows than the budget allows.
+             *
+             * @param string $table The table.
+             * @return int
+             */
+            public function count_records(string $table): int {
+                return $table === 'vimipad_operation' ? 5000001 : 0;
+            }
+        };
+        try {
+            $result = (new history_size())->get_result();
+        } finally {
+            $DB = $real;
+        }
+        $this->assertSame(result::WARNING, $result->get_status());
+        $this->assertStringContainsString('5000001', $result->get_details());
+    }
 }

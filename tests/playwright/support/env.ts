@@ -38,6 +38,18 @@ export interface VimipadEnv {
     /** The seeded course id and name, for the teacher create-activity story. */
     courseId: string;
     courseName: string;
+    /** The activity graded in the submission story. */
+    gradedPath: string;
+    /** The group activity the support stories work in. */
+    groupPath: string;
+    /** The group activity the import stories work in. */
+    groupImportPath: string;
+    /** The ids of the seeded groups. */
+    groups: {A: string; B: string; C: string};
+    /** May look at every group, without any grading right. */
+    tutorViewer: TestUser;
+    /** May also change every group, without any grading right. */
+    tutorHelper: TestUser;
     /** The site administrator, for the admin stories. */
     admin: TestUser;
     /** Path to the flowchart fixture, if seeded. */
@@ -90,6 +102,12 @@ export function readEnv(): VimipadEnv {
         flowPath: process.env.VIMIPAD_FLOW_PATH ?? '',
         fishbonePath: process.env.VIMIPAD_FISHBONE_PATH ?? '',
         stockflowPath: process.env.VIMIPAD_STOCKFLOW_PATH ?? '',
+        gradedPath: need('VIMIPAD_GRADED_PATH'),
+        groupPath: need('VIMIPAD_GROUP_PATH'),
+        groupImportPath: need('VIMIPAD_GROUPIMPORT_PATH'),
+        groups: {A: need('VIMIPAD_GROUP_A'), B: need('VIMIPAD_GROUP_B'), C: need('VIMIPAD_GROUP_C')},
+        tutorViewer: {username: 'vimi_viewer', password: need('VIMIPAD_TUTOR_PASS'), fullname: 'Tom Viewer'},
+        tutorHelper: {username: 'vimi_helper', password: need('VIMIPAD_TUTOR_PASS'), fullname: 'Tom Helper'},
         courseId: process.env.VIMIPAD_COURSE_ID ?? '',
         courseName: process.env.VIMIPAD_COURSE_NAME ?? 'ViMi Pad collaboration',
         admin: {

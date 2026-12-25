@@ -190,4 +190,51 @@ final class layout_service_test extends \advanced_testcase {
         $this->assertFalse($none['changed']);
         $this->assertSame(0, $none['revision']);
     }
+
+    /**
+     * A patch goes into whatever is stored, be it broken, empty or without places; a
+     * patch that is no layout changes nothing.
+     *
+     * @return void
+     */
+    public function test_merge_into_anything(): void {
+        $merge = new \ReflectionMethod(layout_service::class, 'merge_layout');
+        $patch = '{"v":1,"pos":{"a":{"x":5,"y":5}},"size":{"a":{"w":9,"h":9}}}';
+        foreach (
+            [
+                ['broken', $patch, $patch],
+                ['{"v":1}', $patch, $patch],
+                ['{"v":1,"pos":"x","size":"y"}', $patch, $patch],
+                ['{"pos":{"a":{"x":1,"y":1},"b":{"x":2,"y":2}}}', '{"pos":{"a":{"x":5,"y":5}}}',
+                    '{"v":1,"pos":{"a":{"x":5,"y":5},"b":{"x":2,"y":2}}}'],
+                ['{"v":1,"pos":{"b":{"x":2,"y":2}}}', 'broken', '{"v":1,"pos":{"b":{"x":2,"y":2}}}'],
+                ['{"v":1,"pos":{"b":{"x":2,"y":2}}}', '{}', '{"v":1,"pos":{"b":{"x":2,"y":2}}}'],
+            ] as [$stored, $change, $expected]
+        ) {
+            $this->assertEquals(json_decode($expected, true), json_decode($merge->invoke(null, $stored, $change), true));
+        }
+    }
+
+    /**
+     * A pinned element gets its stored place back, however the new layout looks.
+     *
+     * @return void
+     */
+    public function test_pins_hold_in_any_layout(): void {
+        $pin = new \ReflectionMethod(layout_service::class, 'pin_positions');
+        $stored = '{"v":1,"pos":{"a":{"x":1,"y":1}},"size":{"a":{"w":9,"h":9}}}';
+        foreach (
+            [
+                ['{}', $stored, '{"pos":{"a":{"x":1,"y":1}},"size":{"a":{"w":9,"h":9}}}'],
+                ['{"pos":"x","size":"y"}', $stored, '{"pos":{"a":{"x":1,"y":1}},"size":{"a":{"w":9,"h":9}}}'],
+                ['{"pos":{"a":{"x":5,"y":5},"b":{"x":6,"y":6}}}', '{"pos":{"a":{"x":1,"y":1}}}',
+                    '{"pos":{"a":{"x":1,"y":1},"b":{"x":6,"y":6}}}'],
+                ['{"pos":{"a":{"x":5,"y":5}}}', '', '{"pos":{"a":{"x":5,"y":5}}}'],
+                ['{"pos":{"a":{"x":5,"y":5}}}', 'broken', '{"pos":{"a":{"x":5,"y":5}}}'],
+            ] as [$new, $before, $expected]
+        ) {
+            $this->assertEquals(json_decode($expected, true), json_decode($pin->invoke(null, $new, $before, ['a', 'gone']), true));
+        }
+        $this->assertSame('broken', $pin->invoke(null, 'broken', $stored, ['a']));
+    }
 }

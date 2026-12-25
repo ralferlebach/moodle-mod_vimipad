@@ -229,4 +229,38 @@ final class assess_service_test extends \advanced_testcase {
         $this->assertArrayHasKey('structure', $results);
         $this->assertArrayHasKey('reference', $results);
     }
+
+    /**
+     * Where there is nothing to compare, or nobody to do it, there is no score.
+     *
+     * @return void
+     */
+    public function test_no_score(): void {
+        global $DB;
+        $this->resetAfterTest();
+        [$instance, $wsid] = $this->setup_activity();
+        $service = new assess_service();
+        $map = $this->snapshot($wsid, ['Plant'], []);
+        $instance->referencemapjson = $DB->get_field('vimipad_snapshot', 'snapshotjson', ['id' => $map]);
+        $this->assertEqualsWithDelta(1.0, $service->score($instance, $map)->score, 0.0001);
+
+        $this->assertNull($service->score($instance, $map, 'magic'));
+        $this->assertNull($service->score($instance, 999999));
+        $instance->activescorers = 'structure';
+        $this->assertNull($service->score($instance, $map));
+        $this->assertSame(['structure'], array_keys($service->score_all($instance, $map)));
+        $instance->activescorers = '';
+        $this->assertSame([], $service->score_all($instance, 999999));
+
+        $instance->referencemapjson = 'broken';
+        $this->assertNull($service->score($instance, $map));
+        $this->assertNull($service->reference_submission($instance));
+        $DB->set_field('vimipad_snapshot', 'snapshotjson', 'broken', ['id' => $map]);
+        $this->assertNull($service->submission_from_snapshot($map));
+
+        // A scorer for trees has no word on other maps.
+        $instance->referencemapjson = '{"profile":"stockflow","nodes":[]}';
+        $DB->set_field('vimipad_snapshot', 'snapshotjson', '{"profile":"stockflow","nodes":[]}', ['id' => $map]);
+        $this->assertNull($service->score($instance, $map, 'tree'));
+    }
 }

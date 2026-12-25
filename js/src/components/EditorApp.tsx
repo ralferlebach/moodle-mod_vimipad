@@ -41,9 +41,9 @@ import {CanvasView} from './CanvasView';
 import {JournalPanel} from './JournalPanel';
 import {RelationListView} from './RelationListView';
 import {FA, Icon} from '../canvas/icons';
-import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiNode, VimiRelation} from '../types';
+import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
 import {decodeLayout, encodeLayout} from '../canvas/layout_codec';
-import {isGroupLocked} from '../canvas/element_lock';
+import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
 import {useConstraintHints} from '../hooks/use_constraint_hints';
 import {ConstraintBanner} from './ConstraintBanner';
@@ -76,13 +76,34 @@ function nodeCreateSpec(node: VimiNode): OpSpec {
  * @returns The relation_create op spec.
  */
 function relationCreateSpec(rel: VimiRelation): OpSpec {
-    return {
-        type: 'relation_create',
-        payload: {
-            stableid: rel.stableid, sourceid: rel.sourceid, targetid: rel.targetid,
-            type: rel.type, label: rel.label, direction: rel.direction,
-        },
+    const payload: Record<string, unknown> = {
+        stableid: rel.stableid, sourceid: rel.sourceid, targetid: rel.targetid,
+        type: rel.type, label: rel.label, direction: rel.direction,
     };
+    if (rel.metadatajson) {
+        payload.metadatajson = rel.metadatajson;
+    }
+    return {type: 'relation_create', payload};
+}
+
+/**
+ * Operation that recreates a container (used to undo a deletion).
+ *
+ * Everything the container carried has to come back: without its label and its
+ * metadata the restored box lost its name, its style and its template locks.
+ *
+ * @param container The container to reconstruct.
+ * @returns The container_create op spec.
+ */
+function containerCreateSpec(container: VimiContainer): OpSpec {
+    const payload: Record<string, unknown> = {
+        stableid: container.stableid, type: container.type, label: container.label,
+        geometryjson: container.geometryjson ?? '',
+    };
+    if (container.metadatajson) {
+        payload.metadatajson = container.metadatajson;
+    }
+    return {type: 'container_create', payload};
 }
 
 interface Props {
@@ -102,6 +123,8 @@ interface Props {
     embedded?: boolean;
     /** Show an in-editor Map/List toggle (read-only embeds). */
     showViewToggle?: boolean;
+    /** How many groups an import into all groups would reach; 0 if not allowed. */
+    importGroups?: number;
 }
 
 type ViewMode = 'canvas' | 'list' | 'tools';
@@ -120,7 +143,8 @@ const EMPTY: EditorState = {
  */
 export function EditorApp(props: Props): React.ReactElement {
     const {api, t, groupid = 0, initialView = 'canvas', targetUserid = 0, arrangeIterations,
-        arrangeShrink = true, embedded = false, showViewToggle = false} = props;
+        arrangeShrink = true, embedded = false, showViewToggle = false,
+        importGroups = 0} = props;
     const [state, dispatch] = useReducer(reduce, EMPTY);
     const [view, setView] = useState<ViewMode>(initialView);
     const [stored, setStored] = useState<LayoutMap>({});
@@ -202,6 +226,25 @@ export function EditorApp(props: Props): React.ReactElement {
 
     const importInputRef = useRef<HTMLInputElement>(null);
     const [importReplace, setImportReplace] = useState(false);
+    const [importAll, setImportAll] = useState(false);
+    // A document waiting for the confirmation that it may replace every group's
+    // map, and the note about the last import into all groups.
+    const [pendingImport, setPendingImport] = useState<string | null>(null);
+    const [importNote, setImportNote] = useState('');
+
+    const importIntoAll = useCallback(async (text: string): Promise<void> => {
+        setPendingImport(null);
+        setBusy(true);
+        try {
+            const result = await api.importMapAllGroups(text, importReplace ? 'replace' : 'append');
+            await load();
+            setImportNote(t('editor:importalldone').replace('{$a}', String(result.groups)));
+        } catch (e) {
+            setError((e as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    }, [api, importReplace, load, t]);
 
     const onImportFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -220,12 +263,21 @@ export function EditorApp(props: Props): React.ReactElement {
                 }
                 text = embedded;
             }
+            setImportNote('');
+            if (importAll && importGroups > 0) {
+                if (importReplace) {
+                    setPendingImport(text);
+                } else {
+                    await importIntoAll(text);
+                }
+                return;
+            }
             await api.importMap(stateRef.current.workspaceid, text, importReplace ? 'replace' : 'append');
             await load();
         } catch (e) {
             setError((e as Error).message);
         }
-    }, [api, load, importReplace, t]);
+    }, [api, load, importReplace, importAll, importGroups, importIntoAll, t]);
 
     // Feed operations polled from collaborators into the local state. Layout
     // changes travel on the separate layout channel and are reconciled below.
@@ -582,9 +634,7 @@ export function EditorApp(props: Props): React.ReactElement {
             () => dispatch({kind: 'deleteContainer', stableid}));
         if (res && existing) {
             pushHistory({
-                undo: [{type: 'container_create', payload: {
-                    stableid, type: existing.type, geometryjson: existing.geometryjson ?? '',
-                }}],
+                undo: [containerCreateSpec(existing)],
                 redo: [{type: 'container_delete', payload: {stableid}}],
             });
         }
@@ -943,15 +993,20 @@ export function EditorApp(props: Props): React.ReactElement {
         if (!src) {
             return;
         }
+        // A lock belongs to the template, not to a copy of it: who may not lift it
+        // could never delete the copy again.
+        const mayLock = state.canmanage === true || state.lockmodeforlearners === true;
+        const metadatajson = mayLock || !src.metadatajson
+            ? src.metadatajson ?? ''
+            : writeGroupLocks(src.metadatajson, {move: false, color: false, text: false});
         const res = await runOperation('node_create',
-            {type: src.type, label: src.label, metadatajson: src.metadatajson ?? ''},
+            {type: src.type, label: src.label, metadatajson},
             () => undefined);
         if (!res) {
             return;
         }
-        dispatch({kind: 'addNode', node: {
-            stableid: res.stableid, type: src.type, label: src.label, metadatajson: src.metadatajson,
-        }});
+        const copy = {stableid: res.stableid, type: src.type, label: src.label, metadatajson};
+        dispatch({kind: 'addNode', node: copy});
         // Offset the copy so it does not sit exactly on the original.
         const base = layout[stableid] ?? {x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2};
         const pos = clampToCanvas({x: base.x + 40, y: base.y + 40});
@@ -962,12 +1017,20 @@ export function EditorApp(props: Props): React.ReactElement {
         if (srcSize) {
             setSizes(nextSizes);
         }
+        pushHistory({
+            undo: [
+                {type: 'node_delete', payload: {stableid: res.stableid}},
+                {type: '__layout', payload: {positions: stored, sizes}},
+            ],
+            redo: [nodeCreateSpec(copy), {type: '__layout', payload: {positions: next, sizes: nextSizes}}],
+        });
         try {
             await api.saveLayout(state.workspaceid, encodeLayout(next, nextSizes));
         } catch (e) {
             setError((e as Error).message);
         }
-    }, [runOperation, state.nodes, state.workspaceid, api, layout, stored, sizes]);
+    }, [runOperation, state.nodes, state.workspaceid, state.canmanage, state.lockmodeforlearners, api, layout,
+        stored, sizes, pushHistory]);
 
     if (loading) {
         return <div className="vimipad-editor-loading">{t('editor:loading')}</div>;
@@ -1204,7 +1267,7 @@ export function EditorApp(props: Props): React.ReactElement {
                                 type="button"
                                 className="btn btn-outline-secondary btn-sm"
                                 onClick={() => importInputRef.current?.click()}
-                                disabled={state.locked === 1 || readonly}
+                                disabled={busy || readonly || (state.locked === 1 && !importAll)}
                             >
                                 {t('editor:import')}
                             </button>
@@ -1212,12 +1275,46 @@ export function EditorApp(props: Props): React.ReactElement {
                                 <input
                                     type="checkbox"
                                     checked={importReplace}
-                                    onChange={(e) => setImportReplace(e.target.checked)}
-                                    disabled={state.locked === 1 || readonly}
+                                    onChange={(e) => {
+                                        setImportReplace(e.target.checked);
+                                        setPendingImport(null);
+                                    }}
+                                    disabled={readonly || (state.locked === 1 && !importAll)}
                                 />{' '}
                                 {t('editor:importreplace')}
                             </label>
+                            {importGroups > 0 && !readonly && (
+                                <label className="vimipad-import-allgroups">
+                                    <input
+                                        type="checkbox"
+                                        checked={importAll}
+                                        onChange={(e) => {
+                                            setImportAll(e.target.checked);
+                                            setPendingImport(null);
+                                        }}
+                                    />{' '}
+                                    {t('editor:importallgroups')}
+                                </label>
+                            )}
                         </div>
+                        {pendingImport !== null && (
+                            <div className="alert alert-warning vimipad-import-confirm mt-2" role="alert">
+                                <p>{t('editor:importallreplaceconfirm').replace('{$a}', String(importGroups))}</p>
+                                <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => void importIntoAll(pendingImport)}
+                                >{t('editor:confirm')}</button>{' '}
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setPendingImport(null)}
+                                >{t('editor:cancel')}</button>
+                            </div>
+                        )}
+                        {importNote !== '' && (
+                            <div className="alert alert-success vimipad-import-done mt-2" role="status">{importNote}</div>
+                        )}
                         <p className="text-muted small mt-1">{t('editor:importhint')}</p>
                     </fieldset>
                 </div>

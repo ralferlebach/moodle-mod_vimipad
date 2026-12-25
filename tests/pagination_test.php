@@ -103,11 +103,12 @@ final class pagination_test extends \advanced_testcase {
         }
 
         $stats = new statistics_service();
-        $this->assertSame(7, $stats->count_instance_workspaces((int) $instance->id));
+        $scope = ['ws.vimipadid = :id', ['id' => $instance->id]];
+        $this->assertSame(7, $stats->count_workspaces($scope));
 
-        $page1 = $stats->instance_overview((int) $instance->id, 0, 3);
-        $page2 = $stats->instance_overview((int) $instance->id, 3, 3);
-        $page3 = $stats->instance_overview((int) $instance->id, 6, 3);
+        $page1 = $stats->instance_overview($scope, 0, 3);
+        $page2 = $stats->instance_overview($scope, 3, 3);
+        $page3 = $stats->instance_overview($scope, 6, 3);
         $this->assertCount(3, $page1);
         $this->assertCount(3, $page2);
         $this->assertCount(1, $page3);
@@ -120,6 +121,6 @@ final class pagination_test extends \advanced_testcase {
         $this->assertCount(7, array_unique($wsids), 'pages must not overlap');
 
         // Unlimited default keeps existing behaviour for other callers.
-        $this->assertCount(7, $stats->instance_overview((int) $instance->id));
+        $this->assertCount(7, $stats->instance_overview($scope));
     }
 }

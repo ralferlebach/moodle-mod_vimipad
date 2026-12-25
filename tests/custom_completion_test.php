@@ -239,4 +239,146 @@ final class custom_completion_test extends \advanced_testcase {
             (new custom_completion($cm, (int) $user->id))->get_state('completionminnodes')
         );
     }
+
+    /**
+     * The stored completion of a user.
+     *
+     * The rule tests above ask for the calculation. What a course page shows is
+     * the stored state, which has to be brought up to date by whoever acts.
+     *
+     * @param \stdClass $course The course.
+     * @param \stdClass $instance The activity instance.
+     * @param int $userid The user.
+     * @return int The stored completion state.
+     */
+    private function stored_state(\stdClass $course, \stdClass $instance, int $userid): int {
+        $cm = get_coursemodule_from_instance('vimipad', $instance->id);
+        return (int) (new \completion_info($course))->get_data($cm, false, $userid)->completionstate;
+    }
+
+    /**
+     * Grading completes the activity for the learner, and for everybody in a group.
+     */
+    public function test_grading_and_submitting_update_the_stored_completion(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course(['enablecompletion' => 1]);
+        $group = $gen->create_group(['courseid' => $course->id]);
+        $users = [];
+        foreach ([1, 2] as $number) {
+            $users[$number] = $gen->create_and_enrol($course, 'student');
+            $gen->create_group_member(['groupid' => $group->id, 'userid' => $users[$number]->id]);
+        }
+        foreach (['completionsubmit', 'completiongraded'] as $rule) {
+            $instance = $gen->create_module('vimipad', [
+                'course' => $course->id, 'collaborationmode' => 1, 'groupmode' => SEPARATEGROUPS, 'grade' => 100,
+                'completion' => COMPLETION_TRACKING_AUTOMATIC, $rule => 1,
+            ]);
+            $context = \context_module::instance($instance->cmid);
+            $workspaces = new \mod_vimipad\local\service\workspace_service();
+            $workspace = $workspaces->get_or_create_for_group($instance, (int) $group->id);
+            $result = (new \mod_vimipad\local\service\snapshot_service())
+                ->create_submission($instance, $workspace, $context, (int) $users[1]->id);
+
+            // User 2 did nothing: their state comes from what user 1 did.
+            $expected = $rule === 'completionsubmit' ? COMPLETION_COMPLETE : COMPLETION_INCOMPLETE;
+            foreach ($users as $user) {
+                $this->assertSame($expected, $this->stored_state($course, $instance, (int) $user->id), $rule);
+            }
+
+            (new \mod_vimipad\local\service\grading_service())->save_grade(
+                $instance,
+                $workspace,
+                (int) $result['snapshot']->id,
+                80.0,
+                'Fine',
+                FORMAT_PLAIN,
+                2
+            );
+            foreach ($users as $user) {
+                $this->assertSame(COMPLETION_COMPLETE, $this->stored_state($course, $instance, (int) $user->id), $rule);
+            }
+        }
+
+        // Reopening an ungraded submission withdraws the completion for everybody.
+        $instance = $gen->create_module('vimipad', [
+            'course' => $course->id, 'collaborationmode' => 1, 'groupmode' => SEPARATEGROUPS,
+            'completion' => COMPLETION_TRACKING_AUTOMATIC, 'completionsubmit' => 1,
+        ]);
+        $workspace = $workspaces->get_or_create_for_group($instance, (int) $group->id);
+        (new \mod_vimipad\local\service\snapshot_service())->create_submission(
+            $instance,
+            $workspace,
+            \context_module::instance($instance->cmid),
+            (int) $users[1]->id
+        );
+        $this->assertSame(COMPLETION_COMPLETE, $this->stored_state($course, $instance, (int) $users[2]->id));
+        $workspaces->reopen((int) $workspace->id);
+        $this->assertSame(COMPLETION_INCOMPLETE, $this->stored_state($course, $instance, (int) $users[2]->id));
+    }
+
+    /**
+     * Reaching the required number of concepts completes the activity at once.
+     */
+    public function test_adding_concepts_updates_the_stored_completion(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course(['enablecompletion' => 1]);
+        $instance = $gen->create_module('vimipad', [
+            'course' => $course->id, 'completion' => COMPLETION_TRACKING_AUTOMATIC,
+            'completionminnodesenabled' => 1, 'completionminnodes' => 2,
+        ]);
+        $student = $gen->create_and_enrol($course, 'student');
+        $this->setUser($student);
+        $state = \mod_vimipad\external\get_workspace::execute((int) $instance->cmid);
+        $expected = [COMPLETION_INCOMPLETE, COMPLETION_COMPLETE];
+        foreach ($expected as $revision => $completion) {
+            \mod_vimipad\external\apply_operation::execute(
+                (int) $instance->cmid,
+                $state['workspaceid'],
+                $revision,
+                'node_create',
+                json_encode(['type' => 'concept', 'label' => 'Concept ' . $revision])
+            );
+            $this->assertSame($completion, $this->stored_state($course, $instance, (int) $student->id));
+        }
+    }
+
+    /**
+     * A rule that is off, and one this activity does not know, complete nobody; the
+     * same goes for a user without any map to count, in every way of working together.
+     *
+     * @return void
+     */
+    public function test_nothing_completes_without_rule_or_map(): void {
+        global $DB;
+        $rules = ['completionsubmit', 'completionminnodes', 'completiongraded'];
+        $stranger = (int) $this->getDataGenerator()->create_user()->id;
+        foreach ([0, 1, 2] as $mode) {
+            $DB->set_field('vimipad', 'collaborationmode', $mode, ['id' => $this->instance->id]);
+            foreach ($rules as $rule) {
+                $DB->set_field('vimipad', $rule, 1, ['id' => $this->instance->id]);
+                $this->assertSame(COMPLETION_INCOMPLETE, (new custom_completion($this->cm, $stranger))->get_state($rule));
+            }
+        }
+        $DB->set_field('vimipad', 'collaborationmode', 0, ['id' => $this->instance->id]);
+        $this->add_node('node_a');
+        $DB->insert_record('vimipad_snapshot', (object) [
+            'workspaceid' => $this->workspaceid, 'revision' => 1, 'snapshotjson' => '{}', 'submittedby' => $this->userid,
+            'status' => \mod_vimipad\local\service\snapshot_service::STATUS_GRADED, 'timecreated' => 1,
+        ]);
+        foreach ($rules as $rule) {
+            $this->assertSame(COMPLETION_COMPLETE, $this->completion()->get_state($rule), $rule);
+            $DB->set_field('vimipad', $rule, 0, ['id' => $this->instance->id]);
+            $this->assertSame(COMPLETION_INCOMPLETE, $this->completion()->get_state($rule), $rule);
+        }
+        $this->assertSame($rules, custom_completion::get_defined_custom_rules());
+        $this->assertSame([], array_diff($rules, $this->completion()->get_sort_order()));
+        $this->assertSame($rules, array_keys($this->completion()->get_custom_rule_descriptions()));
+        $this->expectException(\coding_exception::class);
+        $this->completion()->get_state('completionbymagic');
+    }
 }

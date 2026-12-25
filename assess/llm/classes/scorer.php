@@ -17,11 +17,13 @@
 namespace vimipadassess_llm;
 
 use mod_vimipad\local\assess\matcher;
+use mod_vimipad\local\assess\prompt;
 use mod_vimipad\local\assess\prompt_scorer;
 use mod_vimipad\local\assess\result;
 use mod_vimipad\local\assess\scorer as base_scorer;
 use mod_vimipad\local\assess\submission;
 use mod_vimipad\local\assess\tuple_text;
+use mod_vimipad\local\policy\limits;
 
 /**
  * Scores a submission with a language model via Moodle's AI subsystem.
@@ -104,20 +106,26 @@ class scorer extends base_scorer implements prompt_scorer {
      * @return string
      */
     public function build_prompt(submission $submission, array $references): string {
-        $parts = [
-            get_string('prompt:intro', 'vimipadassess_llm'),
-            get_string('prompt:studentmap', 'vimipadassess_llm') . "\n" . tuple_text::render($submission),
-        ];
+        $material = [];
         if (!empty($references)) {
-            $parts[] = get_string('prompt:reference', 'vimipadassess_llm') . "\n"
-                . tuple_text::render(reset($references));
+            $material[get_string('prompt:reference', 'vimipadassess_llm')] = tuple_text::render(reset($references));
         }
-        $parts[] = get_string('prompt:instruction', 'vimipadassess_llm');
-        return implode("\n\n", $parts);
+        $material[get_string('prompt:studentmap', 'vimipadassess_llm')] = tuple_text::render($submission);
+        return prompt::build([
+            get_string('prompt:intro', 'vimipadassess_llm'),
+            get_string('prompt:instruction', 'vimipadassess_llm'),
+        ], $material, limits::MAX_AI_PROMPT);
     }
 
     /**
      * Interpret the model's reply into a result.
+     *
+     * The prompt asks for one line "SCORE: N" with a whole number from 0 to 100, and only
+     * such a line gives a score. "SCORE: 80/100" and "SCORE: 80%" say the same. Anything
+     * else means that there is no score: no such line, lines that differ, or one with
+     * anything but such a number. It is not guessed at, not cut to size and not taken
+     * for 0. The word counts wherever it stands, so a reply that quotes a score from the
+     * map next to its own is ambiguous.
      *
      * @param string $airesponse The raw model reply.
      * @param submission $submission The submission that was assessed.
@@ -125,21 +133,33 @@ class scorer extends base_scorer implements prompt_scorer {
      * @return result
      */
     public function interpret(string $airesponse, submission $submission, array $references): result {
-        $score = 0.0;
-        if (preg_match('/SCORE:\s*(\d{1,3})/i', $airesponse, $matches)) {
-            $score = min(100, max(0, (int) $matches[1])) / 100.0;
+        // Models like to print the line in bold.
+        $line = '/\bSCORE\b[ \t*_\x60]*[:=]([^\n]*)/iu';
+        preg_match_all($line, $airesponse, $matches);
+        $values = array_values(array_unique(array_map(
+            static fn(string $value): string => preg_replace('~\s*(/\s*100|%)$~', '', trim($value, " \t\r.*_\x60")),
+            $matches[1]
+        )));
+        if ($values === []) {
+            $reason = 'missing';
+        } else if (count($values) > 1) {
+            $reason = 'ambiguous';
+        } else if (!preg_match('/^\d{1,3}$/', $values[0]) || (int) $values[0] > 100) {
+            $reason = 'invalid';
+        } else {
+            $score = (int) $values[0] / 100.0;
+            $rationale = trim(preg_replace($line, '', $airesponse), " \t\r\n*_\x60#");
+            return new result(
+                $score,
+                ['ai' => $score],
+                self::emptybreakdown(),
+                self::emptybreakdown(),
+                ['rationale' => $rationale === '' ? trim($airesponse) : $rationale]
+            );
         }
-        $rationale = trim(preg_replace('/SCORE:\s*\d{1,3}/i', '', $airesponse, 1));
-        if ($rationale === '') {
-            $rationale = trim($airesponse);
-        }
-        return new result(
-            $score,
-            ['ai' => $score],
-            self::emptybreakdown(),
-            self::emptybreakdown(),
-            ['rationale' => $rationale],
-            false
+        return result::without_score(
+            get_string('ai:noscore' . $reason, 'mod_vimipad'),
+            ['rationale' => trim($airesponse)]
         );
     }
 

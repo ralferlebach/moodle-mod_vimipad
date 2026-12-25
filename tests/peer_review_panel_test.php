@@ -17,132 +17,186 @@
 namespace mod_vimipad;
 
 use mod_vimipad\local\output\peer_review_panel;
-use mod_vimipad\local\service\peer_review_service;
 
 /**
- * Tests for the peer review panel, exercised the way view.php calls it.
- *
- * view.php resolves the course module with get_course_and_cm_from_cmid(), which
- * returns a cm_info. Rendering here with a real cm_info keeps parameter-type
- * mismatches out of the browser.
+ * Reviewing the map of somebody else: only the allocated one, and without a name.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\output\peer_review_panel
+ * @covers     \mod_vimipad\local\service\peer_review_service
  */
 final class peer_review_panel_test extends \advanced_testcase {
+    /** @var \stdClass The activity. */
+    private \stdClass $instance;
+
+    /** @var \context_module Its context. */
+    private \context_module $context;
+
+    /** @var \stdClass[] Author, reviewer and somebody else. */
+    private array $users;
+
+    /** @var \stdClass The review. */
+    private \stdClass $review;
+
+    protected function tearDown(): void {
+        unset($_SERVER['REQUEST_METHOD']);
+        $_POST = [];
+        $_GET = [];
+        parent::tearDown();
+    }
+
     /**
-     * Create an activity with peer review on, two submissions and allocations.
-     *
-     * @return array{0: \cm_info, 1: \stdClass, 2: \context_module, 3: \stdClass}
+     * One submission, given to one reviewer.
      */
-    private function setup_peer_activity(): array {
-        global $DB;
-
-        $course = $this->getDataGenerator()->create_course();
-        $module = $this->getDataGenerator()->create_module('vimipad', [
-            'course' => $course->id, 'peerreviewmode' => 1, 'peerreviewcount' => 1,
+    private function prepare(): void {
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $this->instance = $gen->create_module('vimipad', ['course' => $course->id, 'peerreviewmode' => 1]);
+        $this->context = \context_module::instance($this->instance->cmid);
+        foreach (['Author', 'Reviewer', 'Other'] as $name) {
+            $this->users[$name] = $gen->create_and_enrol($course, 'student', ['firstname' => $name, 'lastname' => 'Smith']);
+        }
+        $maps = $gen->get_plugin_generator('mod_vimipad');
+        $workspace = $maps->create_workspace($this->instance, (int) $this->users['Author']->id, [
+            ['stableid' => 'node_aaaaaaaaaaa1', 'label' => 'Rain <i>x</i>'],
+            ['stableid' => 'node_aaaaaaaaaaa2', 'label' => 'River'],
         ]);
-        $generator = $this->getDataGenerator()->get_plugin_generator('mod_vimipad');
+        $maps->create_relation($workspace, [
+            'stableid' => 'rel_aaaaaaaaaaa1', 'sourceid' => 'node_aaaaaaaaaaa1', 'targetid' => 'node_aaaaaaaaaaa2',
+            'label' => 'feeds',
+        ]);
+        $this->setUser($this->users['Author']);
+        $result = (new \mod_vimipad\local\service\snapshot_service())
+            ->create_submission($this->instance, $workspace, $this->context, (int) $this->users['Author']->id);
+        $this->review = $maps->create_peer_review($result['snapshot'], (int) $this->users['Reviewer']->id);
+    }
 
-        $students = [];
-        foreach ([1, 2] as $index) {
-            $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
-            $generator->create_workspace($module, (int) $student->id, [
-                ['stableid' => 'node_' . sprintf('%012x', $index), 'label' => 'Concept ' . $index],
-            ], true);
-            $students[] = $student;
+    /**
+     * Sends the form of the review.
+     *
+     * @param string $who The sender.
+     * @param array $fields What to send besides the usual.
+     * @param string $method The request method.
+     * @return bool Whether something was done: the page is left afterwards.
+     */
+    private function send(string $who, array $fields = [], string $method = 'POST'): bool {
+        $this->setUser($this->users[$who]);
+        $_SERVER['REQUEST_METHOD'] = $method;
+        $_POST = $fields + [
+            'savereview' => 1, 'reviewid' => $this->review->id, 'peerscore' => '70', 'peercomment' => 'Good',
+            'sesskey' => sesskey(),
+        ];
+        [, $cm] = get_course_and_cm_from_cmid($this->instance->cmid, 'vimipad');
+        try {
+            peer_review_panel::handle_action($cm, $this->context, $this->instance, (int) $this->users[$who]->id);
+        } catch (\moodle_exception $error) {
+            // This is how PHPUnit sees a redirect.
+            if ($error->errorcode === 'redirecterrordetected') {
+                return true;
+            }
+            throw $error;
+        }
+        return false;
+    }
+
+    /**
+     * The tab as somebody sees it.
+     *
+     * @param string $who The reader.
+     * @param int $reviewid The review to open, or 0 for the list.
+     * @return string
+     */
+    private function page(string $who, int $reviewid = 0): string {
+        $this->setUser($this->users[$who]);
+        $_POST = [];
+        $_GET = ['reviewid' => $reviewid];
+        [, $cm] = get_course_and_cm_from_cmid($this->instance->cmid, 'vimipad');
+        ob_start();
+        peer_review_panel::render($cm, $this->context, $this->instance, (int) $this->users[$who]->id);
+        return ob_get_clean();
+    }
+
+    /**
+     * The reviewer sees the map without its author, and nobody else sees it at all.
+     */
+    public function test_map_without_a_name(): void {
+        $this->prepare();
+        $id = (int) $this->review->id;
+        $list = $this->page('Reviewer');
+        $this->assertStringContainsString('reviewid=' . $id, $list);
+        $html = $this->page('Reviewer', $id);
+        $this->assertStringContainsString('Rain &lt;i&gt;x', $html);
+        $this->assertStringContainsString('feeds', $html);
+        $this->assertStringContainsString('peerscore', $html);
+        $this->assertStringNotContainsString('Author', $list . $html);
+
+        foreach (['Author', 'Other'] as $who) {
+            $html = $this->page($who, $id);
+            $this->assertStringNotContainsString('River', $html);
+            $this->assertStringContainsString(get_string('peerreviewnone', 'mod_vimipad'), $html);
         }
 
-        $instance = $DB->get_record('vimipad', ['id' => $module->id], '*', MUST_EXIST);
-        (new peer_review_service())->allocate($instance);
-
-        [, $cm] = get_course_and_cm_from_cmid($module->cmid, 'vimipad');
-        $context = \context_module::instance($cm->id);
-
-        return [$cm, $instance, $context, $students[0]];
+        // Switched off, or without the right, there is nothing to see.
+        $roles = array_keys(get_archetype_roles('student'));
+        assign_capability('mod/vimipad:peerreview', CAP_PROHIBIT, reset($roles), $this->context->id, true);
+        $this->assertStringNotContainsString('River', $this->page('Reviewer', $id));
+        $this->instance->peerreviewmode = 0;
+        $this->assertStringContainsString(get_string('peerreviewdisabled', 'mod_vimipad'), $this->page('Reviewer', $id));
     }
 
     /**
-     * A reviewer's list of allocated submissions renders without error.
-     *
-     * @return void
+     * Only the reviewer can hand in the review, and only through the form.
      */
-    public function test_render_list_with_cm_info(): void {
-        global $PAGE, $DB;
-
-        $this->resetAfterTest();
-        [$cm, $instance, $context] = $this->setup_peer_activity();
-
-        $allocation = $DB->get_record_sql('SELECT * FROM {vimipad_peerreview} ORDER BY id ASC', [], IGNORE_MULTIPLE);
-        $this->setUser($allocation->reviewerid);
-        $PAGE->set_url('/mod/vimipad/view.php', ['id' => $cm->id]);
-        $PAGE->set_context($context);
-
-        ob_start();
-        peer_review_panel::render($cm, $context, $instance, (int) $allocation->reviewerid);
-        $output = ob_get_clean();
-
-        $this->assertNotEmpty($output);
-        $this->assertInstanceOf(\cm_info::class, $cm);
-    }
-
-    /**
-     * A user with no allocations still gets a rendered (empty) panel.
-     *
-     * @return void
-     */
-    public function test_render_without_allocations(): void {
-        global $PAGE;
-
-        $this->resetAfterTest();
-        [$cm, $instance, $context] = $this->setup_peer_activity();
-
-        $outsider = $this->getDataGenerator()->create_user();
-        $this->setUser($outsider);
-        $PAGE->set_url('/mod/vimipad/view.php', ['id' => $cm->id]);
-        $PAGE->set_context($context);
-
-        ob_start();
-        peer_review_panel::render($cm, $context, $instance, (int) $outsider->id);
-        $output = ob_get_clean();
-
-        $this->assertNotEmpty($output);
-    }
-
-    /**
-     * The detail URL accepts a cm_info and carries the review id.
-     *
-     * @return void
-     */
-    public function test_detail_url(): void {
-        $this->resetAfterTest();
-        [$cm] = $this->setup_peer_activity();
-
-        $url = peer_review_panel::detail_url($cm, 7)->out(false);
-
-        $this->assertStringContainsString('id=' . $cm->id, $url);
-        $this->assertStringContainsString('7', $url);
-    }
-
-    /**
-     * Handling with no action parameters leaves the review untouched.
-     *
-     * @return void
-     */
-    public function test_handle_action_without_action_is_noop(): void {
+    public function test_saving(): void {
         global $DB;
+        $this->prepare();
+        $stored = fn() => $DB->get_record('vimipad_peerreview', ['id' => $this->review->id]);
+        $before = $stored();
+        $this->assertFalse($this->send('Reviewer', [], 'GET'));
+        $this->assertFalse($this->send('Reviewer', ['sesskey' => 'wrong']));
+        foreach (['Author', 'Other'] as $who) {
+            try {
+                $this->send($who);
+                $this->fail('Got through: ' . $who);
+            } catch (\moodle_exception $refused) {
+                $this->assertSame('error:notallocated', $refused->errorcode);
+            }
+        }
+        $this->assertEquals($before, $stored());
 
-        $this->resetAfterTest();
-        [$cm, $instance, $context] = $this->setup_peer_activity();
+        $this->assertTrue($this->send('Reviewer'));
+        $this->assertEqualsWithDelta(0.7, (float) $stored()->score, 0.001);
+        $this->assertSame('Good', $stored()->reviewcomment);
+        $this->assertStringContainsString(get_string('peerreviewdone', 'mod_vimipad'), $this->page('Reviewer'));
 
-        $allocation = $DB->get_record_sql('SELECT * FROM {vimipad_peerreview} ORDER BY id ASC', [], IGNORE_MULTIPLE);
-        $this->setUser($allocation->reviewerid);
+        // What is no number from 0 to 100 changes nothing, and none at all is not zero.
+        $before = $stored();
+        foreach (['250', '100.01', '-5', 'abc', '7 of 10', '1e999', 'NAN', '0b1'] as $sent) {
+            $this->assertTrue($this->send('Reviewer', ['peerscore' => $sent, 'peercomment' => 'Lost?']));
+            $this->assertEquals($before, $stored(), $sent);
+        }
+        foreach (['0' => 0.0, '100' => 1.0, '62.5' => 0.625] as $sent => $score) {
+            $this->assertTrue($this->send('Reviewer', ['peerscore' => (string) $sent]));
+            $this->assertEqualsWithDelta($score, (float) $stored()->score, 0.001);
+        }
+        $this->assertTrue($this->send('Reviewer', ['peerscore' => '']));
+        $this->assertNull($stored()->score);
+    }
 
-        peer_review_panel::handle_action($cm, $context, $instance, (int) $allocation->reviewerid);
-
-        $after = $DB->get_record('vimipad_peerreview', ['id' => $allocation->id], '*', MUST_EXIST);
-        $this->assertSame((int) $allocation->status, (int) $after->status);
+    /**
+     * With a reference the reviewer gets a hint how close the map comes.
+     */
+    public function test_guidance(): void {
+        global $DB;
+        $this->prepare();
+        $snapshot = $DB->get_record('vimipad_snapshot', ['id' => $this->review->snapshotid]);
+        $DB->set_field('vimipad', 'referencemapjson', $snapshot->snapshotjson, ['id' => $this->instance->id]);
+        $this->instance->referencemapjson = $snapshot->snapshotjson;
+        $html = $this->page('Reviewer', (int) $this->review->id);
+        $this->assertStringContainsString(get_string('peerreviewguidance', 'mod_vimipad'), $html);
+        $this->assertMatchesRegularExpression('~: 100%~', $html);
     }
 }

@@ -25,11 +25,13 @@ on:
         description: 'Optional: a different tag, branch or commit. Empty = the ref selected above.'
         required: false
         default: ''
+      rehearsal:
+        description: 'Ask for the same checks as a release does. Publishes nothing.'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  actions: write
-  checks: read
+  contents: read
 
 concurrency:
   group: release-artefact-${{ github.ref }}
@@ -39,7 +41,11 @@ jobs:
   artefact:
     name: Build and validate the release ZIP
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      sha256: ${{ steps.zip.outputs.sha256 }}
       name: ${{ steps.zip.outputs.name }}
       internid: ${{ steps.intern.outputs.artifact-id }}
       release: ${{ steps.version.outputs.release }}
@@ -48,16 +54,18 @@ jobs:
 
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
           fetch-depth: 0
 
       - name: Move to the ref this release is built from
         id: ref
+        env:
+          ref: ${{ github.event.inputs.ref || github.ref }}
         run: |
           cd plugin
-          ref="${{ github.event.inputs.ref || github.ref }}"
           if ! resolved=$(git rev-parse --verify --quiet "${ref}^{commit}"); then
             echo "'$ref' laesst sich in diesem Repository nicht aufloesen."
             git tag --list | tail -10
@@ -67,44 +75,35 @@ jobs:
           echo "Gebaut wird aus $resolved"
           echo "resolved=$resolved" >> "$GITHUB_OUTPUT"
 
-      - name: Refuse to publish a commit the pipeline never passed
-        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+      # The commit that was tested must be the commit that is archived, and it must
+      # have passed the very checks listed in .github/release-requirements.json.
+      # Another green check, or a skipped one, does not count.
+      - name: Refuse to publish a commit that is not fully qualified
+        id: guard
+        if: ${{ startsWith(github.ref, 'refs/tags/') || inputs.rehearsal }}
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.ref.outputs.resolved }}
+          REHEARSAL: ${{ inputs.rehearsal && !startsWith(github.ref, 'refs/tags/') }}
         run: |
-          # The commit that was tested must be the commit that was tagged. Only
-          # conclusions count, so a run still in progress is not a pass; this
-          # job is excluded, or it would wait for itself.
-          sha="${{ github.sha }}"
-          runs=$(gh api --paginate \
-            "repos/${{ github.repository }}/commits/$sha/check-runs" \
-            --jq '.check_runs[] | select(.name != "${{ github.job }}") | [.name, .status, (.conclusion // "pending")] | @tsv')
-          if [ -z "$runs" ]; then
-            echo "Fuer diesen Commit gibt es keine Check-Runs - nicht veroeffentlichen."
-            exit 1
+          options=()
+          if [ "$REHEARSAL" = true ]; then
+            options=(--rehearsal)
+          else
+            test "$COMMIT" = "$GITHUB_SHA"
           fi
-          echo "$runs" | while IFS=$'\t' read -r name status conclusion; do
-            printf '  %-40s %-12s %s\n' "$name" "$status" "$conclusion"
-          done
-          bad=$(echo "$runs" | awk -F'\t' '
-            $2 != "completed" { print; next }
-            $3 != "success" && $3 != "neutral" && $3 != "skipped" { print }
-          ')
-          if [ -n "$bad" ]; then
-            echo "Nicht abgeschlossene oder fehlgeschlagene Laeufe:"
-            echo "$bad"
-            exit 1
-          fi
-          echo "Alle Check-Runs auf $sha sind abgeschlossen und gruen."
+          python3 plugin/.github/scripts/release_guard.py "$GITHUB_REPOSITORY" "$COMMIT" \
+            plugin/.github/release-requirements.json "${options[@]}" --output "$GITHUB_OUTPUT"
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.3'
           coverage: none
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        # v4.4.0. No cache is used or written here.
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # zizmor: ignore[cache-poisoning]
         with:
           node-version: 22
 
@@ -187,7 +186,7 @@ jobs:
           # the one GitHub generates for a tag contain the same files.
           mkdir -p dist
           git -C plugin archive --format=tar --prefix=vimipad/ HEAD | tar -x -C dist
-          for junk in node_modules tests/playwright/node_modules; do
+          for junk in node_modules tests/playwright tests/load tools; do
             if [ -e "dist/vimipad/$junk" ]; then
               echo "Unerwartet im Archiv: $junk"
               exit 1
@@ -196,6 +195,7 @@ jobs:
           name="moodle-mod_vimipad-${{ steps.version.outputs.release }}-${{ steps.version.outputs.version }}.zip"
           (cd dist && zip -qr "../$name" vimipad)
           sha256sum "$name" | tee "$name.sha256"
+          echo "sha256=$(cut -d' ' -f1 < "$name.sha256")" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
           unzip -l "$name" | tail -2
 
@@ -208,7 +208,7 @@ jobs:
             echo "Das Archiv enthaelt Sprachpakete ausser Englisch."
             exit 1
           fi
-          if unzip -l "${{ steps.zip.outputs.name }}" | grep -E 'node_modules|/\.git/|tests/playwright/'; then
+          if unzip -Z1 "${{ steps.zip.outputs.name }}" | grep -E 'node_modules|/\.git|/\.github/|tests/(playwright|load|js)/|js/tests/|/tools/|/coverage/|\.log$|\.env$|\.sql$|\.zip$|/config\.php$'; then
             echo "Das Archiv enthaelt Artefakte, die nicht ausgeliefert werden duerfen."
             exit 1
           fi
@@ -228,6 +228,7 @@ jobs:
 
       - name: Refuse to publish without the files a site needs at runtime
         run: |
+          unzip -Z1 "${{ steps.zip.outputs.name }}" > files.txt
           missing=""
           for path in \
             vimipad/version.php \
@@ -237,7 +238,7 @@ jobs:
             vimipad/amd/build/init.min.js \
             vimipad/amd/build/editor_lazy.min.js
           do
-            if ! unzip -l "${{ steps.zip.outputs.name }}" | grep -qF " $path"; then
+            if ! grep -qxF "$path" files.txt; then
               missing="$missing $path"
             fi
           done
@@ -253,7 +254,7 @@ jobs:
           release="${{ steps.version.outputs.release }}"
           maturity="${{ steps.version.outputs.maturity }}"
           case "$release" in
-            *RC*|*beta*|*alpha*) echo "Vorabversion ($release)."; exit 0 ;;
+            *RC*|*beta*|*alpha*|*dev*) echo "Vorabversion ($release)."; exit 0 ;;
           esac
           if [ "$maturity" != "200" ]; then
             echo "Release '$release' ist kein Vorabrelease, version.php meldet aber maturity $maturity statt 200."
@@ -263,7 +264,7 @@ jobs:
 
       - name: Keep the artefact for the install check
         id: intern
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: intern-pruefpaket
           path: |
@@ -308,7 +309,7 @@ jobs:
 
     steps:
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
           php-version: '8.3'
           extensions: pgsql, zip, gd, intl, xmlrpc, soap
@@ -316,23 +317,27 @@ jobs:
           coverage: none
 
       - name: Check out Moodle
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: moodle/moodle
           ref: MOODLE_405_STABLE
           path: moodle
 
       - name: Download the release ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: intern-pruefpaket
           path: artefact
 
       - name: Confirm the checksum before trusting the archive
+        env:
+          EXPECTED: ${{ needs.artefact.outputs.sha256 }}
         run: |
           cd artefact
           name=$(ls ./*.zip)
           sha256sum -c "$name.sha256"
+          test "$(sha256sum "$name" | cut -d' ' -f1)" = "$EXPECTED"
 
       - name: Unpack the ZIP into Moodle, as a site administrator would
         run: |
@@ -381,24 +386,33 @@ jobs:
     name: Publish the release
     needs: [artefact, install]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
     steps:
       - name: Download the release ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: intern-pruefpaket
+
+      - name: Confirm this is the archive that was installed
+        env:
+          NAME: ${{ needs.artefact.outputs.name }}
+          EXPECTED: ${{ needs.artefact.outputs.sha256 }}
+        run: test "$(sha256sum "$NAME" | cut -d' ' -f1)" = "$EXPECTED"
 
       # archive: false uploads each file as itself. Without it GitHub wraps the
       # plugin ZIP in a second ZIP - the nested archive browsers flagged as
       # malware. The input needs upload-artifact v7.
       - name: Offer the plugin package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ needs.artefact.outputs.name }}
           archive: false
           retention-days: 30
 
       - name: Offer its checksum
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ needs.artefact.outputs.name }}.sha256
           archive: false
@@ -416,12 +430,12 @@ jobs:
 
       - name: Publish the release
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             ${{ needs.artefact.outputs.name }}
             ${{ needs.artefact.outputs.name }}.sha256
-          prerelease: ${{ contains(needs.artefact.outputs.release, 'RC') || contains(needs.artefact.outputs.release, 'beta') }}
+          prerelease: ${{ contains(needs.artefact.outputs.release, 'RC') || contains(needs.artefact.outputs.release, 'beta') || contains(needs.artefact.outputs.release, 'alpha') || contains(needs.artefact.outputs.release, 'dev') }}
           body: |
             **mod_vimipad ${{ needs.artefact.outputs.release }}** - build `${{ needs.artefact.outputs.version }}`
 
@@ -429,7 +443,7 @@ jobs:
             |---|---|
             | Commit | `${{ github.sha }}` |
             | Moodle | 4.5 LTS bis 5.3 |
-            | PHP | 8.1 bis 8.3 (Moodle 5.3: 8.3) |
+            | PHP | getestet mit 8.2 und 8.3 (ab Moodle 5.2: 8.3) |
             | Reifegrad | `${{ needs.artefact.outputs.maturity }}` (200 = MATURITY_STABLE) |
             | Pruefsumme | SHA-256, als eigene Datei beigelegt |
 

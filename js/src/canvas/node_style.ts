@@ -28,6 +28,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+import {readGroupLocks} from './element_lock';
 import {ALL_SHAPES, NodeShape} from './shape_catalog';
 
 /** A universal font family choice, applied to a text selection. */
@@ -210,9 +211,50 @@ export function parseNodeStyle(metadatajson: string | undefined): NodeStyle {
     return style;
 }
 
+/** The metadata keys that make up the style; every other key belongs to someone else. */
+const STYLE_KEYS = ['shape', 'fill', 'systemtype', 'text'];
+
+/**
+ * Put a style into metadata JSON, leaving everything that is not style alone.
+ *
+ * The same metadata carries the template locks. Writing the style alone used to
+ * drop them, so picking a colour silently unlocked the element.
+ *
+ * @param metadatajson The current metadata JSON, or undefined.
+ * @param style The complete style.
+ * @returns The new metadata JSON.
+ */
+function putStyle(metadatajson: string | undefined, style: NodeStyle): string {
+    let current: Record<string, unknown> = {};
+    try {
+        const raw: unknown = JSON.parse(metadatajson || '{}');
+        current = raw && typeof raw === 'object' && !Array.isArray(raw) ? {...raw} : {};
+    } catch {
+        // Unreadable metadata holds nothing worth keeping.
+    }
+    STYLE_KEYS.forEach(key => { delete current[key]; });
+    return JSON.stringify({...JSON.parse(serialiseNodeStyle(style)), ...current});
+}
+
+/**
+ * Take the style back to the default, except for what a template lock protects.
+ *
+ * @param metadatajson The current metadata JSON, or undefined.
+ * @returns The new metadata JSON.
+ */
+export function withoutNodeStyle(metadatajson: string | undefined): string {
+    const style = parseNodeStyle(metadatajson);
+    const locks = readGroupLocks(metadatajson);
+    return putStyle(metadatajson, {
+        ...(locks.move && {shape: style.shape}),
+        ...(locks.color && {fill: style.fill}),
+        ...(locks.text && {text: style.text, systemtype: style.systemtype}),
+    });
+}
+
 /**
  * Merge a partial style change onto a node's existing metadatajson and return
- * the new metadatajson string. Only known, valid fields survive.
+ * the new metadatajson string. Of the style, only known, valid fields survive.
  *
  * @param metadatajson The node's current metadata JSON, or undefined.
  * @param change The style fields to set; a field set to undefined is removed.
@@ -232,7 +274,7 @@ export function withNodeStyle(metadatajson: string | undefined, change: NodeStyl
     if ('text' in change) {
         merged.text = {...merged.text, ...change.text};
     }
-    return serialiseNodeStyle(merged);
+    return putStyle(metadatajson, merged);
 }
 
 /**

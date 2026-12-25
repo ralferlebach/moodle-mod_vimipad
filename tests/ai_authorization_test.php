@@ -32,6 +32,7 @@ use mod_vimipad\local\service\assess_service;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\service\assess_service
  * @covers     \mod_vimipad\local\output\grading_panel
+ * @covers     \mod_vimipad\local\service\ai_feedback_service
  */
 final class ai_authorization_test extends \advanced_testcase {
     /**
@@ -213,5 +214,79 @@ final class ai_authorization_test extends \advanced_testcase {
 
         $this->expectException(\required_capability_exception::class);
         grading_panel::handle_action($cm, $course, $context, $instance, $snapshot, $workspace);
+    }
+
+    /**
+     * Whatever is missing, both ways to the AI are closed before anything is sent: the
+     * service is not even asked for.
+     */
+    public function test_nothing_is_sent_before_everything_is_allowed(): void {
+        global $DB;
+        $this->resetAfterTest();
+        if (!method_exists('\\core_ai\\manager', 'get_user_policy_status')) {
+            $this->markTestSkipped('core_ai policy API not present in this Moodle version.');
+        }
+        [$course, $instance, $context, $snapshotid] = $this->setup_activity();
+        [, , $foreigncontext, $foreignsnapshotid] = $this->setup_activity();
+        $teacherid = $this->enrol($course, 'editingteacher');
+        $assistantid = $this->enrol($course, 'teacher');
+        $newcomerid = $this->enrol($course, 'editingteacher');
+        foreach ([$teacherid, $assistantid] as $userid) {
+            \core_ai\manager::user_policy_accepted($userid, $context->id);
+        }
+        $manager = $this->getMockBuilder(\core_ai\manager::class)->disableOriginalConstructor()
+            ->onlyMethods(['process_action'])->getMock();
+        $manager->expects($this->never())->method('process_action');
+        \core\di::set(\core_ai\manager::class, $manager);
+
+        $off = clone $instance;
+        $off->aienabled = 0;
+        $cases = [
+            'no right' => ['nopermissions', $context, $instance, $snapshotid, $assistantid],
+            'policy' => ['ai:policyrequired', $context, $instance, $snapshotid, $newcomerid],
+            'switched off' => ['error:aiunavailable', $context, $off, $snapshotid, $teacherid],
+            'submission elsewhere' => ['invalidrecord', $context, $instance, $foreignsnapshotid, $teacherid],
+            'activity elsewhere' => ['nopermissions', $foreigncontext, $instance, $snapshotid, $teacherid],
+            'nothing' => ['invalidrecord', $context, $instance, 0, $teacherid],
+        ];
+        foreach ($cases as $name => [$expected, $in, $activity, $id, $userid]) {
+            $this->setUser($userid);
+            $ways = [
+                'score' => fn() => (new assess_service())->score_ai($in, $activity, $id, $userid),
+                'draft' => fn() => (new \mod_vimipad\local\service\ai_feedback_service())->generate_draft(
+                    $in,
+                    $activity,
+                    (object) ['id' => $id, 'snapshotjson' => '{}'],
+                    '',
+                    null,
+                    $userid
+                ),
+            ];
+            foreach ($ways as $way => $ask) {
+                try {
+                    $ask();
+                    $this->fail("$name: $way");
+                } catch (\moodle_exception $e) {
+                    $this->assertSame($expected, $e->errorcode, "$name: $way");
+                }
+            }
+        }
+        try {
+            $this->setUser($teacherid);
+            (new assess_service())->score_ai(\context_course::instance($course->id), $instance, $snapshotid, $teacherid);
+            $this->fail('Not an activity.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:aiunavailable', $e->errorcode);
+        }
+        // An administrator of both activities mixes them up.
+        $this->setAdminUser();
+        \core_ai\manager::user_policy_accepted((int) get_admin()->id, $context->id);
+        try {
+            (new assess_service())->score_ai($foreigncontext, $instance, $snapshotid, (int) get_admin()->id);
+            $this->fail('Two activities.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('invalidrecord', $e->errorcode);
+        }
+        $this->assertSame(0, $DB->count_records('vimipad_aifeedback'));
     }
 }

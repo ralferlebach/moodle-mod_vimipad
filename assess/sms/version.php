@@ -25,11 +25,11 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadassess_sms';
-$plugin->version   = 2026100600;
+$plugin->version   = 2026122401;
 $plugin->requires  = 2024100700;
-$plugin->maturity  = MATURITY_STABLE;
-$plugin->release   = '1.0.0';
+$plugin->maturity  = MATURITY_ALPHA;
+$plugin->release   = '1.1.0-dev';
 $plugin->dependencies = [
     // Depends on the stable assess (prompt_scorer) API frozen in 0.7.27.
-    'mod_vimipad' => 2026100600,
+    'mod_vimipad' => 2026122401,
 ];

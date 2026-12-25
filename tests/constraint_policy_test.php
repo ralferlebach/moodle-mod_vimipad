@@ -140,7 +140,7 @@ final class constraint_policy_test extends \advanced_testcase {
         global $DB;
 
         $course = $this->getDataGenerator()->create_course();
-        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $context = \context_module::instance($instance->cmid);
         $now = time();
         $wsid = (int) $DB->insert_record('vimipad_workspace', (object) [
@@ -155,9 +155,9 @@ final class constraint_policy_test extends \advanced_testcase {
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $wsid], '*', MUST_EXIST);
 
         // Inject a required concept the map does not contain.
-        $instance->requiredconcepts = 'Mitochondria';
+        $DB->set_field('vimipad', 'requiredconcepts', 'Mitochondria', ['id' => $instance->id]);
         try {
-            (new snapshot_service())->create_submission($instance, $workspace, $context, 1);
+            (new snapshot_service())->create_submission($instance, $workspace, $context, 2);
             $this->fail('Expected the submission to be blocked.');
         } catch (\moodle_exception $e) {
             $this->assertStringContainsString('constraintsnotmet', $e->errorcode);
@@ -170,7 +170,7 @@ final class constraint_policy_test extends \advanced_testcase {
             'contentformat' => FORMAT_HTML, 'createdby' => 1, 'modifiedby' => 1,
             'timecreated' => $now, 'timemodified' => $now, 'deleted' => 0,
         ]);
-        $result = (new snapshot_service())->create_submission($instance, $workspace, $context, 1);
+        $result = (new snapshot_service())->create_submission($instance, $workspace, $context, 2);
         $this->assertNotNull($result['snapshot']);
         $this->assertEquals(1, $DB->get_field('vimipad_workspace', 'locked', ['id' => $wsid]));
     }
@@ -208,6 +208,6 @@ final class constraint_policy_test extends \advanced_testcase {
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $wsid], '*', MUST_EXIST);
 
         $this->expectException(\moodle_exception::class);
-        (new snapshot_service())->create_submission($instance, $workspace, $context, 1);
+        (new snapshot_service())->create_submission($instance, $workspace, $context, 2);
     }
 }

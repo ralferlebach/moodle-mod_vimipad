@@ -112,11 +112,11 @@ final class external_returns_test extends \advanced_testcase {
         $status = external_api::clean_returnvalue(get_consensus_status::execute_returns(), $status);
         $this->assertIsArray($status);
 
-        $started = start_consensus::execute($cmid, $groupid);
+        $started = start_consensus::execute($cmid, $groupid, $status['statetoken']);
         $started = external_api::clean_returnvalue(start_consensus::execute_returns(), $started);
         $this->assertIsArray($started);
 
-        $confirmed = confirm_consensus::execute($cmid, $groupid);
+        $confirmed = confirm_consensus::execute($cmid, $groupid, $started['statetoken']);
         $confirmed = external_api::clean_returnvalue(confirm_consensus::execute_returns(), $confirmed);
         $this->assertIsArray($confirmed);
 
@@ -126,7 +126,7 @@ final class external_returns_test extends \advanced_testcase {
         $status = external_api::clean_returnvalue(get_consensus_status::execute_returns(), $status);
         $this->assertIsArray($status);
 
-        $cancelled = cancel_consensus::execute($cmid, $groupid);
+        $cancelled = cancel_consensus::execute($cmid, $groupid, $status['statetoken']);
         $cancelled = external_api::clean_returnvalue(cancel_consensus::execute_returns(), $cancelled);
         $this->assertIsArray($cancelled);
     }

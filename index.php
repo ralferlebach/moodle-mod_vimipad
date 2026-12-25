@@ -22,7 +22,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-require(__DIR__ . '/../../config.php');
+require_once(__DIR__ . '/../../config.php');
 
 $id = required_param('id', PARAM_INT);
 
@@ -42,7 +42,9 @@ echo $OUTPUT->heading(get_string('modulenameplural', 'mod_vimipad'));
 $instances = get_all_instances_in_course('vimipad', $course);
 
 if (empty($instances)) {
-    notice(get_string('noinstances', 'mod_vimipad'), new moodle_url('/course/view.php', ['id' => $course->id]));
+    echo $OUTPUT->notification(get_string('noinstances', 'mod_vimipad'), 'info', false);
+    echo $OUTPUT->footer();
+    return;
 }
 
 $table = new html_table();

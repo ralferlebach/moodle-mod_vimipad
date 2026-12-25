@@ -17,6 +17,7 @@
 namespace mod_vimipad;
 
 use mod_vimipad\api\value;
+use mod_vimipad\local\policy\limits;
 
 /**
  * Tests for the public map value policy.
@@ -134,13 +135,13 @@ final class api_value_test extends \advanced_testcase {
      */
     public function test_limits_are_enforced(): void {
         $nodes = [];
-        for ($i = 0; $i <= \mod_vimipad\local\policy\limits::MAX_NODES; $i++) {
+        for ($i = 0; $i <= limits::MAX_NODES; $i++) {
             $nodes[] = ['stableid' => 'n' . $i, 'label' => 'x'];
         }
         $this->assertContains('toomanynodes', value::validate($this->map(['nodes' => $nodes, 'relations' => []])));
 
         $long = $this->map([
-            'nodes' => [['stableid' => 'n1', 'label' => str_repeat('x', \mod_vimipad\local\policy\limits::MAX_LABEL + 1)]],
+            'nodes' => [['stableid' => 'n1', 'label' => str_repeat('x', limits::MAX_LABEL + 1)]],
             'relations' => [],
         ]);
         $this->assertContains('labeltoolong', value::validate($long));
@@ -255,5 +256,71 @@ final class api_value_test extends \advanced_testcase {
 
         $this->expectException(\moodle_exception::class);
         value::assert_valid('{"nodes":[{}]}');
+    }
+
+    /**
+     * Maps with one fault, and its name.
+     *
+     * @return array
+     */
+    public static function fault_provider(): array {
+        $node = ['stableid' => 'n1', 'label' => 'One'];
+        $box = ['stableid' => 'c1', 'label' => 'Box'];
+        $long = fn(int $limit): string => str_repeat('x', $limit + 1);
+        return [
+            'concept is no object' => [['nodes' => ['x'], 'relations' => []], 'badnode'],
+            'id too long' => [['nodes' => [['stableid' => str_repeat('n', 65)]], 'relations' => []], 'badstableid'],
+            'id with markup' => [['nodes' => [['stableid' => '<b>']], 'relations' => []], 'badstableid'],
+            'content too long' => [['nodes' => [$node + ['content' => $long(limits::MAX_CONTENT)]], 'relations' => []],
+                'contenttoolong'],
+            'metadata is no text' => [['nodes' => [$node + ['metadatajson' => []]], 'relations' => []], 'badmetadata'],
+            'metadata too long' => [['nodes' => [$node + ['metadatajson' => $long(limits::MAX_METADATA)]], 'relations' => []],
+                'metadatatoolong'],
+            'relation is no object' => [['relations' => ['x']], 'badrelation'],
+            'relation with a bad id' => [['relations' => [['stableid' => 'a b', 'sourceid' => 'n1', 'targetid' => 'n2']]],
+                'badstableid'],
+            'two relations with one id' => [['relations' => array_fill(0, 2, [
+                'stableid' => 'r1', 'sourceid' => 'n1', 'targetid' => 'n2'])], 'duplicateid'],
+            'relation label too long' => [['relations' => [['sourceid' => 'n1', 'targetid' => 'n2',
+                'label' => $long(limits::MAX_LABEL)]]], 'labeltoolong'],
+            'too many relations' => [['relations' => array_fill(0, limits::MAX_RELATIONS + 1, [
+                'sourceid' => 'n1', 'targetid' => 'n2'])], 'toomanyrelations'],
+            'too many containers' => [['containers' => array_fill(0, limits::MAX_CONTAINERS + 1, $box)], 'toomanycontainers'],
+            'container is no object' => [['containers' => ['x']], 'badcontainer'],
+            'container without id' => [['containers' => [[]]], 'badstableid'],
+            'two containers with one id' => [['containers' => [$box, $box]], 'duplicateid'],
+            'membership is no object' => [['containers' => [$box], 'memberships' => ['x']], 'badmembership'],
+            'membership in no container' => [['containers' => [$box],
+                'memberships' => [['containerstableid' => 'c2', 'itemstableid' => 'n1']]], 'danglingmembership'],
+            'membership of no concept' => [['containers' => [$box],
+                'memberships' => [['containerstableid' => 'c1', 'itemstableid' => 'n9']]], 'danglingmembership'],
+            'membership of no relation' => [['containers' => [$box],
+                'memberships' => [['containerstableid' => 'c1', 'itemtype' => 'relation', 'itemstableid' => 'n1']]],
+                'danglingmembership'],
+        ];
+    }
+
+    /**
+     * Every fault is found and named.
+     *
+     * @dataProvider fault_provider
+     * @param array $changes What differs from a valid map.
+     * @param string $fault The name of the fault.
+     */
+    public function test_faults(array $changes, string $fault): void {
+        $this->assertContains($fault, value::validate($this->map($changes)));
+    }
+
+    /**
+     * Containers with concepts and relations in them are fine.
+     */
+    public function test_containers_with_members(): void {
+        $this->assertSame([], value::validate($this->map([
+            'containers' => [['stableid' => 'c1', 'label' => 'Box']],
+            'memberships' => [
+                ['containerstableid' => 'c1', 'itemstableid' => 'n1'],
+                ['containerstableid' => 'c1', 'itemtype' => 'relation', 'itemstableid' => 'r1'],
+            ],
+        ])));
     }
 }

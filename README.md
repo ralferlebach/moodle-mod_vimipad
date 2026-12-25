@@ -1,7 +1,7 @@
 moodle-mod_vimipad
 ==================
 
-[![Moodle Plugin CI](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-ci.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions?query=workflow%3A%22Moodle+Plugin+CI%22+branch%3Amain) [![ViMi Pad: Project site](https://img.shields.io/badge/ViMi%20Pad-Project%20site-0f6cbf)](https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/)
+[![Moodle Plugin CI (main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml?query=branch%3Amain) [![ViMi Pad: Project site](https://img.shields.io/badge/ViMi%20Pad-Project%20site-0f6cbf)](https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/)
 
 The ViMi Pad activity lets learners build knowledge maps - concept maps, mind maps, trees, semantic networks, flowcharts and more - alone or together, and lets teachers grade a frozen snapshot of that work.
 
@@ -25,7 +25,19 @@ API and get back either a validated map or a reason why it was refused.
 Requirements
 ------------
 
-This plugin requires Moodle 4.5+
+This plugin requires Moodle 4.5 and supports Moodle 4.5 to 5.3, the range declared as `$plugin->supported` in version.php.
+
+These combinations are tested automatically for every release:
+
+| Moodle | PHP | Database |
+|---|---|---|
+| 4.5 | 8.2, 8.3 | MariaDB, PostgreSQL |
+| 5.0 | 8.2, 8.3 | PostgreSQL, MariaDB |
+| 5.1 | 8.3 | PostgreSQL, MariaDB |
+| 5.2 | 8.3 | PostgreSQL |
+| 5.3 | 8.3 | PostgreSQL |
+
+Other PHP versions that your Moodle release accepts may work, but are not tested here.
 
 It has no dependencies on other plugins. The three satellites depend on it, not the other way round,
 so this activity can be installed on its own:
@@ -70,6 +82,11 @@ The activity settings decide how the work is done: whether learners work alone, 
 shared course map, which diagram form applies, what a map must contain before it can be submitted,
 and how it is graded.
 
+With group maps, two activity settings decide whether people who look after several groups may view or
+edit the maps of groups they do not belong to. Which roles that applies to is decided by the
+capabilities below, so a tutor role can help every group without being able to grade. A map file can
+also be imported into all groups at once.
+
 To configure the site-wide defaults, please visit:
 Site administration -> Plugins -> Activity modules -> ViMi Pad
 
@@ -90,6 +107,8 @@ This plugin also introduces these additional capabilities:
 * **mod/vimipad:view** - View a ViMi Pad activity. By default, this is assigned to all participating roles.
 * **mod/vimipad:editown** - Edit one's own map. By default, this is assigned to students and teachers.
 * **mod/vimipad:editgroup** - Edit the shared map of one's own group. By default, this is assigned to students and teachers.
+* **mod/vimipad:viewallgroups** - View the maps of all groups, without being a member. By default, this is assigned to teachers and managers.
+* **mod/vimipad:editallgroups** - Edit the maps of all groups; includes viewing them. By default, this is assigned to editing teachers and managers.
 * **mod/vimipad:comment** - Annotate nodes, relations and whole maps. By default, this is assigned to students and teachers.
 * **mod/vimipad:submit** - Submit a snapshot for grading. By default, this is assigned to students.
 * **mod/vimipad:peerreview** - Review maps submitted by other learners. By default, this is assigned to students.
@@ -153,6 +172,12 @@ An overview of the whole plugin family is published at:
 https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/
 
 
+Security reports and contributions
+----------------------------------
+
+Please do not report a security problem in a public issue; see SECURITY.md. How to contribute a change, and which checks it has to pass, is described in CONTRIBUTING.md.
+
+
 Bug and problem reports / Support requests
 ------------------------------------------
 
@@ -193,7 +218,7 @@ This plugin is designed to be compatible with all currently supported versions o
 Translating this plugin
 -----------------------
 
-This Moodle plugin is provided with English and German language packs only. Translations into other languages must be managed through AMOS (https://lang.moodle.org), where they will become part of Moodle's official language pack.
+The released package of this plugin contains English only. The repository also keeps translations into 15 languages, for testing and as a starting point. Translations into other languages must be managed through AMOS (https://lang.moodle.org), where they will become part of Moodle's official language pack.
 
 As the plugin creator, we continue to maintain the German translation. For all other languages, we kindly ask you to contribute your translations directly in AMOS. These contributions will be reviewed by Moodle's official language pack maintainers before being included in the official repository.
 
