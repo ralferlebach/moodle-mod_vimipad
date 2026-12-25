@@ -130,7 +130,7 @@ final class reconstruction_roundtrip_test extends \advanced_testcase {
         $service = new operation_service();
         $rev = 0;
         $apply = function (string $type, array $payload) use ($service, &$rev): ?string {
-            $r = $service->apply($this->workspaceid, $rev, $type, $payload, 1);
+            $r = $service->apply($this->workspaceid, $rev, $type, $payload, 2);
             $rev = (int) $r['revision'];
             return $r['stableid'] ?? null;
         };

@@ -38,7 +38,7 @@ final class container_style_test extends \advanced_testcase {
         $this->resetAfterTest();
 
         $course = $this->getDataGenerator()->create_course();
-        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $now = time();
         $wsid = (int) $DB->insert_record('vimipad_workspace', (object) [
             'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
@@ -52,7 +52,7 @@ final class container_style_test extends \advanced_testcase {
         $style = ['shape' => 'ellipse', 'fill' => '#ffe0b2', 'text' => ['color' => '#3e2723', 'bold' => true]];
         $r = $service->apply($wsid, $rev, 'container_create', [
             'type' => 'group', 'label' => 'Region', 'metadatajson' => json_encode($style),
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
         $cid = $r['stableid'];
 
@@ -65,7 +65,7 @@ final class container_style_test extends \advanced_testcase {
         $restyle = ['shape' => 'rect', 'fill' => '#c8e6c9', 'text' => ['color' => '#1b5e20']];
         $r = $service->apply($wsid, $rev, 'container_update', [
             'stableid' => $cid, 'metadatajson' => json_encode($restyle),
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
 
         $stored = json_decode($DB->get_field('vimipad_container', 'metadatajson', ['stableid' => $cid]), true);
@@ -74,7 +74,7 @@ final class container_style_test extends \advanced_testcase {
         $this->assertArrayNotHasKey('bold', $stored['text']);
 
         // The label channel is independent of the style metadata.
-        $r = $service->apply($wsid, $rev, 'container_update', ['stableid' => $cid, 'label' => 'Renamed'], 1);
+        $r = $service->apply($wsid, $rev, 'container_update', ['stableid' => $cid, 'label' => 'Renamed'], 2);
         $this->assertSame('Renamed', $DB->get_field('vimipad_container', 'label', ['stableid' => $cid]));
         $stored = json_decode($DB->get_field('vimipad_container', 'metadatajson', ['stableid' => $cid]), true);
         $this->assertSame('rect', $stored['shape'], 'Renaming must not clear the style.');

@@ -73,6 +73,7 @@ class operation_service {
         // torn read across the node/relation/container tables).
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire($workspaceid);
         try {
+            \mod_vimipad\local\access::recheck_edit($workspaceid, $userid);
             $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid);
         } finally {
             $lock->release();

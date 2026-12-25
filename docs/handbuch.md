@@ -276,7 +276,11 @@ Einschreibung aktiv ist. Mindestumfang und andere Einreichungsvorgaben gelten au
 hier; eine zu kleine Map lässt sich nicht einreichen. Zugestimmt wird immer dem Stand, der
 zu sehen ist. Ändert danach jemand die Map, verfallen alle Zustimmungen, und die Gruppe
 beginnt neu. Verschieben zählt nur als Änderung, wenn dadurch ein Element in einen anderen
-Container gerät.
+Container gerät. Auch eine andere Diagrammform der Aktivität nimmt Zustimmungen zurück.
+Wer die Seite vorher geöffnet hat und dann starten, zustimmen oder abbrechen will, bekommt
+eine Meldung und sieht zuerst den neuen Stand. Webservices schicken dafür den Wert
+`statetoken` mit, den `get_consensus_status` liefert; ohne ihn gibt es keine Zustimmung.
+Eine abgegebene Map lässt sich auch nicht mehr verschieben.
 
 **Punkte:** Punkte müssen eine Zahl zwischen 0 und dem Höchstwert sein. Ein leeres Feld
 heißt „keine Bewertung“ und ist etwas anderes als 0. Alles andere wird mit einer Meldung

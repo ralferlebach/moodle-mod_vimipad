@@ -70,17 +70,16 @@ class helper extends external_api {
     }
 
     /**
-     * The parameter definition of the functions that agree to a submission.
+     * The parameter definition of the functions that start, confirm or cancel a submission.
      *
      * @return external_function_parameters
      */
-    public static function consensus_agree_parameters(): external_function_parameters {
+    public static function consensus_step_parameters(): external_function_parameters {
         return new external_function_parameters(self::consensus_parameters()->keys + [
-            'revision' => new external_value(
-                PARAM_INT,
-                'Revision of the map that the user has seen; the call fails if it has changed since (-1 not to check)',
-                VALUE_DEFAULT,
-                -1
+            'statetoken' => new external_value(
+                PARAM_ALPHANUM,
+                'What the user has seen: the statetoken that get_consensus_status returned with the map. '
+                    . 'The call fails if the map or the process has changed since'
             ),
         ]);
     }
@@ -93,6 +92,7 @@ class helper extends external_api {
     public static function consensus_returns(): external_single_structure {
         return new external_single_structure([
             'state' => new external_value(PARAM_INT, 'Consensus state: 0 open, 1 voting, 2 submitted'),
+            'statetoken' => new external_value(PARAM_ALPHANUM, 'Identity of the map and the process, for the next step'),
             'snapshotid' => new external_value(PARAM_INT, 'Snapshot id if just submitted, else 0'),
             'startedby' => new external_value(PARAM_INT, 'User id who started the process, or 0'),
             'timestarted' => new external_value(PARAM_INT, 'Unix time the process started, or 0'),
@@ -113,6 +113,7 @@ class helper extends external_api {
     public static function consensus_payload(array $status, int $snapshotid): array {
         return [
             'state' => (int) $status['state'],
+            'statetoken' => $status['statetoken'],
             'snapshotid' => $snapshotid,
             'startedby' => (int) $status['startedby'],
             'timestarted' => (int) $status['timestarted'],

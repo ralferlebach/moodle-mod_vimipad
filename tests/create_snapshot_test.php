@@ -18,6 +18,7 @@ namespace mod_vimipad;
 
 use core_external\external_api;
 use mod_vimipad\external\create_snapshot;
+use mod_vimipad\local\service\consensus_service;
 use mod_vimipad\local\service\workspace_service;
 
 /**
@@ -55,12 +56,13 @@ final class create_snapshot_test extends \advanced_testcase {
      *
      * @param \stdClass $instance The activity.
      * @param \stdClass $workspace The workspace.
+     * @param string $statetoken What has been seen, where all have to agree.
      * @return array
      */
-    private function submit(\stdClass $instance, \stdClass $workspace): array {
+    private function submit(\stdClass $instance, \stdClass $workspace, string $statetoken = ''): array {
         return external_api::clean_returnvalue(
             create_snapshot::execute_returns(),
-            create_snapshot::execute((int) $instance->cmid, (int) $workspace->id)
+            create_snapshot::execute((int) $instance->cmid, (int) $workspace->id, $statetoken)
         );
     }
 
@@ -179,12 +181,28 @@ final class create_snapshot_test extends \advanced_testcase {
         groups_add_member($group, $second);
         $workspace = (new workspace_service())->get_or_create_for_group($instance, (int) $group->id);
 
+        // This is a way to agree like the others, so it too names what has been seen.
+        $refused = function (string $seen) use ($instance, $workspace): void {
+            global $DB;
+            $votes = $DB->count_records('vimipad_submissionintent');
+            try {
+                $this->submit($instance, $workspace, $seen);
+                $this->fail('Agreed to nothing in particular.');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('error:consensuschanged', $e->errorcode);
+            }
+            $this->assertSame($votes, $DB->count_records('vimipad_submissionintent'));
+        };
         $this->setUser($learner);
-        $this->assertSame(['snapshotid' => 0, 'status' => 0, 'pending' => 1], $this->submit($instance, $workspace));
+        $refused('');
+        $seen = consensus_service::state_token($instance, $workspace);
+        $this->assertSame(['snapshotid' => 0, 'status' => 0, 'pending' => 1], $this->submit($instance, $workspace, $seen));
         $this->assertSame(0, $DB->count_records('vimipad_snapshot'));
 
         $this->setUser($second);
-        $result = $this->submit($instance, $workspace);
+        $refused('');
+        $refused($seen);
+        $result = $this->submit($instance, $workspace, consensus_service::state_token($instance, $workspace));
         $this->assertSame(0, $result['pending']);
         $this->assertGreaterThan(0, $result['snapshotid']);
     }

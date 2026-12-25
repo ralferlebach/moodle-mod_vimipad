@@ -65,7 +65,7 @@ final class lockmode_for_learners_test extends \externallib_advanced_testcase {
         (new operation_service(true))->apply($wsid, 0, 'node_create', [
             'stableid' => $nodeid, 'type' => 'concept', 'label' => 'Fixed',
             'metadatajson' => json_encode(['locked' => true]),
-        ], 1);
+        ], (int) $student->id);
 
         return ['instance' => $instance, 'student' => $student, 'wsid' => $wsid, 'nodeid' => $nodeid];
     }

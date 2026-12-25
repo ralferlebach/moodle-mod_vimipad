@@ -61,6 +61,10 @@ class snapshot_service {
     /**
      * Build the normalized snapshot array for a workspace at its current state.
      *
+     * The elements stand in the order in which they were made. That is what the editor
+     * draws by, what the pages of a big map and the replay of the history keep to, and
+     * what a backup preserves. Without it every database has an order of its own.
+     *
      * @param stdClass $workspace The workspace record.
      * @param string $profile The active diagram profile.
      * @return array The normalized snapshot structure.
@@ -70,9 +74,10 @@ class snapshot_service {
 
         $wsid = (int) $workspace->id;
 
-        $nodes = $DB->get_records('vimipad_node', ['workspaceid' => $wsid, 'deleted' => 0]);
-        $relations = $DB->get_records('vimipad_relation', ['workspaceid' => $wsid, 'deleted' => 0]);
-        $containers = $DB->get_records('vimipad_container', ['workspaceid' => $wsid, 'deleted' => 0]);
+        $conditions = ['workspaceid' => $wsid, 'deleted' => 0];
+        $nodes = $DB->get_records('vimipad_node', $conditions, 'id ASC');
+        $relations = $DB->get_records('vimipad_relation', $conditions, 'id ASC');
+        $containers = $DB->get_records('vimipad_container', $conditions, 'id ASC');
         $layout = $DB->get_record('vimipad_layout', ['workspaceid' => $wsid, 'profile' => $profile]);
 
         $mapfields = static function (array $records, array $fields): array {
@@ -137,46 +142,43 @@ class snapshot_service {
      * @param stdClass $workspace The workspace being submitted.
      * @param \context $context The module context.
      * @param int $userid The acting user id.
+     * @param string $statetoken What the member of a group that agrees has seen, see
+     *     consensus_service::state_token(). Not used otherwise.
      * @return array{snapshot: ?stdClass, pending: int} The snapshot (null while
      *     consensus is pending) and the number of members still to submit.
      * @throws \moodle_exception If submission is closed or already submitted.
      */
-    public function create_submission(stdClass $instance, stdClass $workspace, \context $context, int $userid): array {
+    public function create_submission(
+        stdClass $instance,
+        stdClass $workspace,
+        \context $context,
+        int $userid,
+        string $statetoken = ''
+    ): array {
         global $DB;
 
-        [$lock, $fresh] = $this->begin_submission($instance, $workspace);
+        $together = consensus_service::applies($instance) && !empty($workspace->groupid);
+        if ($together) {
+            // To submit is to agree, so the same rules hold as for the vote.
+            $result = (new consensus_service())->submit($instance, $workspace, $context, $userid, $statetoken);
+            return [
+                'snapshot' => $result['snapshotid'] === 0
+                    ? null
+                    : $DB->get_record('vimipad_snapshot', ['id' => $result['snapshotid']], '*', MUST_EXIST),
+                'pending' => $result['pending'],
+            ];
+        }
+
+        [$lock, $fresh, $instance] = $this->begin_submission($instance, $workspace);
 
         try {
-            // Group consensus: record this member's intent and hold the
-            // submission until every submitting member has signalled readiness.
-            if (
-                consensus_service::applies($instance) && !empty($fresh->groupid)
-            ) {
-                if (
-                    !$DB->record_exists('vimipad_submissionintent', [
-                    'workspaceid' => (int) $fresh->id, 'userid' => $userid,
-                    ])
-                ) {
-                    $DB->insert_record('vimipad_submissionintent', (object) [
-                        'workspaceid' => (int) $fresh->id, 'userid' => $userid, 'timecreated' => time(),
-                    ]);
-                }
-                $required = $this->consensus_required_userids($fresh, $context);
-                $have = $DB->get_fieldset_select(
-                    'vimipad_submissionintent',
-                    'userid',
-                    'workspaceid = :wid',
-                    ['wid' => (int) $fresh->id]
-                );
-                $remaining = array_diff($required, array_map('intval', $have));
-                if (!empty($remaining)) {
-                    return ['snapshot' => null, 'pending' => count($remaining)];
-                }
+            if (consensus_service::applies($instance)) {
+                // Agreeing has become necessary while this one was waiting.
+                throw new \moodle_exception('error:consensuschanged', 'mod_vimipad');
             }
+            access::recheck_edit((int) $fresh->id, $userid);
 
-            $snapshot = $this->finalize($instance, $fresh, $userid);
-
-            return ['snapshot' => $snapshot, 'pending' => 0];
+            return ['snapshot' => $this->finalize($instance, $fresh, $userid), 'pending' => 0];
         } finally {
             $lock->release();
         }
@@ -191,41 +193,53 @@ class snapshot_service {
      *
      * @param stdClass $instance The activity instance.
      * @param stdClass $workspace The workspace.
-     * @return array [\core\lock\lock $lock, stdClass $fresh]
+     * @return array [\core\lock\lock $lock, stdClass $fresh, stdClass $instance] The lock, and the map and
+     *     the activity as they are under it.
      * @throws \moodle_exception On a passed cut-off, lock contention, an already-submitted map or an unmet constraint.
      */
     public function begin_submission(stdClass $instance, stdClass $workspace): array {
         global $DB;
 
-        if ((int) $instance->cutoffdate > 0 && time() > (int) $instance->cutoffdate) {
-            throw new \moodle_exception('error:submissionclosed', 'mod_vimipad');
-        }
+        self::require_open($instance, $workspace);
 
-        // Serialize submissions per workspace so two concurrent submits cannot
-        // both create a snapshot (double submission).
-        // Acquire the SHARED workspace write lock (not a submit-only key) so a
-        // submission serializes against concurrent operations and imports; the
-        // snapshot is then built from a consistent revision.
-        if (!access::is_current($instance, $workspace)) {
-            throw new \moodle_exception('error:workspacearchived', 'mod_vimipad');
-        }
+        // The shared write lock, not one for submissions only: two submissions at once
+        // make one snapshot, and it is built from a consistent state, because operations,
+        // layouts and imports take turns with it.
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire((int) $workspace->id);
 
-        // Re-read under the lock: a concurrent submit may have locked it.
-        $fresh = $DB->get_record('vimipad_workspace', ['id' => (int) $workspace->id], '*', MUST_EXIST);
-        if ((int) $fresh->locked === 1) {
-            $lock->release();
-            throw new \moodle_exception('error:alreadysubmitted', 'mod_vimipad');
-        }
-
         try {
+            // Everything again under the lock: this one may have been waiting for it while
+            // somebody submitted, the settings changed or the time ran out.
+            $instance = $DB->get_record('vimipad', ['id' => (int) $instance->id], '*', MUST_EXIST);
+            $fresh = $DB->get_record('vimipad_workspace', ['id' => (int) $workspace->id], '*', MUST_EXIST);
+            self::require_open($instance, $fresh);
+            if ((int) $fresh->locked === 1) {
+                throw new \moodle_exception('error:alreadysubmitted', 'mod_vimipad');
+            }
             $this->require_constraints($instance, $fresh);
         } catch (\Throwable $e) {
             $lock->release();
             throw $e;
         }
 
-        return [$lock, $fresh];
+        return [$lock, $fresh, $instance];
+    }
+
+    /**
+     * Ensure that maps like this one can be handed in now.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $workspace The workspace.
+     * @return void
+     * @throws \moodle_exception After the cut-off date, or if the map is of another kind than the activity uses.
+     */
+    private static function require_open(stdClass $instance, stdClass $workspace): void {
+        if ((int) $instance->cutoffdate > 0 && time() > (int) $instance->cutoffdate) {
+            throw new \moodle_exception('error:submissionclosed', 'mod_vimipad');
+        }
+        if (!access::is_current($instance, $workspace)) {
+            throw new \moodle_exception('error:workspacearchived', 'mod_vimipad');
+        }
     }
 
     /**

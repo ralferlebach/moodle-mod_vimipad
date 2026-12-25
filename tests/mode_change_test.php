@@ -272,17 +272,29 @@ final class mode_change_test extends \advanced_testcase {
         $group = $new === workspace_service::MODE_GROUP;
         foreach (['start', 'confirm', 'cancel'] as $step) {
             try {
-                (new consensus_service())->$step($this->instance, $workspace, $context, (int) $this->people['owner']->id);
+                (new consensus_service())->$step(
+                    $this->instance,
+                    $workspace,
+                    $context,
+                    (int) $this->people['owner']->id,
+                    consensus_service::state_token($this->instance, $workspace)
+                );
                 $this->fail($step);
             } catch (\moodle_exception $e) {
                 $this->assertSame('error:noconsensus', $e->errorcode, $step);
             }
         }
+        $seen = '0';
         foreach (['get', 'confirm', 'cancel', 'start'] as $step) {
             $this->setUser($this->people['owner']);
             $function = $step . '_consensus' . ($step === 'get' ? '_status' : '');
             $_POST['sesskey'] = sesskey();
-            $reply = external_api::call_external_function("mod_vimipad_$function", ['cmid' => $this->instance->cmid], true);
+            $reply = external_api::call_external_function("mod_vimipad_$function", ['cmid' => $this->instance->cmid]
+                + ($step === 'get' ? [] : ['statetoken' => $seen]), true);
+            if ($group && $step === 'get') {
+                // Also of a map that nobody has begun, and that the first step makes.
+                $seen = $reply['data']['statetoken'];
+            }
             $this->assertSame(!$group || in_array($step, ['confirm', 'cancel']), $reply['error'], $function);
             if (!$group || $step === 'get') {
                 $this->assertSame($before, $this->stored(), $function);
@@ -349,13 +361,26 @@ final class mode_change_test extends \advanced_testcase {
             return $reply['error'] ? $reply['exception']->errorcode : '';
         };
         $votes = fn(): int => $DB->count_records('vimipad_submissionintent', ['workspaceid' => $wsid]);
-        $this->assertSame('error:consensuschanged', $send('owner', 'start', ['revision' => 0]));
+        $look = function (): array {
+            $_POST['sesskey'] = sesskey();
+            return ['statetoken' => external_api::call_external_function('mod_vimipad_get_consensus_status', [
+                'cmid' => $this->instance->cmid, 'groupid' => $this->groups[0],
+            ], true)['data']['statetoken']];
+        };
+        foreach ([[], ['revision' => 1]] as $nothing) {
+            $this->assertSame('invalidparameter', $send('owner', 'start', $nothing));
+        }
+        $this->assertSame('error:consensuschanged', $send('owner', 'start', ['statetoken' => '']));
         $this->assertSame(0, $votes());
-        $this->assertSame('', $send('owner', 'start', ['revision' => 1]));
-        $this->assertSame('error:consensuschanged', $send('peer', 'confirm', ['revision' => 0]));
+        $before = $look();
+        $this->assertSame('', $send('owner', 'start', $before));
+        foreach (['confirm', 'cancel'] as $step) {
+            $this->assertSame('invalidparameter', $send('peer', $step, []));
+            $this->assertSame('error:consensuschanged', $send('peer', $step, $before));
+        }
         $this->assertSame(1, $votes());
         $this->assertSame(0, $DB->count_records('vimipad_snapshot'));
-        $this->assertSame('', $send('peer', 'confirm', ['revision' => 1]));
+        $this->assertSame('', $send('peer', 'confirm', $look()));
         $this->assertSame(1, $DB->count_records('vimipad_snapshot', ['workspaceid' => $wsid]));
     }
 
@@ -425,5 +450,220 @@ final class mode_change_test extends \advanced_testcase {
         // An unknown mode makes no map.
         $this->expectException(\coding_exception::class);
         (new workspace_service())->get_or_create_for_user($this->instance, $context, $admin, null);
+    }
+
+    /**
+     * What can happen while somebody waits for their turn, and what comes of it.
+     *
+     * @return array[]
+     */
+    public static function meanwhile_provider(): array {
+        $steps = ['start', 'confirm', 'cancel', 'submit'];
+        $writes = ['apply_operation', 'save_layout', 'import_map'];
+        $cases = [];
+        foreach (['edit', 'import', 'move into the box'] as $change) {
+            foreach ($steps as $step) {
+                $cases["$step, meanwhile $change"] = [$step, $change, in_array($step, ['start', 'submit'])
+                    ? 'error:consensuschanged' : 'error:consensusnotvoting'];
+            }
+        }
+        foreach ($steps as $step) {
+            $cases["$step, meanwhile move aside"] = [$step, 'move aside', ''];
+            $cases["$step, meanwhile hand in"] = [$step, 'hand in', $step === 'cancel'
+                ? 'error:consensusnotvoting' : 'error:alreadysubmitted'];
+            $cases["$step, meanwhile leave"] = [$step, 'leave', 'error:notgroupmember'];
+            $cases["$step, meanwhile other mode"] = [$step, 'other mode', $step === 'cancel'
+                ? 'error:noconsensus' : 'error:workspacearchived'];
+            if ($step !== 'cancel') {
+                $cases["$step, meanwhile time runs out"] = [$step, 'time runs out', 'error:submissionclosed'];
+            }
+            if ($step !== 'start') {
+                $cases["$step, meanwhile vote again"] = [$step, 'vote again', 'error:consensuschanged'];
+            }
+        }
+        foreach ($writes as $write) {
+            $cases["$write, meanwhile hand in"] = [$write, 'hand in', 'error:workspacelocked'];
+            $cases["$write, meanwhile leave"] = [$write, 'leave', 'error:notingroup'];
+            $cases["$write, meanwhile other mode"] = [$write, 'other mode', 'error:workspacearchived'];
+            $cases["$write, meanwhile vote"] = [$write, 'vote', ''];
+        }
+        return $cases;
+    }
+
+    /**
+     * Whoever gets their turn finds everything as it is then, not as it was when they came.
+     * Another one is let in at exactly the moment before the lock is taken. What is refused
+     * leaves nothing behind: no vote, no submission, no change, no word to the hub.
+     *
+     * @dataProvider meanwhile_provider
+     * @param string $step What somebody is about to do.
+     * @param string $event What another one does first.
+     * @param string $error What comes of it, or '' if it still holds.
+     */
+    public function test_what_happens_meanwhile(string $step, string $event, string $error): void {
+        global $CFG, $DB;
+        require_once(__DIR__ . '/fixtures/impatient_lock_factory.php');
+        $wsid = $this->prepare(workspace_service::MODE_GROUP);
+        $DB->set_field('vimipad', 'requireallteamsubmit', 1, ['id' => $this->instance->id]);
+        $DB->set_field('vimipad', 'allowcrossgroupedit', 0, ['id' => $this->instance->id]);
+        $this->instance = (object) ((array) $DB->get_record('vimipad', ['id' => $this->instance->id])
+            + ['cmid' => $this->instance->cmid]);
+        $this->assertFalse($this->call('apply_operation', $wsid, [
+            'baserevision' => 1, 'operationtype' => 'container_create', 'payloadjson' => json_encode([
+                'type' => 'group', 'label' => 'Box', 'geometryjson' => '{"x":0,"y":0,"w":400,"h":300}',
+            ]),
+        ])['error']);
+        $this->resetDebugging();
+        $map = fn(): \stdClass => $DB->get_record('vimipad_workspace', ['id' => $wsid], '*', MUST_EXIST);
+        $seen = fn(): string => consensus_service::state_token(
+            $DB->get_record('vimipad', ['id' => $this->instance->id]),
+            $map()
+        );
+        $vote = fn(string $what, string $who, string $token) => (new consensus_service())->$what(
+            $this->instance,
+            $map(),
+            \context_module::instance($this->instance->cmid),
+            (int) $this->people[$who]->id,
+            $token
+        );
+        $move = fn(int $x): array => ['layoutjson' => json_encode([
+            'v' => 1, 'pos' => ['node_aaaaaaaaaaaa' => ['x' => $x, 'y' => 100]], 'size' => new \stdClass(),
+        ])];
+        $edit = ['baserevision' => 2, 'operationtype' => 'node_create', 'payloadjson' => '{"type":"concept","label":"New"}'];
+        $import = ['json' => self::DOCUMENT, 'mode' => 'append'];
+        $this->call('save_layout', $wsid, $move(900));
+
+        // The peer is about to act, the owner comes first.
+        $voting = in_array($step, ['confirm', 'cancel', 'submit']);
+        if ($voting) {
+            $vote('start', 'owner', $seen());
+        }
+        $token = $seen();
+        $CFG->lock_factory = fixtures\impatient_lock_factory::class;
+        $after = '';
+        $happens = function () use ($event, $wsid, $vote, $seen, $move, $edit, $import, &$after): void {
+            global $DB;
+            $peer = $this->people['peer'];
+            $this->setUser($this->people['owner']);
+            $done = fn(array $reply) => $this->assertFalse($reply['error'], json_encode($reply));
+            match ($event) {
+                'edit' => $done($this->call('apply_operation', $wsid, $edit)),
+                'import' => $done($this->call('import_map', $wsid, $import)),
+                'move into the box' => $done($this->call('save_layout', $wsid, $move(100))),
+                'move aside' => $done($this->call('save_layout', $wsid, $move(950))),
+                'hand in' => array_map(fn(string $who) => $vote('submit', $who, $seen()), ['owner', 'peer']),
+                'leave' => groups_remove_member($this->groups[0], $peer->id),
+                'other mode' => $DB->set_field(
+                    'vimipad',
+                    'collaborationmode',
+                    workspace_service::MODE_COURSE,
+                    ['id' => $this->instance->id]
+                ),
+                'time runs out' => $DB->set_field('vimipad', 'cutoffdate', time() - 1, ['id' => $this->instance->id]),
+                'vote' => $vote('start', 'owner', $seen()),
+                'vote again' => [$vote('cancel', 'owner', $seen()), $vote('start', 'owner', $seen())],
+            };
+            $this->resetDebugging();
+            $this->setUser($peer);
+            $after = $this->stored();
+        };
+        $this->setUser($this->people['peer']);
+        fixtures\impatient_lock_factory::$waiting["write_$wsid"] = $happens;
+        if (in_array($step, ['start', 'confirm', 'cancel', 'submit'])) {
+            try {
+                $vote($step, 'peer', $token);
+                $got = '';
+            } catch (\moodle_exception $e) {
+                $got = $e->errorcode;
+            }
+        } else {
+            $reply = $this->call($step, $wsid, match ($step) {
+                'apply_operation' => $edit,
+                'save_layout' => $move(100),
+                'import_map' => $import,
+            });
+            $got = $reply['error'] ? $reply['exception']->errorcode : '';
+        }
+        $this->assertNotSame('', $after, 'The other one has not had their turn.');
+        $this->assertSame($error, $got);
+        $votes = $DB->count_records('vimipad_submissionintent', ['workspaceid' => $wsid]);
+        if ($error !== '') {
+            $this->assertSame($after, $this->stored());
+            $this->assertDebuggingNotCalled();
+        } else if ($event === 'vote') {
+            // The change is made, and the consent to the map before it is gone.
+            $this->assertNotSame($after, $this->stored());
+            $this->assertSame(0, $votes);
+            $this->assertCount($step === 'save_layout' ? 0 : 1, $this->getDebuggingMessages());
+        } else {
+            // To move something aside is no change, so the consent is good for the map as it is now.
+            $this->assertSame($step === 'start' ? 1 : 0, $votes);
+            $snapshots = $DB->get_records('vimipad_snapshot', ['workspaceid' => $wsid]);
+            $this->assertCount(in_array($step, ['confirm', 'submit']) ? 1 : 0, $snapshots);
+            foreach ($snapshots as $snapshot) {
+                $this->assertSame(2, (int) $snapshot->revision);
+                $layout = json_decode($snapshot->snapshotjson, true)['layout'];
+                $this->assertSame(950, $layout['pos']['node_aaaaaaaaaaaa']['x']);
+            }
+            $this->assertDebuggingNotCalled();
+        }
+        $this->resetDebugging();
+    }
+
+    /**
+     * Whoever has their turn is alone with the map: nobody votes, hands in, moves, edits or
+     * imports in between, and the one who has it gets done.
+     */
+    public function test_nobody_in_between(): void {
+        global $CFG, $DB;
+        require_once(__DIR__ . '/fixtures/impatient_lock_factory.php');
+        $CFG->lock_factory = fixtures\impatient_lock_factory::class;
+        foreach (['start', 'submit', 'apply_operation', 'save_layout', 'import_map'] as $step) {
+            $wsid = $this->prepare(workspace_service::MODE_GROUP);
+            $DB->set_field('vimipad', 'requireallteamsubmit', 1, ['id' => $this->instance->id]);
+            $this->instance->requireallteamsubmit = 1;
+            $this->resetDebugging();
+            $calls = [
+                'start' => ['start_consensus', []],
+                'submit' => ['create_snapshot', []],
+                'apply_operation' => ['apply_operation', [
+                    'baserevision' => 1, 'operationtype' => 'node_create', 'payloadjson' => '{"type":"concept","label":"New"}',
+                ]],
+                'save_layout' => ['save_layout', ['layoutjson' => '{"v":1,"pos":{"node_aaaaaaaaaaaa":{"x":1,"y":1}},"size":{}}']],
+                'import_map' => ['import_map', ['json' => self::DOCUMENT, 'mode' => 'append']],
+            ];
+            $do = function (string $who, string $what) use ($calls, $wsid): string {
+                global $DB;
+                $this->setUser($this->people[$who]);
+                [$function, $args] = $calls[$what];
+                if ($what === 'start' || $what === 'submit') {
+                    $args['statetoken'] = consensus_service::state_token(
+                        $this->instance,
+                        $DB->get_record('vimipad_workspace', ['id' => $wsid])
+                    );
+                }
+                $_POST['sesskey'] = sesskey();
+                $known = array_keys(('mod_vimipad\\external\\' . $function)::execute_parameters()->keys);
+                $args += array_intersect_key(
+                    ['cmid' => $this->instance->cmid, 'workspaceid' => $wsid, 'groupid' => $this->groups[0]],
+                    array_flip($known)
+                );
+                $reply = external_api::call_external_function('mod_vimipad_' . $function, $args, true);
+                return $reply['error'] ? $reply['exception']->errorcode : '';
+            };
+            $tried = 0;
+            fixtures\impatient_lock_factory::$holding["write_$wsid"] = function () use ($calls, $do, $step, &$tried): void {
+                foreach (array_keys($calls) as $other) {
+                    $before = $this->stored();
+                    $this->assertSame('error:workspacelocked', $do('peer', $other), "$other during $step");
+                    $this->assertSame($before, $this->stored(), "$other during $step");
+                    $tried++;
+                }
+                $this->setUser($this->people['owner']);
+            };
+            $this->assertSame('', $do('owner', $step), $step);
+            $this->assertSame(count($calls), $tried, $step);
+            $this->resetDebugging();
+        }
     }
 }

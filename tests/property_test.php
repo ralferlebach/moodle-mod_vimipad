@@ -279,10 +279,15 @@ final class property_test extends \advanced_testcase {
             sort($all);
             return $all;
         };
+        // The order in which the elements were made is part of the map.
+        $order = fn(int $workspaceid, string $kind): array => array_column((new snapshot_service())->build_normalized(
+            $DB->get_record('vimipad_workspace', ['id' => $workspaceid]),
+            'conceptmap'
+        )[$kind], 'label');
         for ($trial = 0; $trial < 14; $trial++) {
             $map = $this->map($this->script($trial));
-            $first = $generator->create_workspace($instance, 1000 + 2 * $trial);
-            $second = $generator->create_workspace($instance, 1001 + 2 * $trial);
+            $first = $generator->create_workspace($instance, 2);
+            $second = $generator->create_workspace($instance, 2);
             $document = json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => $map]);
             $importer->import_json($document, $first, 2);
             $first = $DB->get_record('vimipad_workspace', ['id' => $first->id]);
@@ -293,6 +298,9 @@ final class property_test extends \advanced_testcase {
             }
             $this->assertCount(count($map['nodes']), array_filter($essence((int) $first->id), fn($row) => $row[0] === 'node'));
             $this->assertSame($essence((int) $first->id), $essence((int) $second->id), "map $trial");
+            foreach (['nodes', 'relations', 'containers'] as $kind) {
+                $this->assertSame($order((int) $first->id, $kind), $order((int) $second->id, $kind), "$kind of map $trial");
+            }
         }
     }
 }

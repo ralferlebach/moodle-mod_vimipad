@@ -8,6 +8,39 @@
 
 
 
+## 1.1.0-dev, build 2026122501
+
+### Security
+- Whoever agrees to a joint submission, or cancels one, always names the state that they
+  have seen. It covers the elements, what is in which container, and the process itself.
+  The state that somebody saw could be left out before. This holds for the page, for all
+  web services and for create_snapshot where all members have to agree.
+- Layouts, edits, imports, votes and submissions take turns, and whoever waits is checked
+  again when it is their turn: membership of the group, the kind of the map, the closing
+  date, the requirements for submitting, and whether the map has been handed in.
+
+### Changed
+- start_consensus, confirm_consensus and cancel_consensus need the new parameter
+  statetoken, which get_consensus_status returns. It replaces the parameter revision of
+  build 2026122402. create_snapshot takes it as well.
+- Moving elements of a map that has been handed in is refused. It used to be stored
+  without effect on the submission.
+- Another diagram form of the activity takes back the consent given so far.
+
+### Fixed
+- The elements of a map always come in the order in which they were made: in the editor,
+  in submissions, exports and backups. The order was left to the database, so a restored
+  map could draw its elements in another order, mostly on MariaDB. (#23)
+- If the last confirmation cannot hand the map in, it is not stored either.
+
+### Build and tests
+- The restore of a submission is tested with rows that no database hands out in the order
+  in which they were made. (#23)
+- What happens while somebody waits for their turn is tested step by step.
+- No known vulnerability of any level in the packages for building and testing. esbuild
+  is at 0.28, and parse5 at 8.1.1 for the tests, so that no exception is left. Findings
+  of a lower level are named in the log from now on. (#24)
+
 ## 1.1.0-dev, build 2026122402
 
 ### Security

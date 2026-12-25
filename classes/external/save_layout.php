@@ -118,7 +118,6 @@ class save_layout extends external_api {
         // bound. The flag can therefore only ever tighten enforcement, never
         // loosen it — a learner cannot unpin anything by sending enforcelocks=0.
         $bypass = has_capability('mod/vimipad:manageprofiles', $context) && !$params['enforcelocks'];
-        $pinned = $bypass ? [] : $service->move_locked_node_stableids((int) $workspace->id);
 
         $service->save(
             (int) $workspace->id,
@@ -127,7 +126,7 @@ class save_layout extends external_api {
             $viewport,
             (int) $USER->id,
             $params['mode'],
-            $pinned
+            $bypass ? [] : null
         );
 
         return ['status' => true];

@@ -161,6 +161,7 @@ class import_service {
         try {
             foreach ($ids as $id) {
                 $locks[] = \mod_vimipad\local\lock\workspace_writelock::acquire($id);
+                \mod_vimipad\local\access::recheck_edit($id, $userid);
             }
             foreach ($ids as $id) {
                 // Held until after the commit: a position saved from an open editor

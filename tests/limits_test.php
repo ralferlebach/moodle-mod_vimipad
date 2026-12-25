@@ -91,7 +91,7 @@ final class limits_test extends \advanced_testcase {
         global $DB;
         $this->resetAfterTest();
         $course = $this->getDataGenerator()->create_course();
-        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $now = time();
         $wsid = (int) $DB->insert_record('vimipad_workspace', (object) [
             'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
@@ -102,7 +102,7 @@ final class limits_test extends \advanced_testcase {
         try {
             $service->apply($wsid, 0, 'node_create', [
                 'type' => 'concept', 'label' => str_repeat('x', limits::MAX_LABEL + 1),
-            ], 1);
+            ], 2);
             $this->fail('Expected error:textlimit.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:textlimit', $e->errorcode);
@@ -111,14 +111,14 @@ final class limits_test extends \advanced_testcase {
         try {
             $service->apply($wsid, 0, 'container_create', [
                 'type' => 'group', 'geometryjson' => json_encode(['x' => 0, 'y' => 0, 'w' => -5, 'h' => 10]),
-            ], 1);
+            ], 2);
             $this->fail('Expected error:invalidgeometry.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:invalidgeometry', $e->errorcode);
         }
 
         // A well-formed create still passes.
-        $result = $service->apply($wsid, 0, 'node_create', ['type' => 'concept', 'label' => 'Fine'], 1);
+        $result = $service->apply($wsid, 0, 'node_create', ['type' => 'concept', 'label' => 'Fine'], 2);
         $this->assertNotEmpty($result['stableid']);
     }
 }

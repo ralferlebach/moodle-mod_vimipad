@@ -108,6 +108,30 @@ class access {
     }
 
     /**
+     * Look again whether somebody may change a map, now that the write lock is held.
+     *
+     * The caller has checked that before. But it may have waited for the lock, and
+     * meanwhile the map can have been handed in, the activity switched to another kind
+     * of map, or the person taken out of the group.
+     *
+     * @param int $workspaceid The map. The caller holds its write lock.
+     * @param int $userid Who is about to change it.
+     * @return void
+     * @throws \moodle_exception If they may not, or if the map has been handed in.
+     */
+    public static function recheck_edit(int $workspaceid, int $userid): void {
+        global $DB;
+
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspaceid], '*', MUST_EXIST);
+        if ((int) $workspace->locked === 1) {
+            throw new \moodle_exception('error:workspacelocked', 'mod_vimipad');
+        }
+        $instance = $DB->get_record('vimipad', ['id' => (int) $workspace->vimipadid], '*', MUST_EXIST);
+        $cm = get_coursemodule_from_instance('vimipad', (int) $instance->id, (int) $instance->course, false, MUST_EXIST);
+        self::require_edit($instance, context_module::instance($cm->id), $workspace, $userid);
+    }
+
+    /**
      * The kind of a map: the collaboration mode it was made in.
      *
      * @param stdClass $workspace The workspace record.

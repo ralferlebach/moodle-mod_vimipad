@@ -422,9 +422,10 @@ final class pages_test extends \advanced_testcase {
         $this->give($workspace, 'A');
         $messages = $this->redirectMessages();
         // The form carries the state of the map that the page has shown.
-        $seen = function (): int {
-            preg_match('~name="revision" value="(\d+)"~', $this->view(['tab' => 'journal']), $match);
-            return (int) $match[1];
+        $seen = function (): string {
+            preg_match_all('~name="statetoken" value="(\w+)"~', $this->view(['tab' => 'journal']), $match);
+            $this->assertCount(1, array_unique($match[1]));
+            return $match[1][0];
         };
         $state = fn(): array => (new consensus_service())->get_status(
             $this->instance,
@@ -436,9 +437,15 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('name="consensus" value="start"', $page);
         $this->assertStringNotContainsString('name="dosubmit"', $page);
 
-        $this->act(['tab' => 'journal', 'consensus' => 'start', 'revision' => $seen()]);
+        // No page, or an old one, is no consent.
+        $this->act(['tab' => 'journal', 'consensus' => 'start']);
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'statetoken' => str_repeat('0', 64)]);
+        $this->act(['tab' => 'journal', 'dosubmit' => 1]);
+        $this->assertSame(consensus_service::STATE_OPEN, (int) $state()['state']);
+        $old = $seen();
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'statetoken' => $old]);
         $this->assertSame(consensus_service::STATE_VOTING, (int) $state()['state']);
-        $this->act(['tab' => 'journal', 'consensus' => 'start', 'revision' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'statetoken' => $old]);
         $page = $this->view(['tab' => 'journal']);
         // Whoever starts has agreed.
         $agreed = get_string('consensus:youconfirmed', 'mod_vimipad');
@@ -453,28 +460,30 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('name="consensus" value="confirm"', $page);
         $this->assertStringContainsString('name="agree"', $page);
         $this->assertStringContainsString(get_string('consensus:confirm', 'mod_vimipad'), $page);
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen()]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'statetoken' => $seen()]);
         $this->assertCount(1, array_filter(array_column($state()['members'], 'confirmed')));
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen(), 'agree' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'statetoken' => $seen(), 'agree' => 1]);
         $page = $this->view(['tab' => 'journal']);
         $this->assertStringContainsString(get_string('consensus:youconfirmed', 'mod_vimipad'), $page);
 
         // Cancelling and starting again takes all votes back.
         $this->act(['tab' => 'journal', 'consensus' => 'cancel']);
+        $this->assertSame(consensus_service::STATE_VOTING, (int) $state()['state']);
+        $this->act(['tab' => 'journal', 'consensus' => 'cancel', 'statetoken' => $seen()]);
         $this->assertSame(consensus_service::STATE_OPEN, (int) $state()['state']);
-        $this->act(['tab' => 'journal', 'consensus' => 'start', 'revision' => $seen()]);
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'statetoken' => $seen()]);
         $this->setUser($this->people['Ada']);
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen(), 'agree' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'statetoken' => $seen(), 'agree' => 1]);
         $this->setUser($this->people['Dora']);
         $this->assertStringContainsString(get_string('consensus:submitfinal', 'mod_vimipad'), $this->view(['tab' => 'journal']));
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen(), 'agree' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'statetoken' => $seen(), 'agree' => 1]);
         $this->assertSame(1, $DB->count_records('vimipad_snapshot', ['workspaceid' => $workspace->id]));
         $this->assertGreaterThan(0, $messages->count());
 
         // Another group has no say. What it sends for this one does not act on its own map either.
         $this->setUser($this->people['Cem']);
         $this->refused('error:notingroup', 'view.php', [
-            'id' => $this->instance->cmid, 'tab' => 'journal', 'consensus' => 'start', 'revision' => 1,
+            'id' => $this->instance->cmid, 'tab' => 'journal', 'consensus' => 'start', 'statetoken' => $old,
             'group' => $this->groups['A']->id,
         ], true);
         $this->assertSame(1, $DB->count_records('vimipad_snapshot'));

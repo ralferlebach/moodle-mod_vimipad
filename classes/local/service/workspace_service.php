@@ -377,9 +377,9 @@ class workspace_service {
         $relationfields = 'id, stableid, sourceid, targetid, type, label, direction, metadatajson';
         $containerfields = 'id, stableid, type, label, geometryjson, metadatajson';
         $conditions = ['workspaceid' => $workspaceid, 'deleted' => 0];
-        $nodes = $DB->get_records('vimipad_node', $conditions, '', $nodefields);
-        $relations = $DB->get_records('vimipad_relation', $conditions, '', $relationfields);
-        $containers = $DB->get_records('vimipad_container', $conditions, '', $containerfields);
+        $nodes = $DB->get_records('vimipad_node', $conditions, 'id ASC', $nodefields);
+        $relations = $DB->get_records('vimipad_relation', $conditions, 'id ASC', $relationfields);
+        $containers = $DB->get_records('vimipad_container', $conditions, 'id ASC', $containerfields);
 
         return [
             'workspace' => $workspace,

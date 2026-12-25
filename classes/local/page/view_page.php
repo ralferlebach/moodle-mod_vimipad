@@ -291,7 +291,13 @@ class view_page {
         $workspace = $this->own_workspace();
         try {
             $result = (new snapshot_service())
-                ->create_submission($this->instance, $workspace, $this->context, (int) $USER->id);
+                ->create_submission(
+                    $this->instance,
+                    $workspace,
+                    $this->context,
+                    (int) $USER->id,
+                    optional_param('statetoken', '', PARAM_ALPHANUM)
+                );
         } catch (\moodle_exception $e) {
             redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
         }
@@ -324,17 +330,15 @@ class view_page {
         $members = (new snapshot_service())->consensus_required_userids($workspace, $this->context);
         try {
             $service = new consensus_service();
+            $step = [
+                $this->instance, $workspace, $this->context, (int) $USER->id,
+                optional_param('statetoken', '', PARAM_ALPHANUM),
+            ];
             if ($action === 'cancel') {
-                $service->cancel($this->instance, $workspace, $this->context, (int) $USER->id);
+                $service->cancel(...$step);
                 $result = null;
             } else {
-                $result = $service->$action(
-                    $this->instance,
-                    $workspace,
-                    $this->context,
-                    (int) $USER->id,
-                    required_param('revision', PARAM_INT)
-                );
+                $result = $service->$action(...$step);
             }
         } catch (\moodle_exception $e) {
             redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
@@ -784,7 +788,7 @@ class view_page {
      * @param string $class The classes of the button.
      * @param string $formclass The classes of the form.
      * @param bool $agree Whether there is a box to tick first.
-     * @param int|null $revision The state of the map that is agreed to, if it matters.
+     * @param string $statetoken What the person sees, if the step is bound to it.
      * @return string HTML.
      */
     private function journal_form(
@@ -794,12 +798,12 @@ class view_page {
         string $class,
         string $formclass = 'd-inline',
         bool $agree = false,
-        ?int $revision = null
+        string $statetoken = ''
     ): string {
         $fields = html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
             . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => $name, 'value' => $value]);
-        if ($revision !== null) {
-            $fields .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'revision', 'value' => $revision]);
+        if ($statetoken !== '') {
+            $fields .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'statetoken', 'value' => $statetoken]);
         }
         if ($agree) {
             $fields .= html_writer::tag('label', html_writer::empty_tag('input', [
@@ -828,7 +832,7 @@ class view_page {
                 value: 'start',
                 label: get_string('consensus:start', 'mod_vimipad'),
                 class: 'btn btn-primary',
-                revision: (int) $ws->currentrevision
+                statetoken: $status['statetoken']
             );
             return;
         }
@@ -880,14 +884,15 @@ class view_page {
                 'btn btn-primary',
                 'd-inline',
                 true,
-                (int) $ws->currentrevision
+                $status['statetoken']
             );
         }
         echo ' ' . $this->journal_form(
-            'consensus',
-            'cancel',
-            get_string('consensus:cancel', 'mod_vimipad'),
-            'btn btn-outline-danger'
+            name: 'consensus',
+            value: 'cancel',
+            label: get_string('consensus:cancel', 'mod_vimipad'),
+            class: 'btn btn-outline-danger',
+            statetoken: $status['statetoken']
         );
     }
 

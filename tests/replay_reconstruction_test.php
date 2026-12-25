@@ -40,7 +40,7 @@ final class replay_reconstruction_test extends \advanced_testcase {
         $this->resetAfterTest();
 
         $course = $this->getDataGenerator()->create_course();
-        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $ws = (object) [
             'vimipadid' => $vimipad->id,
             'userid' => 0,
@@ -58,14 +58,14 @@ final class replay_reconstruction_test extends \advanced_testcase {
             $rev,
             'node_create',
             ['stableid' => 'node_aaaaaaaaaaaa', 'type' => 'concept', 'label' => 'A'],
-            1
+            2
         )['revision'];
         $rev = $svc->apply(
             $ws->id,
             $rev,
             'node_create',
             ['stableid' => 'node_bbbbbbbbbbbb', 'type' => 'concept', 'label' => 'B'],
-            1
+            2
         )['revision'];
         $rev = $svc->apply(
             $ws->id,
@@ -76,7 +76,7 @@ final class replay_reconstruction_test extends \advanced_testcase {
             'type' => 'link',
             'label' => 'r',
             'direction' => 1],
-            1
+            2
         )['revision'];
         $rev = $svc->apply(
             $ws->id,
@@ -84,7 +84,7 @@ final class replay_reconstruction_test extends \advanced_testcase {
             'container_create',
             ['stableid' => 'cont_aaaaaaaaaaaa', 'type' => 'group', 'label' => 'C',
             'geometryjson' => '{"x":0,"y":0,"w":100,"h":100}'],
-            1
+            2
         )['revision'];
 
         $state = (new reconstruction_service())->reconstruct($ws->id, $rev);
@@ -107,7 +107,7 @@ final class replay_reconstruction_test extends \advanced_testcase {
         $this->resetAfterTest();
 
         $course = $this->getDataGenerator()->create_course();
-        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $vimipad = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $ws = (object) [
             'vimipadid' => $vimipad->id,
             'userid' => 0,
@@ -139,7 +139,7 @@ final class replay_reconstruction_test extends \advanced_testcase {
             'container_create',
             ['stableid' => 'cont_ffffffffffff', 'type' => 'group', 'label' => 'C',
             'geometryjson' => '{"x":0,"y":0,"w":80,"h":80}'],
-            1
+            2
         )['revision'];
 
         $state = (new reconstruction_service())->reconstruct($ws->id, $rev);

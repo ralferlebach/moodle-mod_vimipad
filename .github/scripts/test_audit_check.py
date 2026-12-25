@@ -40,6 +40,10 @@ class AuditTest(unittest.TestCase):
     def test_shipped_code_has_no_exceptions(self):
         self.assertEqual(len(self.check({'GHSA-aaaa': {'reason': 'x', 'until': '2027-01-31'}}, runtime=True)), 1)
 
+    def test_lower_levels_are_named(self):
+        self.assertEqual(audit_check.advisories(HIGH, lower=True), {'GHSA-bbbb': ('small', 'moderate')})
+        self.assertEqual(audit_check.advisories(HIGH), {'GHSA-aaaa': ('parser', 'high')})
+
     def test_a_failed_audit_is_no_pass(self):
         with self.assertRaises(ValueError):
             self.check({}, {'error': {'code': 'ENOTFOUND'}})

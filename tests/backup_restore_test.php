@@ -300,6 +300,44 @@ final class backup_restore_test extends \advanced_testcase {
     }
 
     /**
+     * Take care that no database happens to hand the elements of a map out as they were made.
+     *
+     * The stable ids are given so that sorting by them, which is what MariaDB does with the
+     * index on them, puts the elements the other way round. Every row is written again, the
+     * first one last, and so PostgreSQL finds them the other way round as well.
+     *
+     * @param int $workspaceid The map.
+     * @param bool $rename Whether to give new stable ids, too.
+     * @return void
+     */
+    private function shuffle_rows(int $workspaceid, bool $rename): void {
+        global $DB;
+        $new = [];
+        foreach (['node', 'relation', 'container'] as $kind) {
+            $ids = $DB->get_records_menu("vimipad_$kind", ['workspaceid' => $workspaceid], 'id DESC', 'id, stableid');
+            foreach (array_keys($ids) as $place => $id) {
+                if ($rename) {
+                    $new[$ids[$id]] = $kind . '_' . str_repeat(chr(ord('a') + $place), 12);
+                    $DB->set_field("vimipad_$kind", 'stableid', $new[$ids[$id]], ['id' => $id]);
+                }
+                $DB->set_field("vimipad_$kind", 'deleted', 0, ['id' => $id]);
+            }
+        }
+        if (!$rename) {
+            return;
+        }
+        foreach ($DB->get_records('vimipad_relation', ['workspaceid' => $workspaceid]) as $relation) {
+            $relation->sourceid = $new[$relation->sourceid];
+            $relation->targetid = $new[$relation->targetid];
+            $DB->update_record('vimipad_relation', $relation);
+        }
+        foreach ($DB->get_records('vimipad_layout', ['workspaceid' => $workspaceid]) as $layout) {
+            $layout->layoutjson = strtr($layout->layoutjson, $new);
+            $DB->update_record('vimipad_layout', $layout);
+        }
+    }
+
+    /**
      * The submission of a group comes back with its group, its members and its grade.
      */
     public function test_group_submission_survives(): void {
@@ -322,13 +360,23 @@ final class backup_restore_test extends \advanced_testcase {
         $workspace = $service->get_or_create_for_group($instance, (int) $group->id);
         (new \mod_vimipad\local\service\import_service())->import_json(json_encode([
             'generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
-                'nodes' => [['stableid' => 'a', 'label' => 'A'], ['stableid' => 'b', 'label' => 'B']],
-                'relations' => [['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to']],
-                'containers' => [['stableid' => 'c', 'label' => 'Box', 'geometryjson' => '{"x":0,"y":0,"w":300,"h":200}']],
+                'nodes' => [
+                    ['stableid' => 'a', 'label' => 'A', 'metadatajson' => '{"shape":"ellipse"}'],
+                    ['stableid' => 'b', 'label' => 'B'], ['stableid' => 'd', 'label' => 'D'],
+                ],
+                'relations' => [
+                    ['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to', 'direction' => 1],
+                    ['stableid' => 's', 'sourceid' => 'b', 'targetid' => 'd', 'label' => 'from', 'direction' => 2],
+                ],
+                'containers' => [
+                    ['stableid' => 'c', 'label' => 'Box', 'geometryjson' => '{"x":0,"y":0,"w":300,"h":200}'],
+                    ['stableid' => 'e', 'label' => 'Far', 'geometryjson' => '{"x":900,"y":0,"w":300,"h":200}'],
+                ],
                 'memberships' => [['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'a']],
                 'layout' => ['v' => 1, 'pos' => ['a' => ['x' => 10, 'y' => 20]], 'size' => ['a' => ['w' => 90, 'h' => 40]]],
             ],
         ]), $workspace, $members[1]);
+        $this->shuffle_rows((int) $workspace->id, true);
         $snapshot = (new \mod_vimipad\local\service\snapshot_service())
             ->create_submission(
                 $instance,
@@ -366,8 +414,48 @@ final class backup_restore_test extends \advanced_testcase {
             unset($map['metadata']);
             return json_decode(json_encode($map), true);
         };
-        $this->assertEquals($value((int) $workspace->id), $value((int) $newworkspace->id));
-        $this->assertCount(1, $value((int) $newworkspace->id)['memberships']);
+        $id = (int) $newworkspace->id;
+        $map = $value((int) $workspace->id);
+        $this->shuffle_rows($id, false);
+        $this->assertSame($map, $value($id));
+        // The elements stand as they were made, here, there, in what was handed in, and for the editor.
+        $state = $service->get_state($id);
+        $frozen = json_decode($newsnapshot->snapshotjson, true);
+        foreach (['nodes' => ['A', 'B', 'D'], 'relations' => ['to', 'from'], 'containers' => ['Box', 'Far']] as $kind => $labels) {
+            $this->assertSame($labels, array_column($map[$kind], 'label'));
+            $this->assertSame($labels, array_column($frozen[$kind], 'label'));
+            $this->assertSame($labels, array_column($state[$kind], 'label'));
+        }
+        $this->assertSame($snapshot->snapshotjson, $newsnapshot->snapshotjson);
+        $this->assertSame([8, 8], [(int) $newsnapshot->revision, $map['revision']]);
+        $this->assertSame([['container_bbbbbbbbbbbb', 'node_cccccccccccc']], array_map(
+            fn(array $member): array => [$member['containerstableid'], $member['itemstableid']],
+            $map['memberships']
+        ));
+
+        // The comparison sees every real difference.
+        $changes = [
+            ['vimipad_node', 'label', 'X', 'label'],
+            ['vimipad_node', 'metadatajson', '{"shape":"diamond"}', 'metadatajson'],
+            ['vimipad_node', 'stableid', 'node_eeeeeeeeeeee', 'stableid'],
+            ['vimipad_relation', 'targetid', 'node_cccccccccccc', 'targetid'],
+            ['vimipad_relation', 'direction', 0, 'direction'],
+            ['vimipad_container', 'geometryjson', '{"x":500,"y":500,"w":9,"h":9}', 'geometryjson'],
+            ['vimipad_layout', 'layoutjson', '{"v":1,"pos":{},"size":{}}', 'layoutjson'],
+        ];
+        foreach ($changes as [$table, $field, $new, $name]) {
+            $row = $DB->get_records($table, ['workspaceid' => $id], 'id ASC', '*', 0, 1);
+            $row = reset($row);
+            $DB->set_field($table, $field, $new, ['id' => $row->id]);
+            $this->assertNotEquals($map, $value($id), "$table: $name");
+            $DB->set_field($table, $field, $row->$field, ['id' => $row->id]);
+            $this->assertSame($map, $value($id), "$table: $name");
+        }
+        // Another order of the elements is another map, too: it is what is drawn on top.
+        [$first, $second] = array_values($DB->get_records('vimipad_node', ['workspaceid' => $id], 'id ASC', '*', 0, 2));
+        $DB->delete_records('vimipad_node', ['id' => $first->id]);
+        $DB->insert_record('vimipad_node', $first);
+        $this->assertNotEquals($map, $value($id));
     }
 
     /**

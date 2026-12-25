@@ -21,6 +21,7 @@ namespace mod_vimipad;
 // phpcs:disable moodle.PHPUnit.TestCaseCovers
 
 use core_external\external_api;
+use mod_vimipad\local\service\consensus_service;
 use mod_vimipad\local\service\workspace_service;
 
 /**
@@ -93,11 +94,18 @@ final class contract_test extends \advanced_testcase {
      * @return array The data, or the exception as Moodle hands it out.
      */
     private function call(string $function, array $args): array {
+        global $DB;
         $_POST['sesskey'] = sesskey();
         $class = 'mod_vimipad\\external\\' . $function;
         $known = array_keys($class::execute_parameters()->keys);
         $args += array_intersect_key(
-            ['cmid' => $this->instance->cmid, 'workspaceid' => $this->wsid, 'groupid' => $this->groupid],
+            [
+                'cmid' => $this->instance->cmid, 'workspaceid' => $this->wsid, 'groupid' => $this->groupid,
+                'statetoken' => consensus_service::state_token(
+                    $this->instance,
+                    $DB->get_record('vimipad_workspace', ['id' => $this->wsid], '*', MUST_EXIST)
+                ),
+            ],
             array_flip($known)
         );
         return external_api::call_external_function('mod_vimipad_' . $function, $args, true);

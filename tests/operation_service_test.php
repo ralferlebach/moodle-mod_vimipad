@@ -380,7 +380,7 @@ final class operation_service_test extends \advanced_testcase {
                 $rev,
                 'node_create',
                 ['type' => 'concept', 'label' => 'N' . $i],
-                1
+                $this->userid
             );
             $rev = (int) $result['revision'];
         }

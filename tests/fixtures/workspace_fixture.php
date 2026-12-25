@@ -48,7 +48,7 @@ trait workspace_fixture {
     protected function set_up_workspace(): void {
         global $DB;
         $course = $this->getDataGenerator()->create_course();
-        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $now = time();
         $this->workspaceid = (int) $DB->insert_record('vimipad_workspace', (object) [
             'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
@@ -87,7 +87,7 @@ trait workspace_fixture {
      * @return array{0: int, 1: ?string} [new revision, server-assigned stable id or null]
      */
     private function op(operation_service $service, int $rev, string $type, array $payload): array {
-        $r = $service->apply($this->workspaceid, $rev, $type, $payload, 1);
+        $r = $service->apply($this->workspaceid, $rev, $type, $payload, $this->userid ?? 2);
         return [(int) $r['revision'], $r['stableid'] ?? null];
     }
 }

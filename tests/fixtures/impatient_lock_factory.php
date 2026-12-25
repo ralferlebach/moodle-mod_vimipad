@@ -24,8 +24,17 @@ namespace mod_vimipad\fixtures;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class impatient_lock_factory extends \core\lock\db_record_lock_factory {
+    /** @var array<string,callable> What others do while somebody waits for a lock, by resource. Each happens once. */
+    public static array $waiting = [];
+
+    /** @var array<string,callable> What others try as soon as somebody has a lock, by resource. Each happens once. */
+    public static array $holding = [];
+
     /**
      * Get a lock now or not at all.
+     *
+     * What {@see self::$waiting} and {@see self::$holding} say happens at exactly this point,
+     * so that a test decides who comes first.
      *
      * @param string $resource What to lock.
      * @param int $timeout Not used.
@@ -33,6 +42,26 @@ class impatient_lock_factory extends \core\lock\db_record_lock_factory {
      * @return \core\lock\lock|bool The lock, or false.
      */
     public function get_lock($resource, $timeout, $maxlifetime = 86400) {
-        return parent::get_lock($resource, 0, $maxlifetime);
+        self::happen(self::$waiting, (string) $resource);
+        $lock = parent::get_lock($resource, 0, $maxlifetime);
+        if ($lock) {
+            self::happen(self::$holding, (string) $resource);
+        }
+        return $lock;
+    }
+
+    /**
+     * Let something happen, once.
+     *
+     * @param callable[] $events What is planned, by resource.
+     * @param string $resource Whose turn it is.
+     * @return void
+     */
+    private static function happen(array &$events, string $resource): void {
+        if (isset($events[$resource])) {
+            $event = $events[$resource];
+            unset($events[$resource]);
+            $event();
+        }
     }
 }

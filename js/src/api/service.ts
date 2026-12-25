@@ -326,12 +326,14 @@ export class ApiClient {
      * Submit the workspace as an immutable snapshot for grading.
      *
      * @param workspaceid The workspace id.
+     * @param statetoken What the user has seen, where all members of a group have to agree.
      * @returns The created snapshot id and its status.
      */
-    async createSnapshot(workspaceid: number): Promise<{snapshotid: number; status: number; pending: number}> {
+    async createSnapshot(workspaceid: number, statetoken = ''): Promise<{snapshotid: number; status: number; pending: number}> {
         const result = await this.transport('mod_vimipad_create_snapshot', {
             cmid: this.cmid,
             workspaceid,
+            statetoken,
         });
         return result as {snapshotid: number; status: number; pending: number};
     }

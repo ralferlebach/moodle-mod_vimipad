@@ -63,7 +63,7 @@ final class membership_integrity_test extends \advanced_testcase {
         $this->expectException(\moodle_exception::class);
         $service->apply($this->workspaceid, $rev, 'membership_add', [
             'containerstableid' => $cid, 'itemtype' => 'node', 'itemstableid' => 'node_missing0001',
-        ], 1);
+        ], 2);
     }
 
     /**
@@ -78,7 +78,7 @@ final class membership_integrity_test extends \advanced_testcase {
         $this->expectException(\invalid_parameter_exception::class);
         $service->apply($this->workspaceid, $rev, 'membership_add', [
             'containerstableid' => $cid, 'itemtype' => 'container', 'itemstableid' => $cid,
-        ], 1);
+        ], 2);
     }
 
     /**
@@ -193,7 +193,7 @@ final class membership_integrity_test extends \advanced_testcase {
                 $outside => ['x' => 500, 'y' => 500],
             ],
             'size' => [],
-        ]), '', 1);
+        ]), '', 2);
 
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspaceid], '*', MUST_EXIST);
         $data = (new snapshot_service())->build_normalized($workspace, 'conceptmap');

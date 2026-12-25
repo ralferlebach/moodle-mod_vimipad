@@ -334,7 +334,7 @@ class grading_panel {
         }
 
         // Existing annotations.
-        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC');
+        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC, id ASC');
         if ($annotations) {
             echo html_writer::tag('h4', get_string('annotations', 'mod_vimipad'));
             $list = [];

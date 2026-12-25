@@ -16,6 +16,7 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\access;
 use mod_vimipad\local\lock\workspace_writelock;
 
 /**
@@ -46,12 +47,13 @@ class layout_service {
      * @param string $viewportjson The viewport JSON payload.
      * @param int $userid The acting user id.
      * @param string $mode 'replace' (default) or 'merge'.
-     * @param array $pinnedstableids Node stable ids whose position/size must not
+     * @param array|null $pinnedstableids Node stable ids whose position/size must not
      *     change (move-locked elements under active lock enforcement). Their
      *     stored geometry is restored after the merge, so a move-locked node
      *     cannot be repositioned via the layout channel. A node with no stored
      *     position yet (first placement) is not pinned. Empty by default (no
-     *     enforcement — e.g. the import path or a bypassing manager).
+     *     enforcement — e.g. the import path or a bypassing manager). Null for
+     *     whichever are locked once it is this layout's turn.
      * @return void
      * @throws \moodle_exception If the layout is being written concurrently and the lock times out.
      */
@@ -62,31 +64,69 @@ class layout_service {
         string $viewportjson,
         int $userid,
         string $mode = 'replace',
-        array $pinnedstableids = []
+        ?array $pinnedstableids = []
     ): void {
         self::assert_valid($layoutjson, $viewportjson);
-        // While a group agrees to hand its map in, a move counts as a change if it puts an
-        // element into another container. The write lock keeps the last confirmation from
-        // coming in between.
-        $writelock = consensus_service::is_voting($workspaceid) ? workspace_writelock::acquire($workspaceid) : null;
+        // Positions are part of what is handed in, and say what is in which container. So a
+        // layout takes turns with every other change and with the submission. Whether a vote
+        // is under way is asked only then: asked before, one could begin in between.
+        $writelock = workspace_writelock::acquire($workspaceid);
         try {
+            access::recheck_edit($workspaceid, $userid);
+            $pinnedstableids ??= $this->move_locked_node_stableids($workspaceid);
             $lock = self::acquire_lock($workspaceid, $profile);
             try {
-                $before = $writelock === null ? [] : $this->memberships($workspaceid, $profile);
-                $this->save_locked($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
-                if ($writelock === null) {
-                    // Somebody may have begun to agree just now, to the map as it was.
-                    if (consensus_service::is_voting($workspaceid)) {
-                        consensus_service::withdraw($workspaceid);
-                    }
-                } else if ($before !== $this->memberships($workspaceid, $profile)) {
-                    consensus_service::withdraw($workspaceid);
-                }
+                $this->save_and_withdraw(
+                    $workspaceid,
+                    $profile,
+                    fn() => $this->save_locked(
+                        $workspaceid,
+                        $profile,
+                        $layoutjson,
+                        $viewportjson,
+                        $userid,
+                        $mode,
+                        $pinnedstableids
+                    )
+                );
             } finally {
                 $lock->release();
             }
         } finally {
-            $writelock?->release();
+            $writelock->release();
+        }
+    }
+
+    /**
+     * Store a layout. If it puts an element into another container while a group agrees to
+     * hand the map in, that is a change of the map, and the consent goes with it. Both
+     * happen or neither.
+     *
+     * @param int $workspaceid The workspace id.
+     * @param string $profile The diagram profile.
+     * @param callable $save Stores the layout.
+     * @return void
+     */
+    private function save_and_withdraw(int $workspaceid, string $profile, callable $save): void {
+        global $DB;
+
+        if (!consensus_service::is_voting($workspaceid)) {
+            $save();
+            return;
+        }
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $before = $this->memberships($workspaceid, $profile);
+            $save();
+            if ($before !== $this->memberships($workspaceid, $profile)) {
+                consensus_service::withdraw($workspaceid);
+            }
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            if ($transaction->is_disposed()) {
+                throw $e;
+            }
+            $transaction->rollback($e);
         }
     }
 

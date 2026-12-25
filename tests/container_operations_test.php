@@ -44,7 +44,7 @@ final class container_operations_test extends \advanced_testcase {
 
         global $DB;
         $course = $this->getDataGenerator()->create_course();
-        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $now = time();
         $this->workspaceid = (int) $DB->insert_record('vimipad_workspace', (object) [
             'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
@@ -95,12 +95,12 @@ final class container_operations_test extends \advanced_testcase {
         $rev = 0;
 
         // A node to place into the container.
-        $r = $service->apply($this->workspaceid, $rev, 'node_create', ['type' => 'concept', 'label' => 'A'], 1);
+        $r = $service->apply($this->workspaceid, $rev, 'node_create', ['type' => 'concept', 'label' => 'A'], 2);
         $rev = $r['revision'];
         $nodeid = $r['stableid'];
 
         // Create a container.
-        $r = $service->apply($this->workspaceid, $rev, 'container_create', ['type' => 'group', 'label' => 'Cluster'], 1);
+        $r = $service->apply($this->workspaceid, $rev, 'container_create', ['type' => 'group', 'label' => 'Cluster'], 2);
         $rev = $r['revision'];
         $containerid = $r['stableid'];
         $this->assertNotEmpty($containerid);
@@ -111,14 +111,14 @@ final class container_operations_test extends \advanced_testcase {
         // Update its label.
         $r = $service->apply($this->workspaceid, $rev, 'container_update', [
             'stableid' => $containerid, 'label' => 'Renamed',
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
         $this->assertSame('Renamed', $DB->get_field('vimipad_container', 'label', ['stableid' => $containerid]));
 
         // Add the node as a member.
         $r = $service->apply($this->workspaceid, $rev, 'membership_add', [
             'containerstableid' => $containerid, 'itemtype' => 'node', 'itemstableid' => $nodeid, 'sortorder' => 3,
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
         $cid = (int) $DB->get_field('vimipad_container', 'id', ['stableid' => $containerid]);
         $this->assertTrue($DB->record_exists('vimipad_membership', [
@@ -128,7 +128,7 @@ final class container_operations_test extends \advanced_testcase {
         // Adding again is an upsert (still one row), updating sortorder.
         $r = $service->apply($this->workspaceid, $rev, 'membership_add', [
             'containerstableid' => $containerid, 'itemtype' => 'node', 'itemstableid' => $nodeid, 'sortorder' => 9,
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
         $this->assertCount(1, $DB->get_records('vimipad_membership', ['containerid' => $cid]));
         $this->assertEquals(9, $DB->get_field('vimipad_membership', 'sortorder', ['containerid' => $cid]));
@@ -136,16 +136,16 @@ final class container_operations_test extends \advanced_testcase {
         // Remove the membership.
         $r = $service->apply($this->workspaceid, $rev, 'membership_remove', [
             'containerstableid' => $containerid, 'itemtype' => 'node', 'itemstableid' => $nodeid,
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
         $this->assertCount(0, $DB->get_records('vimipad_membership', ['containerid' => $cid]));
 
         // Delete the container (soft) and confirm memberships are gone.
         $service->apply($this->workspaceid, $rev, 'membership_add', [
             'containerstableid' => $containerid, 'itemtype' => 'node', 'itemstableid' => $nodeid,
-        ], 1);
+        ], 2);
         $rev = (int) $DB->get_field('vimipad_workspace', 'currentrevision', ['id' => $this->workspaceid]);
-        $service->apply($this->workspaceid, $rev, 'container_delete', ['stableid' => $containerid], 1);
+        $service->apply($this->workspaceid, $rev, 'container_delete', ['stableid' => $containerid], 2);
         $this->assertEquals(1, $DB->get_field('vimipad_container', 'deleted', ['id' => $cid]));
         $this->assertCount(0, $DB->get_records('vimipad_membership', ['containerid' => $cid]));
     }
@@ -185,7 +185,7 @@ final class container_operations_test extends \advanced_testcase {
         ];
 
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspaceid], '*', MUST_EXIST);
-        $counts = (new import_service())->import_json(json_encode($envelope), $workspace, 1, 'append');
+        $counts = (new import_service())->import_json(json_encode($envelope), $workspace, 2, 'append');
 
         $this->assertSame(1, $counts['nodes']);
         $this->assertSame(1, $counts['containers']);
@@ -220,7 +220,7 @@ final class container_operations_test extends \advanced_testcase {
         $service = new operation_service();
         $rev = 0;
 
-        $r = $service->apply($this->workspaceid, $rev, 'container_create', ['type' => 'group', 'label' => 'Box'], 1);
+        $r = $service->apply($this->workspaceid, $rev, 'container_create', ['type' => 'group', 'label' => 'Box'], 2);
         $rev = $r['revision'];
         $cid = $r['stableid'];
 
@@ -228,20 +228,20 @@ final class container_operations_test extends \advanced_testcase {
         $locked = json_encode(['locked' => true, 'editable' => []]);
         $r = $service->apply($this->workspaceid, $rev, 'container_update', [
             'stableid' => $cid, 'metadatajson' => $locked,
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
 
         // An ordinary editor (no bypass) cannot move/resize or delete it.
         try {
             $service->apply($this->workspaceid, $rev, 'container_update', [
                 'stableid' => $cid, 'geometryjson' => json_encode(['x' => 5, 'y' => 5, 'w' => 200, 'h' => 150]),
-            ], 1);
+            ], 2);
             $this->fail('Expected error:elementlocked on geometry change.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:elementlocked', $e->errorcode);
         }
         try {
-            $service->apply($this->workspaceid, $rev, 'container_delete', ['stableid' => $cid], 1);
+            $service->apply($this->workspaceid, $rev, 'container_delete', ['stableid' => $cid], 2);
             $this->fail('Expected error:elementlocked on delete.');
         } catch (\moodle_exception $e) {
             $this->assertSame('error:elementlocked', $e->errorcode);
@@ -251,8 +251,8 @@ final class container_operations_test extends \advanced_testcase {
         $author = new operation_service(true);
         $r = $author->apply($this->workspaceid, $rev, 'container_update', [
             'stableid' => $cid, 'geometryjson' => json_encode(['x' => 5, 'y' => 5, 'w' => 200, 'h' => 150]),
-        ], 1);
+        ], 2);
         $rev = $r['revision'];
-        $author->apply($this->workspaceid, $rev, 'container_delete', ['stableid' => $cid], 1);
+        $author->apply($this->workspaceid, $rev, 'container_delete', ['stableid' => $cid], 2);
     }
 }

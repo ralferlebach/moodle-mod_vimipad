@@ -187,4 +187,27 @@ final class layout_lock_enforcement_test extends \advanced_testcase {
         $stored = json_decode($service->get_layout_json($this->workspaceid, 'conceptmap'), true);
         $this->assertSame(['x' => 2, 'y' => 2], $stored['pos']['a']);
     }
+
+    /**
+     * An element that somebody locks while a layout waits for its turn stays where it is.
+     *
+     * @return void
+     */
+    public function test_locked_while_waiting(): void {
+        global $CFG, $DB;
+        require_once(__DIR__ . '/fixtures/impatient_lock_factory.php');
+        $CFG->lock_factory = fixtures\impatient_lock_factory::class;
+        $this->make_node('a');
+        $this->make_node('b');
+        $service = new layout_service();
+        $save = fn(int $x) => $service->save($this->workspaceid, 'conceptmap', json_encode([
+            'v' => 1, 'pos' => ['a' => ['x' => $x, 'y' => 1], 'b' => ['x' => $x, 'y' => 1]],
+        ]), '', $this->userid, 'merge', null);
+        $save(10);
+        fixtures\impatient_lock_factory::$waiting["write_{$this->workspaceid}"]
+            = fn() => $DB->set_field('vimipad_node', 'metadatajson', $this->movelock(), ['stableid' => 'a']);
+        $save(20);
+        $stored = json_decode($service->get_layout_json($this->workspaceid, 'conceptmap'), true);
+        $this->assertSame([10, 20], [$stored['pos']['a']['x'], $stored['pos']['b']['x']]);
+    }
 }

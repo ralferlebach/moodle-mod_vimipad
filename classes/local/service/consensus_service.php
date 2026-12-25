@@ -33,6 +33,9 @@ use stdClass;
  * confirmed, finalises the snapshot (voting -> submitted); cancelling clears all
  * confirmations (voting -> open).
  *
+ * Every step is bound to what the person has seen: the state token names the map as it
+ * would be handed in and the process that is under way. There is no step without one.
+ *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -78,7 +81,7 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The initiating user id.
-     * @param int|null $revision The state of the map that the user has seen, or null not to check it.
+     * @param string $statetoken What the user has seen, see state_token().
      * @return array The status after starting (see get_status()).
      * @throws \moodle_exception If consensus does not apply or is already under way.
      */
@@ -87,9 +90,9 @@ class consensus_service {
         stdClass $workspace,
         \context $context,
         int $userid,
-        ?int $revision = null
+        string $statetoken
     ): array {
-        return $this->agree($instance, $workspace, $context, $userid, self::STATE_OPEN, $revision);
+        return $this->agree($instance, $workspace, $context, $userid, self::STATE_OPEN, $statetoken);
     }
 
     /**
@@ -99,7 +102,7 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The confirming user id.
-     * @param int|null $revision The state of the map that the user has seen, or null not to check it.
+     * @param string $statetoken What the user has seen, see state_token().
      * @return array The status after confirming (see get_status()).
      * @throws \moodle_exception If no process is under way or the map has changed.
      */
@@ -108,9 +111,30 @@ class consensus_service {
         stdClass $workspace,
         \context $context,
         int $userid,
-        ?int $revision = null
+        string $statetoken
     ): array {
-        return $this->agree($instance, $workspace, $context, $userid, self::STATE_VOTING, $revision);
+        return $this->agree($instance, $workspace, $context, $userid, self::STATE_VOTING, $statetoken);
+    }
+
+    /**
+     * Agree by the way of a direct submission: starts the process or confirms, whichever is due.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $workspace The group workspace.
+     * @param \context $context The module context.
+     * @param int $userid The submitting user id.
+     * @param string $statetoken What the user has seen, see state_token().
+     * @return array The status after recording (see get_status()).
+     * @throws \moodle_exception If the map or the process has changed.
+     */
+    public function submit(
+        stdClass $instance,
+        stdClass $workspace,
+        \context $context,
+        int $userid,
+        string $statetoken
+    ): array {
+        return $this->agree($instance, $workspace, $context, $userid, null, $statetoken);
     }
 
     /**
@@ -120,10 +144,17 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The acting user id.
+     * @param string $statetoken What the user has seen, see state_token().
      * @return void
-     * @throws \moodle_exception If no process is under way.
+     * @throws \moodle_exception If no process is under way, or another one than the user has seen.
      */
-    public function cancel(stdClass $instance, stdClass $workspace, \context $context, int $userid): void {
+    public function cancel(
+        stdClass $instance,
+        stdClass $workspace,
+        \context $context,
+        int $userid,
+        string $statetoken
+    ): void {
         global $DB;
 
         $this->require_consensus($instance, $workspace);
@@ -132,8 +163,9 @@ class consensus_service {
         // handing the map in.
         $lock = workspace_writelock::acquire((int) $workspace->id);
         try {
+            $instance = $DB->get_record('vimipad', ['id' => (int) $instance->id], '*', MUST_EXIST);
             $fresh = $DB->get_record('vimipad_workspace', ['id' => (int) $workspace->id], '*', MUST_EXIST);
-            $this->require_state($fresh, self::STATE_VOTING);
+            $this->require_seen($instance, $fresh, $context, $userid, self::STATE_VOTING, $statetoken);
             self::withdraw((int) $fresh->id);
         } finally {
             $lock->release();
@@ -154,6 +186,50 @@ class consensus_service {
     }
 
     /**
+     * The same for all maps of an activity, when a setting changes what is handed in.
+     *
+     * @param int $instanceid The activity.
+     * @return void
+     */
+    public static function withdraw_all(int $instanceid): void {
+        global $DB;
+
+        $DB->delete_records_select(
+            'vimipad_submissionintent',
+            'workspaceid IN (SELECT id FROM {vimipad_workspace} WHERE vimipadid = ?)',
+            [$instanceid]
+        );
+    }
+
+    /**
+     * The identity of what somebody agrees to.
+     *
+     * It covers the elements of the map, their revision and which of them are in which
+     * container, and the process under way. Where the elements stand is no part of it:
+     * to move something about is no change, unless it gets into another container.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $workspace The group workspace. Its id is 0 if nobody has begun.
+     * @return string 64 hexadecimal digits.
+     */
+    public static function state_token(stdClass $instance, stdClass $workspace): string {
+        global $DB;
+
+        $workspace->currentrevision ??= 0;
+        $map = (new snapshot_service())->build_normalized($workspace, (string) $instance->defaultprofile);
+        unset($map['layout'], $map['metadata']);
+        // A process ends when it is cancelled or the map changes. The next one is another.
+        $process = $DB->get_field_sql(
+            'SELECT MIN(id) FROM {vimipad_submissionintent} WHERE workspaceid = ?',
+            [(int) $workspace->id]
+        );
+        return hash('sha256', json_encode(
+            [(int) $instance->id, (int) $workspace->groupid, (int) $process, $map],
+            JSON_THROW_ON_ERROR
+        ));
+    }
+
+    /**
      * Whether confirmations are being collected for a map.
      *
      * @param int $workspaceid The map.
@@ -171,7 +247,7 @@ class consensus_service {
      * @param stdClass $instance The activity instance.
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
-     * @return array The status: state, members (userid + confirmed), startedby, timestarted.
+     * @return array The status: state, statetoken, members (userid + confirmed), startedby, timestarted.
      */
     public function get_status(stdClass $instance, stdClass $workspace, \context $context): array {
         global $DB;
@@ -180,7 +256,7 @@ class consensus_service {
         $intents = $DB->get_records(
             'vimipad_submissionintent',
             ['workspaceid' => (int) $workspace->id],
-            'timecreated ASC'
+            'timecreated ASC, id ASC'
         );
         $confirmedids = array_map(static fn($intent) => (int) $intent->userid, array_values($intents));
 
@@ -199,6 +275,7 @@ class consensus_service {
 
         return [
             'state' => $this->state($workspace),
+            'statetoken' => self::state_token($instance, $workspace),
             'members' => $members,
             'startedby' => $startedby,
             'timestarted' => $timestarted,
@@ -212,8 +289,8 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The acting user id.
-     * @param int $state The state the process has to be in.
-     * @param int|null $revision The state of the map that the user has seen, or null not to check it.
+     * @param int|null $state The state the process has to be in, or null for start or confirm, whichever is due.
+     * @param string $statetoken What the user has seen, see state_token().
      * @return array The status after recording.
      * @throws \moodle_exception On a closed cut-off, an already-submitted map, another state or a changed map.
      */
@@ -222,49 +299,100 @@ class consensus_service {
         stdClass $workspace,
         \context $context,
         int $userid,
-        int $state,
-        ?int $revision
+        ?int $state,
+        string $statetoken
     ): array {
         global $DB;
 
         $this->require_consensus($instance, $workspace);
         $this->require_member($workspace, $context, $userid);
         $snapshotservice = new snapshot_service();
-        [$lock, $fresh] = $snapshotservice->begin_submission($instance, $workspace);
+        [$lock, $fresh, $instance] = $snapshotservice->begin_submission($instance, $workspace);
 
         try {
             // Everything that can change meanwhile is looked at under the lock.
-            if ($revision !== null && $revision !== (int) $fresh->currentrevision) {
-                throw new \moodle_exception('error:consensuschanged', 'mod_vimipad');
-            }
-            $this->require_state($fresh, $state);
-            if (
-                !$DB->record_exists('vimipad_submissionintent', [
-                'workspaceid' => (int) $fresh->id, 'userid' => $userid,
-                ])
-            ) {
-                $DB->insert_record('vimipad_submissionintent', (object) [
-                    'workspaceid' => (int) $fresh->id, 'userid' => $userid, 'timecreated' => time(),
-                ]);
-            }
+            $this->require_seen($instance, $fresh, $context, $userid, $state ?? $this->state($fresh), $statetoken);
 
-            $required = $snapshotservice->consensus_required_userids($fresh, $context);
-            $have = $DB->get_fieldset_select(
-                'vimipad_submissionintent',
-                'userid',
-                'workspaceid = :wid',
-                ['wid' => (int) $fresh->id]
-            );
-            $remaining = array_diff($required, array_map('intval', $have));
-
-            if (empty($remaining)) {
-                $snapshot = $snapshotservice->finalize($instance, $fresh, $userid);
-                return ['state' => self::STATE_SUBMITTED, 'snapshotid' => (int) $snapshot->id, 'pending' => 0];
+            // The last confirmation and the submission are one step: if the map cannot be
+            // handed in, nobody has agreed to anything either.
+            $result = [];
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $result = $this->record($instance, $fresh, $context, $userid);
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                if ($transaction->is_disposed()) {
+                    throw $e;
+                }
+                $transaction->rollback($e);
             }
-
-            return ['state' => self::STATE_VOTING, 'snapshotid' => 0, 'pending' => count($remaining)];
         } finally {
             $lock->release();
+        }
+
+        return $result;
+    }
+
+    /**
+     * Store a confirmation, and hand the map in if it was the last one.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $fresh The map, read under its write lock.
+     * @param \context $context The module context.
+     * @param int $userid Who agrees.
+     * @return array The status after recording.
+     */
+    private function record(stdClass $instance, stdClass $fresh, \context $context, int $userid): array {
+        global $DB;
+
+        $snapshotservice = new snapshot_service();
+        $mine = ['workspaceid' => (int) $fresh->id, 'userid' => $userid];
+        if (!$DB->record_exists('vimipad_submissionintent', $mine)) {
+            $DB->insert_record('vimipad_submissionintent', (object) ($mine + ['timecreated' => time()]));
+        }
+
+        $required = $snapshotservice->consensus_required_userids($fresh, $context);
+        $have = $DB->get_fieldset_select(
+            'vimipad_submissionintent',
+            'userid',
+            'workspaceid = :wid',
+            ['wid' => (int) $fresh->id]
+        );
+        $remaining = array_diff($required, array_map('intval', $have));
+
+        if (empty($remaining)) {
+            $snapshot = $snapshotservice->finalize($instance, $fresh, $userid);
+            return ['state' => self::STATE_SUBMITTED, 'snapshotid' => (int) $snapshot->id, 'pending' => 0];
+        }
+
+        return ['state' => self::STATE_VOTING, 'snapshotid' => 0, 'pending' => count($remaining)];
+    }
+
+    /**
+     * Ensure that the user may take part, and that things are as they have seen them.
+     *
+     * @param stdClass $instance The activity instance, read under the write lock.
+     * @param stdClass $fresh The map, read under its write lock.
+     * @param \context $context The module context.
+     * @param int $userid The acting user id.
+     * @param int $state The state the process has to be in.
+     * @param string $statetoken What the user has seen, see state_token().
+     * @return void
+     * @throws \moodle_exception If anything is different.
+     */
+    private function require_seen(
+        stdClass $instance,
+        stdClass $fresh,
+        \context $context,
+        int $userid,
+        int $state,
+        string $statetoken
+    ): void {
+        $this->require_consensus($instance, $fresh);
+        $this->require_member($fresh, $context, $userid);
+        $this->require_state($fresh, $state);
+        if (!hash_equals(self::state_token($instance, $fresh), $statetoken)) {
+            throw new \moodle_exception('error:consensuschanged', 'mod_vimipad');
         }
     }
 
