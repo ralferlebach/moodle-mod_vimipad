@@ -16,7 +16,11 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\local\lock\workspace_writelock;
 use mod_vimipad\local\service\consensus_service;
+use mod_vimipad\local\service\import_service;
+use mod_vimipad\local\service\layout_service;
+use mod_vimipad\local\service\operation_service;
 
 /**
  * Tests for the group-consensus submission state machine.
@@ -25,6 +29,8 @@ use mod_vimipad\local\service\consensus_service;
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\service\consensus_service
+ * @covers     \mod_vimipad\local\service\layout_service
+ * @covers     \mod_vimipad\local\service\operation_service
  */
 final class consensus_service_test extends \advanced_testcase {
     /** @var \stdClass The activity instance. */
@@ -217,5 +223,157 @@ final class consensus_service_test extends \advanced_testcase {
         }
         $result = $service->start($this->instance, $this->workspace, $this->context, $this->u1);
         $this->assertSame(consensus_service::STATE_SUBMITTED, $result['state']);
+    }
+
+    /**
+     * Agree or cancel, and say how it went.
+     *
+     * @param string $step What to do.
+     * @param int $userid Who does it.
+     * @param int|null $revision The state of the map they have seen.
+     * @return string The error, or ''.
+     */
+    private function attempt(string $step, int $userid, ?int $revision = null): string {
+        $args = [$this->instance, $this->workspace, $this->context, $userid];
+        try {
+            (new consensus_service())->$step(...($step === 'cancel' ? $args : [...$args, $revision]));
+            return '';
+        } catch (\moodle_exception $e) {
+            return $e->errorcode;
+        }
+    }
+
+    /**
+     * Who has agreed.
+     *
+     * @return int[]
+     */
+    private function agreed(): array {
+        global $DB;
+        return array_map('intval', array_values($DB->get_fieldset_select(
+            'vimipad_submissionintent',
+            'userid',
+            'workspaceid = ? ORDER BY userid',
+            [$this->workspace->id]
+        )));
+    }
+
+    /**
+     * Agreement is to one state of the map. A change by whatever way takes all of it back,
+     * so nothing is handed in that somebody has not seen.
+     */
+    public function test_a_change_takes_the_agreement_back(): void {
+        global $DB;
+        $this->preventResetByRollback();
+        $this->setUser($this->u1);
+        $wsid = (int) $this->workspace->id;
+        $revision = fn(): int => (int) $DB->get_field('vimipad_workspace', 'currentrevision', ['id' => $wsid]);
+        $document = '{"generator":"mod_vimipad","formatversion":1,"data":'
+            . '{"nodes":[{"stableid":"node_bbbbbbbbbbbb","label":"Ice"}]}}';
+        $edit = fn(string $type, array $payload): array
+            => (new operation_service())->apply($wsid, $revision(), $type, $payload, $this->u2);
+        $changes = [
+            'edit' => fn() => $edit('node_create', ['type' => 'concept', 'label' => 'New']),
+            'import' => fn() => (new import_service())->import_json($document, $this->workspace, $this->u2, 'append'),
+        ];
+        foreach ($changes as $name => $change) {
+            $this->assertSame('', $this->attempt('start', $this->u1, $revision()), $name);
+            $seen = $revision();
+            $change();
+            $this->assertGreaterThan($seen, $revision());
+            $this->assertSame([], $this->agreed(), $name);
+            // The last member still has the old page open.
+            $this->assertSame('error:consensuschanged', $this->attempt('confirm', $this->u2, $seen), $name);
+            $this->assertSame('error:consensusnotvoting', $this->attempt('confirm', $this->u2, $revision()), $name);
+            $this->assertSame('error:consensuschanged', $this->attempt('start', $this->u2, $seen), $name);
+            $this->assertSame([], $this->agreed(), $name);
+            $this->assertSame(0, $DB->count_records('vimipad_snapshot'));
+        }
+
+        // An edit that is refused changes nothing, so the agreement stands.
+        $this->assertSame('', $this->attempt('start', $this->u1, $revision()));
+        try {
+            (new operation_service())->apply($wsid, $revision(), 'node_update', ['stableid' => 'node_cccccccccccc'], $this->u2);
+            $this->fail('There is no such node.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame([$this->u1], $this->agreed());
+        }
+        $this->assertSame('', $this->attempt('confirm', $this->u2, $revision()));
+        $this->assertSame($revision(), (int) $DB->get_field('vimipad_snapshot', 'revision', ['workspaceid' => $wsid]));
+        // Too late for everything else, and nothing of it is left behind.
+        foreach (['start', 'confirm', 'cancel'] as $step) {
+            $this->assertNotSame('', $this->attempt($step, $this->u1), $step);
+        }
+        $this->assertSame([], $this->agreed());
+        $this->assertSame(1, $DB->count_records('vimipad_snapshot'));
+    }
+
+    /**
+     * To move something about is no change of the map, unless it gets into another container.
+     */
+    public function test_moving_into_a_container_is_a_change(): void {
+        global $DB;
+        $wsid = (int) $this->workspace->id;
+        $service = new operation_service();
+        $node = $service->apply($wsid, 1, 'node_create', ['type' => 'concept', 'label' => 'A'], $this->u1)['stableid'];
+        $service->apply($wsid, 2, 'container_create', [
+            'type' => 'group', 'label' => 'Box', 'geometryjson' => '{"x":0,"y":0,"w":400,"h":300}',
+        ], $this->u1);
+        $move = fn(int $x) => (new layout_service())->save($wsid, 'conceptmap', json_encode([
+            'v' => 1, 'pos' => [$node => ['x' => $x, 'y' => 700]], 'size' => new \stdClass(),
+        ]), '', $this->u2);
+        $inside = fn() => (new layout_service())->save($wsid, 'conceptmap', json_encode([
+            'v' => 1, 'pos' => [$node => ['x' => 100, 'y' => 100]], 'size' => new \stdClass(),
+        ]), '', $this->u2);
+        $move(900);
+        $this->assertSame('', $this->attempt('start', $this->u1, 3));
+        $move(950);
+        $this->assertSame([$this->u1], $this->agreed());
+        $inside();
+        $this->assertSame([], $this->agreed());
+        $this->assertSame('', $this->attempt('start', $this->u1, 3));
+        $inside();
+        $this->assertSame([$this->u1], $this->agreed());
+        $move(900);
+        $this->assertSame([], $this->agreed());
+        $this->assertSame(0, $DB->count_records('vimipad_snapshot'));
+    }
+
+    /**
+     * Every step waits for the one under way, and looks at the map only then.
+     */
+    public function test_one_step_at_a_time(): void {
+        global $CFG, $DB;
+        // These locks exclude everybody, the same process included.
+        require_once(__DIR__ . '/fixtures/impatient_lock_factory.php');
+        $CFG->lock_factory = fixtures\impatient_lock_factory::class;
+        $wsid = (int) $this->workspace->id;
+        $busy = function (string $step, int $userid) use ($wsid): void {
+            $lock = workspace_writelock::acquire($wsid);
+            try {
+                $before = $this->agreed();
+                $this->assertSame('error:workspacelocked', $this->attempt($step, $userid), $step);
+                $this->assertSame($before, $this->agreed(), $step);
+            } finally {
+                $lock->release();
+            }
+        };
+        $busy('start', $this->u1);
+        $this->assertSame('', $this->attempt('start', $this->u1));
+        $busy('confirm', $this->u2);
+        $busy('cancel', $this->u2);
+        // While a vote is under way, moving takes the same turn.
+        $lock = workspace_writelock::acquire($wsid);
+        try {
+            (new layout_service())->save($wsid, 'conceptmap', '{"v":1,"pos":{},"size":{}}', '', $this->u2);
+            $this->fail('Moved in between.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('error:workspacelocked', $e->errorcode);
+        } finally {
+            $lock->release();
+        }
+        $this->assertSame('', $this->attempt('cancel', $this->u2));
+        $this->assertSame('error:consensusnotvoting', $this->attempt('cancel', $this->u2));
+        $this->assertSame(0, $DB->count_records('vimipad_layout'));
     }
 }

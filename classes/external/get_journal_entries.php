@@ -64,7 +64,7 @@ class get_journal_entries extends external_api {
 
         $workspace = null;
 
-        helper::validate_workspace_for_edit($params['cmid'], $params['workspaceid'], $instance, $workspace);
+        helper::validate_workspace_for_read($params['cmid'], $params['workspaceid'], $instance, $workspace);
 
         $service = new journal_service();
         $entries = $service->get_entries_for_user($params['workspaceid'], (int) $USER->id);

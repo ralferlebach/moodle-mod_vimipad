@@ -41,7 +41,7 @@ final class query_budget_test extends \advanced_testcase {
         $maps = $gen->get_plugin_generator('mod_vimipad');
         $cmid = (int) $instance->cmid;
         $cost = [];
-        foreach ([2, 300] as $size) {
+        foreach ([2, 2, 300] as $size) {
             $student = $gen->create_and_enrol($course, 'student');
             $this->setUser($student);
             $nodes = array_map(
@@ -72,7 +72,8 @@ final class query_budget_test extends \advanced_testcase {
                 $cost[$name][] = $DB->perf_get_reads() + $DB->perf_get_writes() - $before;
             }
         }
-        foreach ($cost as $name => [$small, $large]) {
+        // The first one fills the caches of Moodle.
+        foreach ($cost as $name => [, $small, $large]) {
             $this->assertSame($small, $large, $name . ': ' . json_encode($cost));
             $this->assertLessThan(40, $large, $name . ': ' . json_encode($cost));
         }

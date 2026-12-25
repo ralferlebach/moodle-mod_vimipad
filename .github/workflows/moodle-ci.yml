@@ -302,9 +302,16 @@ jobs:
           DB: ${{ matrix.db.type }}
           MOODLE_BRANCH: ${{ matrix.moodle }}
 
+      # The suite of the plugin does not hold the tests of its subplugins, and
+      # "moodle-plugin-ci phpunit" runs only that one. See .github/scripts/suites.py.
       - name: PHPUnit – all tests
         if: ${{ !(matrix.moodle == 'MOODLE_405_STABLE' && matrix.php == '8.3' && matrix.db.type == 'pgsql') }}
-        run: moodle-plugin-ci phpunit --fail-on-warning --fail-on-skipped
+        run: |
+          cd moodle
+          plugin=$([ -d public ] && echo public/mod/vimipad || echo mod/vimipad)
+          suites=$(python3 "$plugin/.github/scripts/suites.py" list phpunit.xml "$plugin")
+          vendor/bin/phpunit --testsuite "$suites" --fail-on-warning --fail-on-skipped --log-junit "$RUNNER_TEMP/junit.xml"
+          python3 "$plugin/.github/scripts/suites.py" check "$RUNNER_TEMP/junit.xml" "$plugin"
 
       # Every plugin file counts, tested or not. See .github/scripts/coverage.sh.
       - name: PHPUnit with coverage of lines and branches

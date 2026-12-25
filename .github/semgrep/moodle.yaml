@@ -218,6 +218,8 @@ rules:
           public static function execute(...) { ... $CTX = helper::validate_workspace_for_read(...); ... }
       - pattern-not: |
           public static function execute(...) { ... [...] = helper::consensus_context(...); ... }
+      - pattern-not: |
+          public static function execute(...) { ... [...] = helper::consensus_context_for_read(...); ... }
   - id: moodle-write-without-sesskey
     languages: [php]
     severity: ERROR

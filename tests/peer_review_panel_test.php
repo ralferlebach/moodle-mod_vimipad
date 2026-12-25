@@ -172,8 +172,13 @@ final class peer_review_panel_test extends \advanced_testcase {
         $this->assertSame('Good', $stored()->reviewcomment);
         $this->assertStringContainsString(get_string('peerreviewdone', 'mod_vimipad'), $this->page('Reviewer'));
 
-        // A score stays between 0 and 100, and none is not zero.
-        foreach (['250' => 1.0, '-5' => 0.0] as $sent => $score) {
+        // What is no number from 0 to 100 changes nothing, and none at all is not zero.
+        $before = $stored();
+        foreach (['250', '100.01', '-5', 'abc', '7 of 10', '1e999', 'NAN', '0b1'] as $sent) {
+            $this->assertTrue($this->send('Reviewer', ['peerscore' => $sent, 'peercomment' => 'Lost?']));
+            $this->assertEquals($before, $stored(), $sent);
+        }
+        foreach (['0' => 0.0, '100' => 1.0, '62.5' => 0.625] as $sent => $score) {
             $this->assertTrue($this->send('Reviewer', ['peerscore' => (string) $sent]));
             $this->assertEqualsWithDelta($score, (float) $stored()->score, 0.001);
         }

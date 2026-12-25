@@ -72,7 +72,7 @@ $functions = [
         'description' => 'Poll for operations since a revision, the current layout and active element leases.',
         'type' => 'read',
         'ajax' => true,
-        'capabilities' => 'mod/vimipad:editown, mod/vimipad:editgroup',
+        'capabilities' => 'mod/vimipad:view',
     ],
 
     'mod_vimipad_acquire_lock' => [

@@ -85,6 +85,12 @@ class workspace_service {
     ): stdClass {
         global $DB;
 
+        // As in access::require_edit(): no way of making or opening a map for changes is
+        // left to how the guest role is set up.
+        if (isguestuser($userid)) {
+            throw new \moodle_exception('error:guestnoedit', 'mod_vimipad');
+        }
+
         $mode = (int) $instance->collaborationmode;
 
         if ($mode === self::MODE_INDIVIDUAL) {
@@ -97,9 +103,11 @@ class workspace_service {
                 throw new \moodle_exception('error:notingroup', 'mod_vimipad');
             }
             $criteria = ['vimipadid' => $instance->id, 'userid' => null, 'groupid' => $groupid];
-        } else {
+        } else if ($mode === self::MODE_COURSE) {
             require_capability('mod/vimipad:editgroup', $context, $userid);
             $criteria = ['vimipadid' => $instance->id, 'userid' => null, 'groupid' => null];
+        } else {
+            throw new \coding_exception('Unknown collaboration mode: ' . $mode);
         }
 
         $existing = $DB->get_record('vimipad_workspace', $criteria);

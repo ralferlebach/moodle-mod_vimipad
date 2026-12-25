@@ -35,7 +35,7 @@ class confirm_consensus extends external_api {
      * @return external_function_parameters
      */
     public static function execute_parameters(): external_function_parameters {
-        return helper::consensus_parameters();
+        return helper::consensus_agree_parameters();
     }
 
     /**
@@ -43,13 +43,24 @@ class confirm_consensus extends external_api {
      *
      * @param int $cmid Course module id.
      * @param int $groupid Group id (0 to auto-select).
+     * @param int $revision Revision of the map that the user has seen, or -1 not to check it.
      * @return array
      */
-    public static function execute(int $cmid, int $groupid = 0): array {
+    public static function execute(int $cmid, int $groupid = 0, int $revision = -1): array {
         global $USER;
 
+        ['revision' => $revision] = self::validate_parameters(
+            self::execute_parameters(),
+            ['cmid' => $cmid, 'groupid' => $groupid, 'revision' => $revision]
+        );
         [$instance, $workspace, $context] = helper::consensus_context($cmid, $groupid, 'mod/vimipad:submit');
-        $result = (new consensus_service())->confirm($instance, $workspace, $context, (int) $USER->id);
+        $result = (new consensus_service())->confirm(
+            $instance,
+            $workspace,
+            $context,
+            (int) $USER->id,
+            $revision < 0 ? null : $revision
+        );
         return helper::consensus_result($instance, $workspace, $context, (int) ($result['snapshotid'] ?? 0));
     }
 

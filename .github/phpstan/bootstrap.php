@@ -51,6 +51,7 @@ $files = [
     '/mod/vimipad/lib.php', '/mod/data/lib.php', '/mod/data/locallib.php',
     '/question/engine/lib.php', '/question/type/questionbase.php', '/question/type/questiontypebase.php',
     '/question/type/rendererbase.php', '/question/type/edit_question_form.php',
+    '/grade/grading/lib.php', '/grade/grading/form/lib.php', '/question/format.php', '/question/format/xml/format.php',
     '/backup/util/includes/backup_includes.php', '/backup/util/includes/restore_includes.php',
     '/backup/moodle2/backup_plan_builder.class.php', '/backup/moodle2/restore_plan_builder.class.php',
 ];

@@ -16,6 +16,8 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\lock\workspace_writelock;
+
 /**
  * Persists per-profile layout state for a workspace.
  *
@@ -63,12 +65,43 @@ class layout_service {
         array $pinnedstableids = []
     ): void {
         self::assert_valid($layoutjson, $viewportjson);
-        $lock = self::acquire_lock($workspaceid, $profile);
+        // While a group agrees to hand its map in, a move counts as a change if it puts an
+        // element into another container. The write lock keeps the last confirmation from
+        // coming in between.
+        $writelock = consensus_service::is_voting($workspaceid) ? workspace_writelock::acquire($workspaceid) : null;
         try {
-            $this->save_locked($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+            $lock = self::acquire_lock($workspaceid, $profile);
+            try {
+                $before = $writelock === null ? [] : $this->memberships($workspaceid, $profile);
+                $this->save_locked($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+                if ($writelock === null) {
+                    // Somebody may have begun to agree just now, to the map as it was.
+                    if (consensus_service::is_voting($workspaceid)) {
+                        consensus_service::withdraw($workspaceid);
+                    }
+                } else if ($before !== $this->memberships($workspaceid, $profile)) {
+                    consensus_service::withdraw($workspaceid);
+                }
+            } finally {
+                $lock->release();
+            }
         } finally {
-            $lock->release();
+            $writelock?->release();
         }
+    }
+
+    /**
+     * Which element is in which container, as a submission would freeze it.
+     *
+     * @param int $workspaceid The workspace id.
+     * @param string $profile The diagram profile.
+     * @return array The memberships, see {@see \mod_vimipad\local\membership_resolver::derive()}.
+     */
+    private function memberships(int $workspaceid, string $profile): array {
+        global $DB;
+
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspaceid], '*', MUST_EXIST);
+        return (new snapshot_service())->build_normalized($workspace, $profile)['memberships'];
     }
 
     /**

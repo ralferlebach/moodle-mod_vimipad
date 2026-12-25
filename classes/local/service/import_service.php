@@ -156,6 +156,7 @@ class import_service {
         sort($ids);
 
         $totals = ['nodes' => 0, 'relations' => 0, 'containers' => 0, 'memberships' => 0];
+        $revisions = [];
         $locks = [];
         try {
             foreach ($ids as $id) {
@@ -172,7 +173,10 @@ class import_service {
                 foreach ([...$ids, ...($create === null ? [] : $create())] as $id) {
                     // Read under the lock: the revision may have moved meanwhile.
                     $workspace = $DB->get_record('vimipad_workspace', ['id' => $id], '*', MUST_EXIST);
-                    [$counts, $idmap] = $this->write_elements($data, $workspace, $userid, $mode);
+                    [$counts, $idmap, $revision] = $this->write_elements($data, $workspace, $userid, $mode);
+                    if ($revision !== (int) $workspace->currentrevision) {
+                        $revisions[$id] = $revision;
+                    }
                     $this->write_layout($data, $id, self::default_profile($id), $idmap, $userid, $mode);
                     foreach ($counts as $kind => $count) {
                         $totals[$kind] += $count;
@@ -189,6 +193,15 @@ class import_service {
         } finally {
             foreach (array_reverse($locks) as $lock) {
                 $lock->release();
+            }
+        }
+
+        // Only now does everything really exist. One message per map with its final
+        // revision, and none for an import that was undone. If the hub does not answer,
+        // the other maps are left to polling instead of waiting for every one of them.
+        foreach ($revisions as $id => $revision) {
+            if (!push_service::publish($id, $revision)) {
+                break;
             }
         }
 
@@ -358,8 +371,8 @@ class import_service {
      * @param stdClass $workspace The target workspace record.
      * @param int $userid The acting user id.
      * @param string $mode 'append' (default) or 'replace'.
-     * @return array [array $counts, array $idmap] The counts of imported elements by
-     *     kind, and the map from exported to new stable ids.
+     * @return array [array $counts, array $idmap, int $revision] The counts of imported elements by
+     *     kind, the map from exported to new stable ids, and the revision reached.
      */
     private function write_elements(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
         global $DB;
@@ -534,7 +547,7 @@ class import_service {
             'relations' => $relationcount,
             'containers' => $containercount,
             'memberships' => $membershipcount,
-        ], $idmap];
+        ], $idmap, $revision];
     }
 
     /**

@@ -16,6 +16,8 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\access;
+use mod_vimipad\local\lock\workspace_writelock;
 use stdClass;
 
 /**
@@ -46,19 +48,27 @@ class consensus_service {
     public const STATE_SUBMITTED = 2;
 
     /**
+     * Whether an activity uses group-consensus submission.
+     *
+     * @param stdClass $instance The activity instance.
+     * @return bool
+     */
+    public static function applies(stdClass $instance): bool {
+        return (int) $instance->collaborationmode === workspace_service::MODE_GROUP
+            && (int) $instance->requireallteamsubmit === 1;
+    }
+
+    /**
      * Derive the consensus state of a workspace.
      *
      * @param stdClass $workspace The group workspace record.
      * @return int One of the STATE_* constants.
      */
     public function state(stdClass $workspace): int {
-        global $DB;
-
         if ((int) $workspace->locked === 1) {
             return self::STATE_SUBMITTED;
         }
-        $hasintent = $DB->record_exists('vimipad_submissionintent', ['workspaceid' => (int) $workspace->id]);
-        return $hasintent ? self::STATE_VOTING : self::STATE_OPEN;
+        return self::is_voting((int) $workspace->id) ? self::STATE_VOTING : self::STATE_OPEN;
     }
 
     /**
@@ -68,16 +78,18 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The initiating user id.
+     * @param int|null $revision The state of the map that the user has seen, or null not to check it.
      * @return array The status after starting (see get_status()).
      * @throws \moodle_exception If consensus does not apply or is already under way.
      */
-    public function start(stdClass $instance, stdClass $workspace, \context $context, int $userid): array {
-        $this->require_consensus($instance, $workspace);
-        $this->require_member($workspace, $context, $userid);
-        if ($this->state($workspace) !== self::STATE_OPEN) {
-            throw new \moodle_exception('error:consensusnotopen', 'mod_vimipad');
-        }
-        return $this->record_and_maybe_finalize($instance, $workspace, $context, $userid);
+    public function start(
+        stdClass $instance,
+        stdClass $workspace,
+        \context $context,
+        int $userid,
+        ?int $revision = null
+    ): array {
+        return $this->agree($instance, $workspace, $context, $userid, self::STATE_OPEN, $revision);
     }
 
     /**
@@ -87,16 +99,18 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The confirming user id.
+     * @param int|null $revision The state of the map that the user has seen, or null not to check it.
      * @return array The status after confirming (see get_status()).
-     * @throws \moodle_exception If no process is under way.
+     * @throws \moodle_exception If no process is under way or the map has changed.
      */
-    public function confirm(stdClass $instance, stdClass $workspace, \context $context, int $userid): array {
-        $this->require_consensus($instance, $workspace);
-        $this->require_member($workspace, $context, $userid);
-        if ($this->state($workspace) !== self::STATE_VOTING) {
-            throw new \moodle_exception('error:consensusnotvoting', 'mod_vimipad');
-        }
-        return $this->record_and_maybe_finalize($instance, $workspace, $context, $userid);
+    public function confirm(
+        stdClass $instance,
+        stdClass $workspace,
+        \context $context,
+        int $userid,
+        ?int $revision = null
+    ): array {
+        return $this->agree($instance, $workspace, $context, $userid, self::STATE_VOTING, $revision);
     }
 
     /**
@@ -114,10 +128,41 @@ class consensus_service {
 
         $this->require_consensus($instance, $workspace);
         $this->require_member($workspace, $context, $userid);
-        if ($this->state($workspace) !== self::STATE_VOTING) {
-            throw new \moodle_exception('error:consensusnotvoting', 'mod_vimipad');
+        // Under the lock that a confirmation takes as well: the last one may just be
+        // handing the map in.
+        $lock = workspace_writelock::acquire((int) $workspace->id);
+        try {
+            $fresh = $DB->get_record('vimipad_workspace', ['id' => (int) $workspace->id], '*', MUST_EXIST);
+            $this->require_state($fresh, self::STATE_VOTING);
+            self::withdraw((int) $fresh->id);
+        } finally {
+            $lock->release();
         }
-        $DB->delete_records('vimipad_submissionintent', ['workspaceid' => (int) $workspace->id]);
+    }
+
+    /**
+     * Drop all confirmations. They were given for the map as it was, so every change
+     * of the map calls this. The caller holds the write lock of the map.
+     *
+     * @param int $workspaceid The map.
+     * @return void
+     */
+    public static function withdraw(int $workspaceid): void {
+        global $DB;
+
+        $DB->delete_records('vimipad_submissionintent', ['workspaceid' => $workspaceid]);
+    }
+
+    /**
+     * Whether confirmations are being collected for a map.
+     *
+     * @param int $workspaceid The map.
+     * @return bool
+     */
+    public static function is_voting(int $workspaceid): bool {
+        global $DB;
+
+        return $DB->record_exists('vimipad_submissionintent', ['workspaceid' => $workspaceid]);
     }
 
     /**
@@ -167,21 +212,32 @@ class consensus_service {
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
      * @param int $userid The acting user id.
+     * @param int $state The state the process has to be in.
+     * @param int|null $revision The state of the map that the user has seen, or null not to check it.
      * @return array The status after recording.
-     * @throws \moodle_exception On a closed cut-off or an already-submitted map.
+     * @throws \moodle_exception On a closed cut-off, an already-submitted map, another state or a changed map.
      */
-    private function record_and_maybe_finalize(
+    private function agree(
         stdClass $instance,
         stdClass $workspace,
         \context $context,
-        int $userid
+        int $userid,
+        int $state,
+        ?int $revision
     ): array {
         global $DB;
 
+        $this->require_consensus($instance, $workspace);
+        $this->require_member($workspace, $context, $userid);
         $snapshotservice = new snapshot_service();
         [$lock, $fresh] = $snapshotservice->begin_submission($instance, $workspace);
 
         try {
+            // Everything that can change meanwhile is looked at under the lock.
+            if ($revision !== null && $revision !== (int) $fresh->currentrevision) {
+                throw new \moodle_exception('error:consensuschanged', 'mod_vimipad');
+            }
+            $this->require_state($fresh, $state);
             if (
                 !$DB->record_exists('vimipad_submissionintent', [
                 'workspaceid' => (int) $fresh->id, 'userid' => $userid,
@@ -213,6 +269,23 @@ class consensus_service {
     }
 
     /**
+     * Ensure the process is where the caller expects it to be.
+     *
+     * @param stdClass $workspace The map, read under its write lock.
+     * @param int $state One of the STATE_* constants.
+     * @return void
+     * @throws \moodle_exception If it is not.
+     */
+    private function require_state(stdClass $workspace, int $state): void {
+        if ($this->state($workspace) !== $state) {
+            throw new \moodle_exception(
+                $state === self::STATE_OPEN ? 'error:consensusnotopen' : 'error:consensusnotvoting',
+                'mod_vimipad'
+            );
+        }
+    }
+
+    /**
      * Ensure the activity actually uses group-consensus submission.
      *
      * @param stdClass $instance The activity instance.
@@ -221,11 +294,7 @@ class consensus_service {
      * @throws \moodle_exception If consensus does not apply.
      */
     private function require_consensus(stdClass $instance, stdClass $workspace): void {
-        if (
-            (int) $instance->collaborationmode !== workspace_service::MODE_GROUP
-                || (int) $instance->requireallteamsubmit !== 1
-                || empty($workspace->groupid)
-        ) {
+        if (!self::applies($instance) || !access::is_current($instance, $workspace)) {
             throw new \moodle_exception('error:noconsensus', 'mod_vimipad');
         }
     }

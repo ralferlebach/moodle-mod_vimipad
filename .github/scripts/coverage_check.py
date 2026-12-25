@@ -8,6 +8,12 @@ An error, always: a report that is missing or cannot be read, one made from anot
 commit, and one that leaves out files of the plugin. A file without any test belongs in
 the report with zero, or the figure looks better than it is.
 
+A figure that is not there is no good figure. Each one with a floor has to be in the
+reports with something counted, and each part that has code has to have a floor. The
+exceptions are written down with their reasons in "notapplicable", and are an error
+themselves once there is something to count. Changed lines need none: without a change
+in a part there is nothing to cover, and the table says so.
+
 .github/coverage.json holds the floors. While "confirmed" is false, falling below one is
 a warning; the maintainer confirms the floors, not this script. Lines and branches are
 never mixed, neither are the languages, and each of these parts has figures of its own:
@@ -117,6 +123,7 @@ def check(args, root=ROOT):
     """Returns (errors, warnings, figures)."""
     errors, warnings, figures = [], [], {}
     names = set(tracked(root))
+    given = {'php': args.php, 'ts': args.js, 'amd': args.js}
     config = json.loads((root / '.github/coverage.json').read_text(encoding='utf-8'))
     hits = {}
     pages = {name for name in names if name.endswith('.php') and is_page(root, name)}
@@ -177,17 +184,33 @@ def check(args, root=ROOT):
         except (OSError, ValueError, IndexError) as error:
             errors.append(f'No usable JavaScript report: {error}')
 
+    unchanged = set()
     if args.base:
         changed = changed_lines(args.base, root)
         for language, files in hits.items():
             touched = {name: {n: c for n, c in lines.items() if n in changed.get(name, ())} for name, lines in files.items()}
             for key in ('php', 'php-pages') if language == 'php' else ('ts', 'amd'):
                 add(key, 'changed-lines', {name: ratio({name: lines}) for name, lines in touched.items()})
+                if not figures.get(f'{key}-changed-lines', [0, 0])[1]:
+                    unchanged.add(f'{key}-changed-lines')
+
+    floors, excused = config.get('floors', {}), config.get('notapplicable', {})
+    for key in sorted(set(floors) | set(excused) | set(figures)):
+        if not given[key.split('-')[0]]:
+            continue
+        counted = figures.get(key, [0, 0])[1]
+        if key in excused:
+            if key in floors or counted or not str(excused[key]).strip():
+                errors.append(f'{key}: "notapplicable" is for figures without a floor and with nothing to count, and '
+                              'takes a reason.')
+        elif key not in floors:
+            if counted and not key.endswith('changed-lines'):
+                errors.append(f'{key}: there is something to count, but no floor for it.')
+        elif not counted and key not in unchanged:
+            errors.append(f'{key}: there is a floor, but the reports count nothing for it.')
 
     for key, pair in figures.items():
-        if not key.endswith('changed-lines') and pair[1] == 0 and not key.endswith('branches'):
-            errors.append(f'{key}: the report holds nothing.')
-        floor = config.get('floors', {}).get(key)
+        floor = floors.get(key)
         if floor is not None and pair[1] and percent(pair) + 0.005 < floor:
             text = f'{key}: {percent(pair):.2f} % is below the floor of {floor} %.'
             (errors if config.get('confirmed') else warnings).append(text)
@@ -203,7 +226,7 @@ def main():
         parser.error('No report given.')
     errors, warnings, figures = check(args)
     table = ['| Coverage | Covered | Total | % |', '|---|---:|---:|---:|']
-    table += [f'| {key} | {a} | {b} | {percent([a, b]):.2f} |' if b else f'| {key} | 0 | 0 | none |'
+    table += [f'| {key} | {a} | {b} | {percent([a, b]):.2f} |' if b else f'| {key} | 0 | 0 | nothing to cover |'
               for key, (a, b) in figures.items()]
     print('\n'.join(table))
     if os.environ.get('GITHUB_STEP_SUMMARY'):

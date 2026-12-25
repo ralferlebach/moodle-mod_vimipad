@@ -80,15 +80,19 @@ class workspaces {
                 if (!has_capability('mod/vimipad:grade', $context, $userid)) {
                     $where = 'userid = :userid AND groupid IS NULL';
                     $params['userid'] = $userid;
+                } else {
+                    [$scope, $scopeparams] = access::owner_scope($context, $userid);
+                    $where .= " AND $scope";
+                    $params += $scopeparams;
                 }
         }
 
-        $records = $DB->get_records_select(
-            'vimipad_workspace',
-            "vimipadid = :vimipadid AND $where",
+        $records = $DB->get_records_sql(
+            "SELECT ws.id, ws.userid, ws.groupid, ws.currentrevision, ws.timemodified
+               FROM {vimipad_workspace} ws
+              WHERE ws.vimipadid = :vimipadid AND $where
+           ORDER BY ws.id",
             $params,
-            'id ASC',
-            'id, userid, groupid, currentrevision, timemodified',
             0,
             $limit
         );

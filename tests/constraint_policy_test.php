@@ -140,7 +140,7 @@ final class constraint_policy_test extends \advanced_testcase {
         global $DB;
 
         $course = $this->getDataGenerator()->create_course();
-        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 2]);
         $context = \context_module::instance($instance->cmid);
         $now = time();
         $wsid = (int) $DB->insert_record('vimipad_workspace', (object) [

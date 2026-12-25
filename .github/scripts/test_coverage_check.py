@@ -16,6 +16,9 @@ SHA = 'a' * 40
 
 class CoverageTest(unittest.TestCase):
 
+    # The floors of the normal case. None takes one away.
+    FLOORS = {'php_lines': 30, 'php_pages_lines': 0, 'php_critical_lines': 50, 'php_branches': 60, 'php_pages_branches': 0,
+              'php_critical_branches': 75, 'amd_lines': 100, 'amd_branches': 50}
     # Line hits of the files that stay the same in every report.
     CODE = {'classes/untested.php': {2: 0}, 'view.php': {2: 0, 3: 0}}
 
@@ -55,10 +58,11 @@ class CoverageTest(unittest.TestCase):
         self.git('add', '-A')
         self.git('commit', '-q', '-m', 'x')
 
-    def config(self, confirmed, **floors):
-        floors = floors or {'php_lines': 30, 'php_branches': 60, 'php_pages_lines': 0, 'amd_lines': 100, 'amd_branches': 50}
+    def config(self, confirmed, notapplicable=None, **floors):
+        floors = {**self.FLOORS, **floors}
         self.write('.github/coverage.json', json.dumps({
-            'critical': ['^classes/a'], 'confirmed': confirmed, 'floors': {key.replace('_', '-'): value for key, value in floors.items()}}))
+            'critical': ['^classes/a'], 'confirmed': confirmed, 'notapplicable': notapplicable or {},
+            'floors': {key.replace('_', '-'): value for key, value in floors.items() if value is not None}}))
 
     def clover(self, files):
         rows = ''.join(
@@ -90,11 +94,56 @@ class CoverageTest(unittest.TestCase):
     def test_missing_reports(self):
         for name in ('php', 'branches', 'js', 'meta'):
             with self.subTest(report=name):
-                self.assertEqual(len(self.run_check(**{name: str(self.root / 'out/none')})[0]), 1)
+                errors = self.run_check(**{name: str(self.root / 'out/none')})[0]
+                self.assertRegex(errors[0], '^No usable')
+                # Every figure that is missing with it is named as well.
+                gone = {'php': 3, 'branches': 3, 'js': 2, 'meta': 0}[name]
+                self.assertEqual(sum('count nothing' in text for text in errors), gone)
+                self.assertEqual(len(errors), 1 + gone)
+
+    def test_report_not_asked_for(self):
+        errors = self.run_check(branches=None)[0]
+        self.assertEqual(len(errors), 3)
+        self.assertIn('php-branches: there is a floor, but', errors[0])
+        # The job for the other language has reports of its own.
+        self.assertEqual(self.run_check(js=None)[0], [])
+        self.assertEqual(self.run_check(php=None, branches=None)[0], [])
 
     def test_empty_report(self):
         self.write('out/lcov.info', '')
         self.assertTrue(any('leaves out' in text for text in self.run_check()[0]))
+
+    def test_nothing_counted(self):
+        lcov = 'SF:amd/src/m.js\nDA:1,1\nDA:2,1\nend_of_record\n'
+        self.write('out/lcov.info', lcov)
+        self.assertEqual(self.run_check()[0], ['amd-branches: there is a floor, but the reports count nothing for it.'])
+        reason = {'amd-branches': 'The only module has no condition.'}
+        self.config(True, reason, amd_branches=None)
+        self.assertEqual(self.run_check()[0], [])
+        # The excuse ends when there is something to count, and is no way around a floor.
+        self.write('out/lcov.info', lcov.replace('end', 'BRDA:1,0,0,0\nend'))
+        self.assertIn('"notapplicable" is for', self.run_check()[0][0])
+        self.write('out/lcov.info', lcov)
+        self.config(True, reason)
+        self.assertIn('"notapplicable" is for', self.run_check()[0][0])
+        self.config(True, {'amd-branches': ' '}, amd_branches=None)
+        self.assertIn('takes a reason', self.run_check()[0][0])
+
+    def test_part_without_a_floor(self):
+        self.config(True, php_pages_lines=None)
+        self.assertEqual(self.run_check()[0], ['php-pages-lines: there is something to count, but no floor for it.'])
+
+    def test_part_that_does_not_exist(self):
+        self.config(True, ts_lines=90)
+        self.assertEqual(self.run_check()[0], ['ts-lines: there is a floor, but the reports count nothing for it.'])
+
+    def test_no_change_needs_no_excuse(self):
+        self.git('checkout', '-q', '-b', 'work')
+        self.config(True, php_changed_lines=90, amd_changed_lines=90)
+        self.commit()
+        self.assertEqual(self.run_check(base='main')[0], [])
+        # Without anything to compare with nobody knows.
+        self.assertEqual(len(self.run_check()[0]), 2)
 
     def test_hostile_report(self):
         self.write('out/coverage.xml', '<!DOCTYPE a [<!ENTITY x "y">]><coverage>&x;</coverage>')

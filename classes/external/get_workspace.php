@@ -94,6 +94,9 @@ class get_workspace extends external_api {
         if ($target > 0 && $target !== (int) $USER->id) {
             // Foreign, read-only view: only graders may inspect another user's map.
             require_capability('mod/vimipad:grade', $context);
+            if (!access::reaches_user($context, $target, (int) $USER->id)) {
+                throw new \moodle_exception('error:notingroup', 'mod_vimipad');
+            }
             $workspace = $service->find_for_user($instance, $target);
             if ($workspace === null) {
                 return self::empty_state($instance, $canmanage, $lockmodeforlearners);

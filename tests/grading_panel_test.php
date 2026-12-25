@@ -292,6 +292,22 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertSame('Good', $grade->feedback);
         $this->assertStringContainsString('Good', $this->page());
 
+        // What is no number from 0 to 50 changes nothing: not the grade, not the feedback, and
+        // nothing about the submission. It never turns into a 0.
+        $stored = fn(): string => json_encode([
+            $this->state(), $DB->get_records('grade_grades', null, 'id', 'id, rawgrade, finalgrade, feedback'),
+            $DB->get_records('vimipad_snapshot'),
+        ]);
+        $before = $stored();
+        foreach (['abc', '40 points', '-1', '50.01', '1e999', 'INF', 'NAN', '0b1', '4 0a', '1.2.3'] as $points) {
+            $this->assertTrue($this->send(['savegrade' => 1, 'grade' => $points, 'feedback' => 'Lost?']));
+            $this->assertSame($before, $stored(), $points);
+        }
+        foreach (['0' => 0, ' 7.5 ' => 7.5, '50' => 50, '1e1' => 10] as $points => $number) {
+            $this->assertTrue($this->send(['savegrade' => 1, 'grade' => (string) $points, 'feedback' => 'Good']));
+            $this->assertEquals($number, $DB->get_field('vimipad_grade', 'grade', ['userid' => $this->student->id]), $points);
+        }
+
         $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '', 'feedback' => 'Later']));
         $this->assertNull($DB->get_field('vimipad_grade', 'grade', ['userid' => $this->student->id]));
     }
@@ -438,7 +454,7 @@ final class grading_panel_test extends \advanced_testcase {
     public function test_ai_draft(): void {
         global $DB;
         $this->prepare(['intro' => 'Explain the water cycle.']);
-        $sent = $this->ai('A solid <i>start</i>.');
+        $sent = $this->ai('A solid <i>start</i>.', 2);
         $this->assertTrue($this->send(['genai' => 1, 'ainotes' => 'Ask about clouds.', 'aipoints' => '40']));
 
         $prompt = $sent->prompts[0];
@@ -450,6 +466,14 @@ final class grading_panel_test extends \advanced_testcase {
                 $this->assertStringNotContainsString($person->$field, $prompt);
             }
         }
+        // Half a point reaches the service as such, and what is no number does not get that far.
+        $this->assertTrue($this->send(['genai' => 1, 'aipoints' => '12.5']));
+        $this->assertStringContainsString('12.5', $sent->prompts[1]);
+        $DB->delete_records('vimipad_aifeedback', ['id' => $DB->get_field_sql('SELECT MAX(id) FROM {vimipad_aifeedback}')]);
+        foreach (['many', '-1', '51', '1e999'] as $points) {
+            $this->assertTrue($this->send(['genai' => 1, 'aipoints' => $points]));
+        }
+        $this->assertCount(2, $sent->prompts);
         $draft = $DB->get_record('vimipad_aifeedback', [], '*', MUST_EXIST);
         $this->assertNull($draft->promptcontextjson);
         $this->assertNull($draft->acceptedtext);
@@ -513,6 +537,39 @@ final class grading_panel_test extends \advanced_testcase {
         $html = $this->page();
         $this->assertStringContainsString(get_string('gradingmethod', 'mod_vimipad'), $html);
         $this->assertStringContainsString('advancedgrading', $html);
+    }
+
+    /**
+     * What is entered in the marking guide becomes the grade. A learner cannot send it.
+     */
+    public function test_grade_by_marking_guide(): void {
+        global $DB;
+        $this->prepare();
+        $guides = $this->getDataGenerator()->get_plugin_generator('gradingform_guide');
+        $controller = $guides->get_test_guide($this->context, 'mod_vimipad', 'submissions');
+        $snapshotid = (int) $this->snapshot()->id;
+        $points = [
+            'Spelling mistakes' => ['remark' => 'Fine', 'score' => 20],
+            'Pictures' => ['remark' => 'Some', 'score' => 10],
+        ];
+        $guide = $guides->get_submitted_form_data($controller, $snapshotid, $points);
+        $fields = form\grade_form::mock_generate_submit_keys(['advancedgrading' => $guide, 'feedback' => 'By the guide']);
+        $before = $this->state();
+        $this->setUser($this->student);
+        try {
+            $this->send($fields);
+            $this->fail('A learner graded.');
+        } catch (\required_capability_exception $refused) {
+            $this->assertEquals($before, $this->state());
+        }
+        $this->setUser($this->teacher);
+        $fields = form\grade_form::mock_generate_submit_keys(['advancedgrading' => $guide, 'feedback' => 'By the guide']);
+        $this->assertTrue($this->send($fields));
+        $grade = $DB->get_record('vimipad_grade', ['userid' => $this->student->id], '*', MUST_EXIST);
+        // The guide has 40 points, the activity 50.
+        $this->assertEqualsWithDelta(37.5, (float) $grade->grade, 0.01);
+        $this->assertSame('By the guide', $grade->feedback);
+        $this->assertSame(1, $DB->count_records('vimipad_gradeinstance', ['snapshotid' => $snapshotid]));
     }
 
     /**

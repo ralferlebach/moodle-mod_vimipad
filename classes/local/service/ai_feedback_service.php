@@ -79,15 +79,53 @@ class ai_feedback_service {
     }
 
     /**
+     * Everything that must hold before anything about a submission goes to an AI.
+     *
+     * Both ways there ask here, the draft of a feedback and the suggestion of a score,
+     * whatever their callers have checked.
+     *
+     * @param \context $context The module context.
+     * @param stdClass $instance The vimipad instance.
+     * @param int $snapshotid The submission.
+     * @param int $userid The acting (teacher) user id.
+     * @return void
+     * @throws \required_capability_exception If the user lacks mod/vimipad:useai.
+     * @throws \moodle_exception If AI is off, the policy is not accepted, or the parts do not belong together.
+     */
+    public static function require_allowed(\context $context, stdClass $instance, int $snapshotid, int $userid): void {
+        global $DB;
+
+        require_capability('mod/vimipad:useai', $context, $userid);
+        if (!$context instanceof context_module || !self::is_available($context, $instance, $userid)) {
+            throw new \moodle_exception('error:aiunavailable', 'mod_vimipad');
+        }
+        $belongs = $DB->record_exists_sql(
+            "SELECT 1
+               FROM {vimipad_snapshot} s
+               JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
+               JOIN {course_modules} cm ON cm.instance = ws.vimipadid
+               JOIN {modules} m ON m.id = cm.module AND m.name = 'vimipad'
+              WHERE s.id = :snapshotid AND ws.vimipadid = :instanceid AND cm.id = :cmid",
+            ['snapshotid' => $snapshotid, 'instanceid' => $instance->id, 'cmid' => $context->instanceid]
+        );
+        if (!$belongs) {
+            throw new \moodle_exception('invalidrecord', 'error', '', 'vimipad_snapshot');
+        }
+        if (!self::policy_accepted($userid)) {
+            throw new \moodle_exception('ai:policyrequired', 'mod_vimipad');
+        }
+    }
+
+    /**
      * Build the data-minimised prompt for a snapshot.
      *
      * @param stdClass $instance The vimipad instance.
      * @param array $snapshotdata The decoded snapshot JSON.
      * @param string $notes The teacher's short notes.
-     * @param int|null $points The awarded points, if any.
+     * @param float|null $points The awarded points, if any.
      * @return string The assembled prompt.
      */
-    public function build_prompt(stdClass $instance, array $snapshotdata, string $notes, ?int $points): string {
+    public function build_prompt(stdClass $instance, array $snapshotdata, string $notes, ?float $points): string {
         $task = trim(html_to_text($instance->intro ?? '', 0, false));
         $profile = $snapshotdata['profile'] ?? $instance->defaultprofile;
 
@@ -117,7 +155,10 @@ class ai_feedback_service {
             $instructions[] = get_string(
                 'ai:promptpoints',
                 'mod_vimipad',
-                (object) ['points' => $points, 'max' => (int) $instance->grade]
+                (object) [
+                    'points' => format_float($points, 2, true, true),
+                    'max' => format_float((float) $instance->grade, 2, true, true),
+                ]
             );
         }
         $material = [];
@@ -246,18 +287,20 @@ class ai_feedback_service {
      * @param stdClass $instance The vimipad instance.
      * @param stdClass $snapshot The snapshot record.
      * @param string $notes The teacher notes.
-     * @param int|null $points The awarded points.
+     * @param float|null $points The awarded points.
      * @param int $graderid The teacher user id.
      * @return int The created aifeedback record id.
+     * @throws \moodle_exception See {@see require_allowed()} and {@see generate_text()}.
      */
     public function generate_draft(
         context_module $context,
         stdClass $instance,
         stdClass $snapshot,
         string $notes,
-        ?int $points,
+        ?float $points,
         int $graderid
     ): int {
+        self::require_allowed($context, $instance, (int) $snapshot->id, $graderid);
         $snapshotdata = json_decode($snapshot->snapshotjson, true) ?: [];
         $prompt = $this->build_prompt($instance, $snapshotdata, $notes, $points);
         $result = $this->generate_text($context, $graderid, $prompt);

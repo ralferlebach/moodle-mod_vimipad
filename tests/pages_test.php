@@ -248,6 +248,11 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString(get_string('noaccess', 'mod_vimipad'), $page);
         $this->assertStringNotContainsString('vimipad-editor-root', $page);
         $this->assertFalse($this->starts('mod_vimipad/init'));
+        // Looking at the journal leaves no empty map behind either.
+        global $DB;
+        $maps = $DB->count_records('vimipad_workspace');
+        $this->view(['tab' => 'journal']);
+        $this->assertSame($maps, $DB->count_records('vimipad_workspace'));
     }
 
     /**
@@ -416,6 +421,11 @@ final class pages_test extends \advanced_testcase {
         $workspace = $this->map('Ada');
         $this->give($workspace, 'A');
         $messages = $this->redirectMessages();
+        // The form carries the state of the map that the page has shown.
+        $seen = function (): int {
+            preg_match('~name="revision" value="(\d+)"~', $this->view(['tab' => 'journal']), $match);
+            return (int) $match[1];
+        };
         $state = fn(): array => (new consensus_service())->get_status(
             $this->instance,
             $DB->get_record('vimipad_workspace', ['id' => $workspace->id]),
@@ -426,9 +436,9 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('name="consensus" value="start"', $page);
         $this->assertStringNotContainsString('name="dosubmit"', $page);
 
-        $this->act(['tab' => 'journal', 'consensus' => 'start']);
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'revision' => $seen()]);
         $this->assertSame(consensus_service::STATE_VOTING, (int) $state()['state']);
-        $this->act(['tab' => 'journal', 'consensus' => 'start']);
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'revision' => 1]);
         $page = $this->view(['tab' => 'journal']);
         // Whoever starts has agreed.
         $agreed = get_string('consensus:youconfirmed', 'mod_vimipad');
@@ -443,28 +453,29 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('name="consensus" value="confirm"', $page);
         $this->assertStringContainsString('name="agree"', $page);
         $this->assertStringContainsString(get_string('consensus:confirm', 'mod_vimipad'), $page);
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm']);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen()]);
         $this->assertCount(1, array_filter(array_column($state()['members'], 'confirmed')));
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'agree' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen(), 'agree' => 1]);
         $page = $this->view(['tab' => 'journal']);
         $this->assertStringContainsString(get_string('consensus:youconfirmed', 'mod_vimipad'), $page);
 
         // Cancelling and starting again takes all votes back.
         $this->act(['tab' => 'journal', 'consensus' => 'cancel']);
         $this->assertSame(consensus_service::STATE_OPEN, (int) $state()['state']);
-        $this->act(['tab' => 'journal', 'consensus' => 'start']);
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'revision' => $seen()]);
         $this->setUser($this->people['Ada']);
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'agree' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen(), 'agree' => 1]);
         $this->setUser($this->people['Dora']);
         $this->assertStringContainsString(get_string('consensus:submitfinal', 'mod_vimipad'), $this->view(['tab' => 'journal']));
-        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'agree' => 1]);
+        $this->act(['tab' => 'journal', 'consensus' => 'confirm', 'revision' => $seen(), 'agree' => 1]);
         $this->assertSame(1, $DB->count_records('vimipad_snapshot', ['workspaceid' => $workspace->id]));
         $this->assertGreaterThan(0, $messages->count());
 
         // Another group has no say. What it sends for this one does not act on its own map either.
         $this->setUser($this->people['Cem']);
         $this->refused('error:notingroup', 'view.php', [
-            'id' => $this->instance->cmid, 'tab' => 'journal', 'consensus' => 'start', 'group' => $this->groups['A']->id,
+            'id' => $this->instance->cmid, 'tab' => 'journal', 'consensus' => 'start', 'revision' => 1,
+            'group' => $this->groups['A']->id,
         ], true);
         $this->assertSame(1, $DB->count_records('vimipad_snapshot'));
     }
@@ -744,5 +755,78 @@ final class pages_test extends \advanced_testcase {
         $this->setAdminUser();
         $page = $this->open('index.php', ['id' => $empty->id]);
         $this->assertStringContainsString(get_string('noinstances', 'mod_vimipad'), $page);
+    }
+
+    /**
+     * With separate groups a grader without access to all of them meets the members of
+     * their own groups only: in the menu, the list, the map, the export and the grading.
+     */
+    public function test_individual_maps_of_separate_groups(): void {
+        global $DB;
+        $this->prepare(['grade' => 100]);
+        // For activities with individual maps it is the course that sets this.
+        $DB->update_record('course', (object) ['id' => $this->course->id, 'groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
+        rebuild_course_cache($this->course->id, true);
+        $gen = $this->getDataGenerator();
+        foreach (['Ada' => 'A', 'Ben' => 'A', 'Cem' => 'B'] as $name => $group) {
+            $this->groups[$group] ??= $gen->create_group(['courseid' => $this->course->id]);
+            groups_add_member($this->groups[$group]->id, $this->people[$name]->id);
+        }
+        $maps = [];
+        foreach (['Ada', 'Cem', 'Dora'] as $name) {
+            $maps[$name] = $this->map($name, true);
+        }
+        $this->people['Tutor'] = $gen->create_and_enrol($this->course, 'teacher', ['firstname' => 'Tutor']);
+        $this->people['Loner'] = $gen->create_and_enrol($this->course, 'teacher', ['firstname' => 'Loner']);
+        groups_add_member($this->groups['A']->id, $this->people['Tutor']->id);
+
+        $all = ['Ada', 'Ben', 'Cem', 'Dora'];
+        foreach (['Teacher' => $all, 'Tutor' => ['Ada', 'Ben'], 'Loner' => []] as $who => $reached) {
+            $this->setUser($this->people[$who]);
+            $menu = $this->view();
+            $list = $this->view(['tab' => 'grade']);
+            foreach ($all as $name) {
+                $here = in_array($name, $reached);
+                $this->assertSame($here, str_contains($menu, "$name X"), "$who: $name in the menu");
+                $this->assertSame($here && isset($maps[$name]), str_contains($list, "$name X"), "$who: $name in the list");
+                $target = ['targettype' => 'user', 'targetid' => $this->people[$name]->id];
+                if ($here) {
+                    $this->assertStringContainsString('data-targetuserid="' . $this->people[$name]->id . '"', $this->view($target));
+                } else {
+                    $this->refused('error:notingroup', 'view.php', $target + ['id' => $this->instance->cmid]);
+                }
+                if (!isset($maps[$name])) {
+                    continue;
+                }
+                $snapshotid = $DB->get_field('vimipad_snapshot', 'id', ['workspaceid' => $maps[$name]->id]);
+                $before = [$DB->get_records('vimipad_grade'), $DB->get_records('vimipad_workspace')];
+                $grade = ['tab' => 'grade', 'snapshotid' => $snapshotid, 'savegrade' => 1, 'grade' => '30', 'feedback' => ''];
+                $export = ['cmid' => $this->instance->cmid, 'workspaceid' => $maps[$name]->id];
+                if ($here) {
+                    $this->assertStringContainsString('Concept', $this->view(['tab' => 'grade', 'snapshotid' => $snapshotid]));
+                    $this->act($grade);
+                    $this->assertNotEquals($before[0], $DB->get_records('vimipad_grade'));
+                    $DB->delete_records('vimipad_grade');
+                } else {
+                    foreach ([false, true] as $post) {
+                        $this->refused('error:notingroup', 'view.php', $grade + ['id' => $this->instance->cmid], $post);
+                    }
+                    $this->refused('nopermissions', 'export.php', $export);
+                    $this->assertEquals($before, [$DB->get_records('vimipad_grade'), $DB->get_records('vimipad_workspace')]);
+                }
+                $visible = array_column(api\workspaces::viewable((int) $this->instance->cmid, (int) $this->people[$who]->id), 'id');
+                $this->assertSame($here, in_array((int) $maps[$name]->id, $visible));
+                $this->assertSame($here, api\workspaces::can_view((int) $maps[$name]->id, (int) $this->people[$who]->id));
+                try {
+                    external\get_workspace::execute((int) $this->instance->cmid, 0, (int) $this->people[$name]->id);
+                    $this->assertTrue($here);
+                } catch (\moodle_exception $e) {
+                    $this->assertSame([false, 'error:notingroup'], [$here, $e->errorcode]);
+                }
+            }
+        }
+        // Nobody in the course has lost their own map.
+        $this->setUser($this->people['Dora']);
+        $this->assertStringContainsString('data-readonly', $this->view());
     }
 }

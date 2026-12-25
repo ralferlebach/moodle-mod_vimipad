@@ -73,10 +73,14 @@ class operation_service {
         // torn read across the node/relation/container tables).
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire($workspaceid);
         try {
-            return $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid);
+            $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid);
         } finally {
             $lock->release();
         }
+        // Best-effort real-time notify (no-op unless an admin configured a hub);
+        // never affects the committed result.
+        push_service::publish($workspaceid, $result['revision']);
+        return $result;
     }
 
     /**
@@ -85,6 +89,8 @@ class operation_service {
      *
      * Used by import_service, which holds the lock once across many operations;
      * external single operations go through the locking {@see apply()} wrapper.
+     * Nobody is told about the change here: the caller may still undo it, and tells
+     * the hub itself once everything is committed.
      *
      * @param int $workspaceid The workspace id.
      * @param int $baserevision The revision the client bases the operation on (optimistic concurrency).
@@ -116,10 +122,6 @@ class operation_service {
             }
             $transaction->rollback($e);
         }
-
-        // Best-effort real-time notify (no-op unless an admin configured a hub);
-        // never affects the committed result.
-        push_service::publish($workspaceid, $result['revision']);
 
         return $result;
     }
@@ -180,6 +182,9 @@ class operation_service {
             'userid' => $userid,
             'timecreated' => time(),
         ]);
+
+        // Who has agreed to hand the map in agreed to what it was before.
+        consensus_service::withdraw($workspaceid);
 
         // Advance the workspace revision.
         $DB->update_record('vimipad_workspace', (object) [

@@ -16,7 +16,7 @@ if [ -n "${XDEBUG_SO:-}" ]; then
     driver=(-d "zend_extension=$XDEBUG_SO" "${driver[@]}")
 fi
 
-suites=$(python3 - "$plugin" <<'PYTHON'
+python3 - "$plugin" <<'PYTHON'
 import re
 import sys
 
@@ -30,17 +30,15 @@ def own(match):
 
 with open('phpunit-coverage.xml', 'w', encoding='utf-8') as handle:
     handle.write(re.sub(r'<coverage.*?</coverage>', own, text, flags=re.S))
-suites = re.findall(r'<testsuite name="([^"]+)">\s*<directory[^>]*>([^<]+)<', text)
-print(','.join(name for name, folder in suites if (folder.strip() + '/').startswith(plugin)))
 PYTHON
-)
-test -n "$suites"
+suites=$(python3 "${plugin%/}/.github/scripts/suites.py" list phpunit.xml "$plugin")
 
-rm -f "$out/coverage.xml" "$out/branches.json"
+rm -f "$out/coverage.xml" "$out/branches.json" "$out/junit.xml"
 # The property tests stay out of the second run. Xdebug follows every path through every
 # loop, and what takes seconds without it takes hours with it.
 XDEBUG_MODE=coverage php "${driver[@]}" vendor/bin/phpunit -c phpunit-coverage.xml --testsuite "$suites" \
-    --fail-on-warning --fail-on-skipped --coverage-clover "$out/coverage.xml"
+    --fail-on-warning --fail-on-skipped --coverage-clover "$out/coverage.xml" --log-junit "$out/junit.xml"
+python3 "${plugin%/}/.github/scripts/suites.py" check "$out/junit.xml" "$plugin"
 XDEBUG_MODE=coverage VIMI_BRANCHES="$out/branches.json" php "${driver[@]}" \
     -d "auto_prepend_file=$PWD/${plugin%/}/.github/scripts/branch_coverage.php" \
     vendor/bin/phpunit --testsuite "$suites" --exclude-group property --fail-on-warning --fail-on-skipped

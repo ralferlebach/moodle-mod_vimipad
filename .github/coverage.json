@@ -24,6 +24,12 @@
     "^classes/local/lock/",
     "^classes/local/operation/",
     "^classes/local/service/(import|layout|lock|operation|snapshot|workspace|grading|peer_review|consensus|reconstruction)_service\\.php$",
+    "^classes/local/page/",
+    "^classes/local/output/(grading|peer_review|feedback)_panel\\.php$",
+    "^classes/local/service/(ai_feedback|assess|push|export|journal)_service\\.php$",
+    "^classes/local/consensus_notifier\\.php$",
+    "^assess/llm/classes/",
+    "^classes/local/assess/prompt(_scorer)?\\.php$",
     "^classes/privacy/",
     "^backup/"
   ],

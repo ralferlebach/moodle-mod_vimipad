@@ -39,6 +39,15 @@ use stdClass;
  * group is closed to everybody, members included. It is kept, and opens again as
  * soon as the group takes part again.
  *
+ * A map keeps its kind: somebody's own, that of a group, or the shared one. If the
+ * activity changes to another kind of map, the maps made before are kept as they
+ * are. Nobody may change them, whatever their rights, until the activity goes back
+ * to their kind. See {@see is_current()}.
+ *
+ * Individual maps follow the group mode as elsewhere in Moodle: with separate
+ * groups, a grader who may not access all groups reaches the members of their own
+ * groups only. See {@see reaches_user()}.
+ *
  * The two activity settings never grant anything. They switch the cross-group
  * rights off for one activity, including the core right, because an editing
  * teacher holds that by default and the setting would otherwise do nothing.
@@ -73,6 +82,12 @@ class access {
             throw new \moodle_exception('error:guestnoedit', 'mod_vimipad');
         }
 
+        // The kind of the map decides, not only the setting of the activity: otherwise a
+        // change of that setting would hand the maps made before to everybody.
+        if (!self::is_current($instance, $workspace)) {
+            throw new \moodle_exception('error:workspacearchived', 'mod_vimipad');
+        }
+
         $mode = (int) $instance->collaborationmode;
 
         if ($mode === workspace_service::MODE_INDIVIDUAL) {
@@ -85,11 +100,113 @@ class access {
 
         require_capability('mod/vimipad:editgroup', $context, $userid);
         if (
-            $mode === workspace_service::MODE_GROUP && !empty($workspace->groupid)
+            $mode === workspace_service::MODE_GROUP
             && !self::can_edit_group($instance, $context, (int) $workspace->groupid, $userid)
         ) {
             throw new \moodle_exception('error:notingroup', 'mod_vimipad');
         }
+    }
+
+    /**
+     * The kind of a map: the collaboration mode it was made in.
+     *
+     * @param stdClass $workspace The workspace record.
+     * @return int|null One of the workspace_service::MODE_* constants, or null if the record fits none.
+     */
+    public static function kind(stdClass $workspace): ?int {
+        return match ([!empty($workspace->userid), !empty($workspace->groupid)]) {
+            [true, false] => workspace_service::MODE_INDIVIDUAL,
+            [false, true] => workspace_service::MODE_GROUP,
+            [false, false] => workspace_service::MODE_COURSE,
+            default => null,
+        };
+    }
+
+    /**
+     * Whether a map is of the kind the activity uses now. If not, it can only be read.
+     *
+     * @param stdClass $instance The vimipad instance.
+     * @param stdClass $workspace The workspace record.
+     * @return bool
+     */
+    public static function is_current(stdClass $instance, stdClass $workspace): bool {
+        return self::kind($workspace) === (int) $instance->collaborationmode;
+    }
+
+    /**
+     * Whether a grader reaches the individual map of somebody.
+     *
+     * @param context_module $context The module context.
+     * @param int $ownerid Whose map it is.
+     * @param int $userid The user who wants to see or grade it.
+     * @return bool
+     */
+    public static function reaches_user(context_module $context, int $ownerid, int $userid): bool {
+        if (!has_capability('mod/vimipad:grade', $context, $userid)) {
+            return false;
+        }
+        $groupids = self::separated_groups($context, $userid);
+        if ($groupids === null || $ownerid === $userid) {
+            return true;
+        }
+        foreach ($groupids as $groupid) {
+            if (groups_is_member($groupid, $ownerid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The learners whose individual maps a grader reaches.
+     *
+     * @param context_module $context The module context.
+     * @param int $userid The grader.
+     * @return stdClass[] The users by id, sorted by name.
+     */
+    public static function reachable_learners(context_module $context, int $userid): array {
+        $groupids = self::separated_groups($context, $userid);
+        // No group at all is nobody. For the function below it would be everybody.
+        return $groupids === [] ? []
+            : get_enrolled_users($context, 'mod/vimipad:editown', $groupids ?? 0, 'u.*', 'u.lastname, u.firstname');
+    }
+
+    /**
+     * The groups a user is limited to when it comes to other people.
+     *
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return int[]|null The groups, or null if there is no limit.
+     */
+    private static function separated_groups(context_module $context, int $userid): ?array {
+        [, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+        if (
+            groups_get_activity_groupmode($cm) != SEPARATEGROUPS
+            || has_capability('moodle/site:accessallgroups', $context, $userid)
+        ) {
+            return null;
+        }
+        return array_map('intval', array_keys(groups_get_activity_allowed_groups($cm, $userid)));
+    }
+
+    /**
+     * The condition for individual maps whose owner somebody may see. Other maps pass.
+     *
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return array{0: string, 1: array} SQL about the workspace table with the alias ws, and its parameters.
+     */
+    public static function owner_scope(context_module $context, int $userid): array {
+        global $DB;
+
+        $groupids = self::separated_groups($context, $userid);
+        if ($groupids === null) {
+            return ['1 = 1', []];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'allowed', true, 0);
+        $sql = "(ws.userid IS NULL OR ws.userid = :self
+                 OR EXISTS (SELECT 1 FROM {groups_members} gm WHERE gm.userid = ws.userid AND gm.groupid $insql))";
+        return [$sql, $params + ['self' => $userid]];
     }
 
     /**
@@ -239,8 +356,12 @@ class access {
         if (!has_capability('mod/vimipad:view', $context, $userid)) {
             return false;
         }
+        if (self::kind($workspace) === null) {
+            return false;
+        }
         if (!empty($workspace->userid)) {
-            return (int) $workspace->userid === $userid || has_capability('mod/vimipad:grade', $context, $userid);
+            return (int) $workspace->userid === $userid
+                || self::reaches_user($context, (int) $workspace->userid, $userid);
         }
         if (!empty($workspace->groupid)) {
             // Being allowed to grade is no reason to see the current map of a
@@ -257,9 +378,8 @@ class access {
     /**
      * The condition for the maps whose activity somebody may see in the report.
      *
-     * Of group maps these are the ones they may open. Individual maps follow the group
-     * mode as everywhere in Moodle: with separate groups, whoever may not access all
-     * groups sees the members of their own groups in this activity.
+     * Of group maps these are the ones they may open, of individual maps those in
+     * {@see owner_scope()}.
      *
      * @param stdClass $instance The vimipad instance.
      * @param context_module $context The module context.
@@ -274,18 +394,8 @@ class access {
         $sql = "ws.vimipadid = :instanceid AND (ws.groupid IS NULL OR ws.groupid $insql)";
         $params['instanceid'] = $instance->id;
 
-        [, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
-        if (
-            groups_get_activity_groupmode($cm) != SEPARATEGROUPS
-            || has_capability('moodle/site:accessallgroups', $context, $userid)
-        ) {
-            return [$sql, $params];
-        }
-        $groupids = array_keys(groups_get_activity_allowed_groups($cm, $userid));
-        [$insql, $allowed] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'allowed', true, 0);
-        $sql .= " AND (ws.userid IS NULL OR ws.userid = :self
-                       OR EXISTS (SELECT 1 FROM {groups_members} gm WHERE gm.userid = ws.userid AND gm.groupid $insql))";
-        return [$sql, $params + $allowed + ['self' => $userid]];
+        [$ownersql, $ownerparams] = self::owner_scope($context, $userid);
+        return ["$sql AND $ownersql", $params + $ownerparams];
     }
 
     /**

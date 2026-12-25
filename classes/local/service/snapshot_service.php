@@ -17,6 +17,7 @@
 namespace mod_vimipad\local\service;
 
 use mod_vimipad\local\snapshot_phase;
+use mod_vimipad\local\access;
 use stdClass;
 
 /**
@@ -129,14 +130,6 @@ class snapshot_service {
     }
 
     /**
-     * Create a submitted snapshot from the workspace and lock it.
-     *
-     * @param stdClass $workspace The workspace record.
-     * @param string $profile The active diagram profile.
-     * @param int $userid The submitting user id.
-     * @return stdClass The created snapshot record.
-     */
-    /**
      * Submit a workspace as a snapshot, honouring the cut-off date and, in group
      * mode with consensus enabled, requiring every member to submit first.
      *
@@ -157,9 +150,7 @@ class snapshot_service {
             // Group consensus: record this member's intent and hold the
             // submission until every submitting member has signalled readiness.
             if (
-                (int) $instance->collaborationmode === 1
-                    && (int) $instance->requireallteamsubmit === 1
-                    && !empty($fresh->groupid)
+                consensus_service::applies($instance) && !empty($fresh->groupid)
             ) {
                 if (
                     !$DB->record_exists('vimipad_submissionintent', [
@@ -215,6 +206,9 @@ class snapshot_service {
         // Acquire the SHARED workspace write lock (not a submit-only key) so a
         // submission serializes against concurrent operations and imports; the
         // snapshot is then built from a consistent revision.
+        if (!access::is_current($instance, $workspace)) {
+            throw new \moodle_exception('error:workspacearchived', 'mod_vimipad');
+        }
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire((int) $workspace->id);
 
         // Re-read under the lock: a concurrent submit may have locked it.

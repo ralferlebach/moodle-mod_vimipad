@@ -115,12 +115,12 @@ class push_service {
      * short timeouts, silent on failure (polling is the fallback).
      *
      * @param int $workspaceid The workspace id.
-     * @param int $revision The new current revision.
-     * @return void
+     * @param int $revision The new current revision, which must be committed.
+     * @return bool Whether the hub took it. False as well if there is no hub.
      */
-    public static function publish(int $workspaceid, int $revision): void {
+    public static function publish(int $workspaceid, int $revision): bool {
         if (!self::is_enabled()) {
-            return;
+            return false;
         }
         try {
             $req = self::publish_request($workspaceid, $revision);
@@ -130,13 +130,16 @@ class push_service {
                 'CURLOPT_CONNECTTIMEOUT' => 1,
                 'CURLOPT_TIMEOUT' => 2,
             ]);
-            if ($curl->get_errno()) {
-                debugging('vimipad push publish failed: ' . $curl->error, DEBUG_DEVELOPER);
+            $status = (int) ($curl->get_info()['http_code'] ?? 0);
+            if (!$curl->get_errno() && $status >= 200 && $status < 300) {
+                return true;
             }
+            debugging('vimipad push publish failed: ' . ($curl->error ?: 'HTTP ' . $status), DEBUG_DEVELOPER);
         } catch (\Throwable $e) {
             // Never let a push failure affect the edit.
             debugging('vimipad push publish exception: ' . $e->getMessage(), DEBUG_DEVELOPER);
         }
+        return false;
     }
 
     /**

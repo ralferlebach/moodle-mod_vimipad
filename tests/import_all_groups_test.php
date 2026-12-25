@@ -608,4 +608,78 @@ final class import_all_groups_test extends \advanced_testcase {
             }
         }
     }
+
+    /**
+     * Others hear of an import when it is really there: once for each map, and not at all
+     * if it was undone. A hub that does not answer is not asked again for every map.
+     */
+    public function test_the_hub_hears_of_what_is_stored(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/filelib.php');
+        $this->preventResetByRollback();
+        $this->prepare();
+        $document = $this->template();
+        $ids = $this->group_ids('A', 'B');
+        // Without a prepared answer the request goes where nobody listens, and that leaves a message.
+        set_config('curlsecurityblockedhosts', '');
+        set_config('curlsecurityallowedport', '');
+        set_config('pushenabled', 1, 'mod_vimipad');
+        set_config('pushendpoint', 'http://127.0.0.1:9/hub', 'mod_vimipad');
+        set_config('pushjwtkey', 'shared-secret', 'mod_vimipad');
+        $requests = function (int $answers, callable $work): int {
+            for ($i = 0; $i < $answers; $i++) {
+                \curl::mock_response('urn:uuid:' . $i);
+            }
+            $work();
+            $messages = $this->getDebuggingMessages();
+            foreach ($messages as $message) {
+                $this->assertStringContainsString('push publish failed', $message->message);
+            }
+            $this->resetDebugging();
+            return count($messages);
+        };
+        $service = new import_service();
+        $import = fn(string $text) => fn() => $service->import_into_groups($text, $this->instance, $ids, 2, 'append');
+
+        // Two maps, two messages: with two answers nothing is left to fail.
+        $this->assertSame(0, $requests(2, $import($document)));
+        $this->assertSame(1, $requests(1, $import($document)));
+        $this->assertSame(1, $requests(0, $import($document)));
+
+        // Whatever is undone was never heard of.
+        $before = $this->stored_state();
+        $layouts = $this->createMock(local\service\layout_service::class);
+        $layouts->method('save_locked')->willThrowException(new \moodle_exception('error:layoutlocked', 'mod_vimipad'));
+        $failing = new import_service($layouts);
+        $this->assertSame(0, $requests(0, function () use ($failing, $document, $ids): void {
+            try {
+                $failing->import_into_groups($document, $this->instance, $ids, 2, 'replace');
+                $this->fail('The import must fail.');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('error:layoutlocked', $e->errorcode);
+            }
+        }));
+        $this->assertEquals($before, $this->stored_state());
+
+        // One map alone, and an edit.
+        $workspace = $DB->get_record('vimipad_workspace', ['groupid' => $ids[0]]);
+        $this->assertSame(1, $requests(0, fn() => $service->import_json($document, $workspace, 2)));
+        $revision = (int) $DB->get_field('vimipad_workspace', 'currentrevision', ['id' => $workspace->id]);
+        $edit = fn(string $type) => fn() => (new operation_service())->apply(
+            (int) $workspace->id,
+            $revision,
+            $type,
+            ['type' => 'concept', 'label' => 'x'],
+            2
+        );
+        $this->assertSame(1, $requests(0, $edit('node_create')));
+        $this->assertSame(0, $requests(0, function () use ($edit): void {
+            try {
+                $edit('node_update')();
+                $this->fail('Nothing to update.');
+            } catch (\moodle_exception $e) {
+                $this->assertNotSame('', $e->errorcode);
+            }
+        }));
+    }
 }

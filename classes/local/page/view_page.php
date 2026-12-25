@@ -162,6 +162,9 @@ class view_page {
             $targettype = optional_param('targettype', 'self', PARAM_ALPHA);
             $targetid = optional_param('targetid', 0, PARAM_INT);
             if ($targettype === 'user' && $targetid > 0) {
+                if (!access::reaches_user($this->context, $targetid, (int) $USER->id)) {
+                    throw new \moodle_exception('error:notingroup', 'mod_vimipad');
+                }
                 $this->targetuserid = $targetid;
                 $this->readonly = $this->readonly || ($this->targetuserid !== (int) $USER->id);
             }
@@ -320,11 +323,23 @@ class view_page {
         $workspace = $this->own_workspace();
         $members = (new snapshot_service())->consensus_required_userids($workspace, $this->context);
         try {
-            $result = (new consensus_service())->$action($this->instance, $workspace, $this->context, (int) $USER->id);
+            $service = new consensus_service();
+            if ($action === 'cancel') {
+                $service->cancel($this->instance, $workspace, $this->context, (int) $USER->id);
+                $result = null;
+            } else {
+                $result = $service->$action(
+                    $this->instance,
+                    $workspace,
+                    $this->context,
+                    (int) $USER->id,
+                    required_param('revision', PARAM_INT)
+                );
+            }
         } catch (\moodle_exception $e) {
             redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
         }
-        if ($action !== 'cancel' && (int) $result['state'] === consensus_service::STATE_SUBMITTED) {
+        if ($result !== null && (int) $result['state'] === consensus_service::STATE_SUBMITTED) {
             $this->announce_submission((int) $result['snapshotid'], $workspace);
             [$news, $notice] = ['submitted', 'submitted'];
         } else {
@@ -344,7 +359,7 @@ class view_page {
      * Open the submission to be graded and do what a form of the grading tab asks for.
      */
     private function handle_grading(): void {
-        global $DB;
+        global $DB, $USER;
 
         if ($this->tab !== 'grade') {
             return;
@@ -358,6 +373,12 @@ class view_page {
                 '*',
                 MUST_EXIST
             );
+            if (
+                !empty($this->gradeworkspace->userid)
+                && !access::reaches_user($this->context, (int) $this->gradeworkspace->userid, (int) $USER->id)
+            ) {
+                throw new \moodle_exception('error:notingroup', 'mod_vimipad');
+            }
             grading_panel::handle_action(
                 $this->cm,
                 $this->course,
@@ -492,18 +513,12 @@ class view_page {
      * The menu of the learners whose maps a teacher may look at.
      */
     private function render_user_selector(): void {
-        global $OUTPUT;
+        global $OUTPUT, $USER;
 
         if (!$this->showuserselector) {
             return;
         }
-        $enrolled = get_enrolled_users(
-            $this->context,
-            'mod/vimipad:editown',
-            0,
-            'u.*',
-            'u.lastname, u.firstname'
-        );
+        $enrolled = access::reachable_learners($this->context, (int) $USER->id);
         $options = [];
         $selfurl = new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => $this->tab]);
         $options[$selfurl->out(false)] = get_string('yourmap', 'mod_vimipad');
@@ -561,7 +576,7 @@ class view_page {
      * The list of submissions.
      */
     private function render_submissions(): void {
-        global $DB, $OUTPUT;
+        global $DB, $OUTPUT, $USER;
 
         echo $OUTPUT->heading(get_string('submissions', 'mod_vimipad'), 3);
         echo html_writer::div(html_writer::link(
@@ -597,22 +612,24 @@ class view_page {
         // several submissions share a timestamp.
         $subsperpage = 50;
         $subspage = optional_param('subspage', 0, PARAM_INT);
+        [$ownersql, $params] = access::owner_scope($this->context, (int) $USER->id);
+        $params['vid'] = $this->instance->id;
         $countsql = "SELECT COUNT(1)
                        FROM {vimipad_snapshot} s
                        JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-                      WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid";
-        $substotal = (int) $DB->count_records_sql($countsql, ['vid' => $this->instance->id]);
+                      WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $ownersql";
+        $substotal = (int) $DB->count_records_sql($countsql, $params);
         if ($subspage < 0 || $subspage * $subsperpage >= max(1, $substotal)) {
             $subspage = 0;
         }
         $sql = "SELECT s.id AS snapshotid, s.status, s.timecreated, ws.id AS workspaceid, ws.userid, ws.groupid
                   FROM {vimipad_snapshot} s
                   JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-                 WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid
+                 WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $ownersql
               ORDER BY s.timecreated DESC, s.id DESC";
         $submissions = $DB->get_records_sql(
             $sql,
-            ['vid' => $this->instance->id],
+            $params,
             $subspage * $subsperpage,
             $subsperpage
         );
@@ -713,6 +730,8 @@ class view_page {
      * The journal tab: handing in, and what was written along the way.
      */
     private function render_journal_tab(): void {
+        global $USER;
+
         $wsservice = new workspace_service();
 
         // Resolve the workspace to display (own, or the inspected foreign one).
@@ -720,8 +739,16 @@ class view_page {
             $ws = $wsservice->find_for_user($this->instance, $this->targetuserid);
         } else if (($this->readonly || $this->isforeigngroup) && $this->isgroup && $this->activegroupid) {
             $ws = $wsservice->find_for_group($this->instance, $this->activegroupid);
-        } else {
+        } else if ($this->may_hand_in()) {
             $ws = $this->own_workspace();
+        } else {
+            // Whoever only reads leaves no empty map behind.
+            $ws = $wsservice->find_existing_for_user(
+                $this->instance,
+                $this->context,
+                (int) $USER->id,
+                $this->activegroupid ?: null
+            );
         }
 
         if ($this->may_hand_in()) {
@@ -757,6 +784,7 @@ class view_page {
      * @param string $class The classes of the button.
      * @param string $formclass The classes of the form.
      * @param bool $agree Whether there is a box to tick first.
+     * @param int|null $revision The state of the map that is agreed to, if it matters.
      * @return string HTML.
      */
     private function journal_form(
@@ -765,10 +793,14 @@ class view_page {
         string $label,
         string $class,
         string $formclass = 'd-inline',
-        bool $agree = false
+        bool $agree = false,
+        ?int $revision = null
     ): string {
         $fields = html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
             . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => $name, 'value' => $value]);
+        if ($revision !== null) {
+            $fields .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'revision', 'value' => $revision]);
+        }
         if ($agree) {
             $fields .= html_writer::tag('label', html_writer::empty_tag('input', [
                 'type' => 'checkbox', 'name' => 'agree', 'value' => 1, 'required' => 'required',
@@ -791,9 +823,16 @@ class view_page {
         $status = (new consensus_service())->get_status($this->instance, $ws, $this->context);
         if ((int) $status['state'] === consensus_service::STATE_OPEN) {
             echo html_writer::tag('p', get_string('consensus:openhint', 'mod_vimipad'), ['class' => 'text-muted']);
-            echo $this->journal_form('consensus', 'start', get_string('consensus:start', 'mod_vimipad'), 'btn btn-primary');
+            echo $this->journal_form(
+                name: 'consensus',
+                value: 'start',
+                label: get_string('consensus:start', 'mod_vimipad'),
+                class: 'btn btn-primary',
+                revision: (int) $ws->currentrevision
+            );
             return;
         }
+        echo html_writer::tag('p', get_string('consensus:changehint', 'mod_vimipad'), ['class' => 'text-muted']);
 
         // Voting: member overview with confirmation status.
         $memberids = array_map(static fn($member) => (int) $member['userid'], $status['members']);
@@ -834,7 +873,15 @@ class view_page {
             $label = $islast
                 ? get_string('consensus:submitfinal', 'mod_vimipad')
                 : get_string('consensus:confirm', 'mod_vimipad');
-            echo $this->journal_form('consensus', 'confirm', $label, 'btn btn-primary', 'd-inline', true);
+            echo $this->journal_form(
+                'consensus',
+                'confirm',
+                $label,
+                'btn btn-primary',
+                'd-inline',
+                true,
+                (int) $ws->currentrevision
+            );
         }
         echo ' ' . $this->journal_form(
             'consensus',

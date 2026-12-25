@@ -59,5 +59,16 @@ commit, and one that leaves out a file of the plugin are errors. The maintainer 
 `.github/coverage.json`: no figure below 90 %, those for changed lines included. A build below a floor
 fails. Raise a floor when the coverage has grown, never lower one to get a build through.
 
+Every floor needs a figure, and all code needs a floor. If there is nothing to count, take the floor
+away and give the reason in `notapplicable`. That is an error again as soon as there is something to
+count. Parts without a changed line need nothing for `changed-lines`.
+
+`.github/scripts/suites.py` lists the test suites of the plugin and checks after a run that every test
+file has run. Moodle gives every subplugin a suite of its own.
+
+PHPUnit 11, which Moodle 5.x uses, reports `@covers` and `@dataProvider` as deprecated. They stay as
+long as Moodle 4.5 is supported: its PHPUnit 9 does not know the attributes that replace them. There are
+no other deprecations, and new ones have to be looked into.
+
 The upload to Coveralls starts once the maintainer has registered the repository there and set the
 variable `COVERALLS_ENABLED` to `true`.

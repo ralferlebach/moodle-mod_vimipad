@@ -8,6 +8,46 @@
 
 
 
+## 1.1.0-dev, build 2026122402
+
+### Security
+- The rules on who may change, see and hand in a map are checked in one place, for every
+  way to a map.
+- Before anything goes to an AI, both ways there check the same conditions.
+
+### Changed
+- After a change of the collaboration mode the maps made before are kept but can only be
+  read, by the same people as before. Going back makes them usable again.
+- Consent to a joint submission is given for the map as it is shown. When the map changes,
+  all consent lapses and the group starts again. start_consensus and confirm_consensus
+  take the revision that somebody has seen.
+- With separate groups, whoever grades individual maps without access to all groups
+  reaches the members of their own groups only, now in the menu, the list, the map, the
+  export and the grading as well. The report did so already.
+- Points that are no number from 0 to the maximum are refused with a message. They used
+  to be cut to a number, "abc" to 0. An empty field still means no grade. Decimal points
+  reach the AI as well.
+- A Mercure hub hears of a change when it is stored: once for each map after an import,
+  and not at all if the import was undone.
+- Looking at the state of a joint submission creates no map, and shows the names of the
+  members to them and to graders only.
+
+### Fixed
+- Grading with a rubric or a marking guide stored the feedback but no grade.
+
+### Documentation
+- The manual says what Mercure 1.x needs (protocol_version_compatibility 8) and that the
+  hub has to have the host name of Moodle; a subdomain does not work. Both was wrong or
+  missing. Checked with Mercure 1.1.10.
+
+### Build and tests
+- The PHPUnit jobs run the tests of the assessors in every combination of Moodle, PHP and
+  database, and check that every test file has run. (#23, #27)
+- A coverage figure that has a floor and is missing, or that has nothing to count, now fails
+  the check, and so does code without a floor. Exceptions need a written reason.
+- More code counts as critical: the pages, the panels for grading and review, everything
+  about AI and push.
+
 ## 1.1.0-dev, build 2026122401
 
 ### Security

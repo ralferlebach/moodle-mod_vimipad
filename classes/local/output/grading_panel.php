@@ -22,6 +22,7 @@ use html_writer;
 use html_table;
 use moodle_url;
 use stdClass;
+use mod_vimipad\local\policy\points_input;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\ai_feedback_service;
 use mod_vimipad\local\assess\registry;
@@ -153,8 +154,7 @@ class grading_panel {
         if (optional_param('genai', 0, PARAM_BOOL) && confirm_sesskey()) {
             require_capability('mod/vimipad:useai', $context);
             $notes = optional_param('ainotes', '', PARAM_TEXT);
-            $points = optional_param('aipoints', '', PARAM_RAW_TRIMMED);
-            $pointsval = ($points === '') ? null : (int) $points;
+            $points = points_input::read('aipoints', (float) $instance->grade, $pageurl);
 
             if (!ai_feedback_service::is_available($context, $instance)) {
                 redirect(
@@ -178,7 +178,7 @@ class grading_panel {
                     $instance,
                     $snapshot,
                     $notes,
-                    $pointsval,
+                    $points,
                     (int) $USER->id
                 );
                 redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
@@ -217,9 +217,8 @@ class grading_panel {
                 );
             }
         } else if (optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
-            $gradeval = optional_param('grade', '', PARAM_RAW_TRIMMED);
+            $rawgrade = points_input::read('grade', (float) $instance->grade, $pageurl);
             $feedback = optional_param('feedback', '', PARAM_TEXT);
-            $rawgrade = ($gradeval === '') ? null : (float) $gradeval;
             (new grading_service())->save_grade(
                 $instance,
                 $workspace,
@@ -674,6 +673,8 @@ class grading_panel {
         if (!$controller || !$controller->is_form_available()) {
             return null;
         }
+        // Without this the rubric or guide does not know what its points are worth, and there is no grade.
+        $controller->set_grade_range(make_grades_menu((int) $instance->grade), true);
 
         $itemid = (int) $snapshot->id;
         $storedid = (int) ($DB->get_field(

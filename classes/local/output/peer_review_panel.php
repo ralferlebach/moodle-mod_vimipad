@@ -20,6 +20,7 @@ use cm_info;
 use context_module;
 use html_table;
 use html_writer;
+use mod_vimipad\local\policy\points_input;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\peer_review_service;
 use moodle_url;
@@ -82,15 +83,13 @@ class peer_review_panel {
             throw new \moodle_exception('error:notallocated', 'mod_vimipad');
         }
 
-        $rawscore = optional_param('peerscore', '', PARAM_RAW_TRIMMED);
-        $score = ($rawscore === '') ? null : ((float) $rawscore) / 100.0;
+        $back = new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id, 'tab' => 'peer']);
+        $points = points_input::read('peerscore', 100.0, $back);
+        $score = $points === null ? null : $points / 100.0;
         $comment = optional_param('peercomment', '', PARAM_TEXT);
 
         $service->save_review((int) $review->snapshotid, $userid, $score, $comment);
-        redirect(
-            new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id, 'tab' => 'peer']),
-            get_string('peerreviewsaved', 'mod_vimipad')
-        );
+        redirect($back, get_string('peerreviewsaved', 'mod_vimipad'));
     }
 
     /**
