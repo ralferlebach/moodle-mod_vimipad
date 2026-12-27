@@ -268,9 +268,88 @@ describe('list of relations', () => {
         }},
     ];
 
-    test('an empty map says so', async () => {
-        await show([]);
+    test('an empty map says so, and concepts are listed before they are connected', async () => {
+        await show([], {state: {...state([]), nodes: []}});
         expect(stage.host.textContent).toBe('editor:norelations');
+        await show([]);
+        expect(stage.all('.vimipad-node-chips li').map(el => el.textContent)).toEqual(['[Stock] Water', 'Ice', 'Steam']);
+        expect(stage.host.textContent).toContain('editor:norelations');
+        expect(stage.all('table')).toHaveLength(0);
+    });
+
+    describe('concepts', () => {
+        const name = (key: string): string => `${key}: {$a}`;
+        const rename = 'editor:renameconcept: Ice';
+        let onRenameNode: jest.Mock;
+        let onDeleteNode: jest.Mock;
+        const list = (over: object = {}, lock?: string): Promise<void> => {
+            const map = state([]);
+            map.nodes = map.nodes.map(node => node.label === 'Ice' && lock ? {...node, metadatajson: lock} : node);
+            return show([], {state: map, onRenameNode, onDeleteNode, t: name, ...over});
+        };
+        const field = (): HTMLInputElement => stage.one<HTMLInputElement>('.vimipad-concept-rename');
+        beforeEach(() => {
+            onRenameNode = jest.fn();
+            onDeleteNode = jest.fn();
+        });
+
+        test('are only shown without the right to change them', async () => {
+            await list({onRenameNode: undefined, onDeleteNode: undefined});
+            expect(stage.all('.vimipad-node-chips button')).toHaveLength(0);
+        });
+
+        test('are renamed with the keyboard, and the focus returns to the button', async () => {
+            await list();
+            await stage.click(stage.named(rename));
+            expect(document.activeElement).toBe(field());
+            expect(field().getAttribute('aria-label')).toBe(rename);
+            field().value = ' Frost ';
+            expect((await stage.key(field(), 'x')).defaultPrevented).toBe(false);
+            expect((await stage.key(field(), 'Enter')).defaultPrevented).toBe(true);
+            expect(onRenameNode.mock.calls).toEqual([['b', ' Frost ']]);
+            expect(document.activeElement).toBe(stage.named(rename));
+            await stage.click(stage.named(rename));
+            field().value = 'Snow';
+            await stage.key(field(), 'Escape');
+            expect(document.activeElement).toBe(stage.named(rename));
+            expect(onRenameNode).toHaveBeenCalledTimes(1);
+        });
+
+        test('keep a new name when the field is left, but no empty or equal one', async () => {
+            await list();
+            for (const value of ['', 'Ice', 'Hail']) {
+                await stage.click(stage.named(rename));
+                field().value = value;
+                await stage.fire(field(), new Event('focusout', {bubbles: true}));
+                expect(stage.all('.vimipad-concept-rename')).toHaveLength(0);
+            }
+            expect(onRenameNode.mock.calls).toEqual([['b', 'Hail']]);
+        });
+
+        test('are deleted', async () => {
+            await list();
+            await stage.click(stage.named('editor:deleteconcept: Ice'));
+            expect(onDeleteNode.mock.calls).toEqual([['b']]);
+        });
+
+        test.each([
+            ['text', '{"locked":true,"locks":{"move":false,"color":false,"text":true}}', [true, true]],
+            ['place', '{"locked":true,"locks":{"move":true,"color":false,"text":false}}', [false, true]],
+        ])('with a lock on the %s keep what is locked', async (_what, lock, off) => {
+            const buttons = (): boolean[] => ['editor:renameconcept: Ice', 'editor:deleteconcept: Ice']
+                .map(label => stage.named<HTMLButtonElement>(label).disabled);
+            await list({}, lock);
+            expect(buttons()).toEqual(off);
+            await list({enforced: false}, lock);
+            expect(buttons()).toEqual([false, false]);
+        });
+
+        test('close the field when a lock arrives', async () => {
+            await list();
+            await stage.click(stage.named(rename));
+            await list({}, '{"locked":true,"locks":{"move":true,"color":true,"text":true}}');
+            expect(stage.all('.vimipad-concept-rename')).toHaveLength(0);
+        });
     });
 
     test('a concept dragged onto an end becomes that end, also in the return row', async () => {

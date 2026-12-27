@@ -29,7 +29,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {EditorState, labelFor} from '../store/reducer';
 import {VimiNode, VimiRelation} from '../types';
 import {parseNodeStyle} from '../canvas/node_style';
@@ -48,6 +48,10 @@ interface Props {
     onDeleteRelation: (stableid: string) => void;
     onRetarget: (stableid: string, change: {sourceid?: string; targetid?: string}) => void;
     onRenameRelation: (stableid: string, label: string) => void;
+    /** Rename a concept; without it the concepts are only shown. */
+    onRenameNode?: (stableid: string, label: string) => void;
+    /** Delete a concept together with its relations. */
+    onDeleteNode?: (stableid: string) => void;
     /** Relation types offered by the active profile (e.g. ['support','attack']). */
     relationTypes?: string[];
     /** Set a relation's type; enables the per-row type selector. */
@@ -57,12 +61,6 @@ interface Props {
 
 const DND_MIME = 'application/x-vimipad-node';
 
-/**
- * Render the relation table with per-row retarget editing.
- *
- * @param props Component props.
- * @returns The rendered list view.
- */
 /**
  * The role marker shown before a node's name in the list.
  *
@@ -78,16 +76,122 @@ function nodeRolePrefix(node: VimiNode): string {
     return role ? `[${role.charAt(0).toUpperCase()}${role.slice(1)}] ` : '';
 }
 
+interface ChipProps {
+    node: VimiNode;
+    disabled: boolean;
+    enforced: boolean;
+    onRename?: (stableid: string, label: string) => void;
+    onDelete?: (stableid: string) => void;
+    t: (key: string) => string;
+}
+
+/**
+ * A concept in the list, with buttons to rename and to delete it.
+ *
+ * On the canvas both need the mouse, so this is where they can be done with the
+ * keyboard. Locks bind here as they do for the relations below.
+ *
+ * @param props Component props.
+ * @returns The rendered concept.
+ */
+function ConceptChip({node, disabled, enforced, onRename, onDelete, t}: ChipProps): React.ReactElement {
+    const [editing, setEditing] = useState(false);
+    const button = useRef<HTMLButtonElement>(null);
+    const returning = useRef(false);
+    const locks = {
+        text: enforced && isGroupLocked(node.metadatajson, 'text'),
+        any: enforced && isAnyLocked(node.metadatajson),
+    };
+    const named = (key: string): string => t(key).replace('{$a}', () => node.label);
+
+    // Enter and Escape end the renaming where it began, as soon as the button works again.
+    useEffect(() => {
+        if (!editing && !disabled && returning.current) {
+            returning.current = false;
+            button.current?.focus();
+        }
+    }, [editing, disabled]);
+
+    const finish = (label: string): void => {
+        setEditing(false);
+        if (label.trim() !== '' && label.trim() !== node.label) {
+            onRename?.(node.stableid, label);
+        }
+    };
+
+    if (editing && !locks.text) {
+        return (
+            <input
+                type="text"
+                className="form-control form-control-sm vimipad-concept-rename"
+                autoFocus
+                defaultValue={node.label}
+                aria-label={named('editor:renameconcept')}
+                onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === 'Escape') {
+                        // Neither sends a form around the editor nor closes a dialogue.
+                        e.preventDefault();
+                        e.stopPropagation();
+                        returning.current = true;
+                        finish(e.key === 'Enter' ? e.currentTarget.value : node.label);
+                    }
+                }}
+                onBlur={e => {
+                    if (!returning.current) {
+                        finish(e.target.value);
+                    }
+                }}
+            />
+        );
+    }
+    return (
+        <>
+            {nodeRolePrefix(node)}{node.label}
+            {onRename && (
+                <button
+                    ref={button}
+                    type="button"
+                    className="btn btn-link vimipad-concept-action"
+                    disabled={disabled || locks.text}
+                    title={locks.text ? t('editor:elementlocked') : named('editor:renameconcept')}
+                    aria-label={named('editor:renameconcept')}
+                    onClick={() => setEditing(true)}
+                >
+                    <Icon name={FA.edit} />
+                </button>
+            )}
+            {onDelete && (
+                <button
+                    type="button"
+                    className="btn btn-link vimipad-concept-action"
+                    disabled={disabled || locks.any}
+                    title={locks.any ? t('editor:elementlocked') : named('editor:deleteconcept')}
+                    aria-label={named('editor:deleteconcept')}
+                    onClick={() => onDelete(node.stableid)}
+                >
+                    <Icon name={FA.delete} />
+                </button>
+            )}
+        </>
+    );
+}
+
+/**
+ * Render the concepts and the relation table with per-row retarget editing.
+ *
+ * @param props Component props.
+ * @returns The rendered list view.
+ */
 export function RelationListView(props: Props): React.ReactElement {
     const {state, disabled, enforced, onDeleteRelation, onRetarget, onRenameRelation,
-        relationTypes, onChangeType, t} = props;
+        onRenameNode, onDeleteNode, relationTypes, onChangeType, t} = props;
     const [editing, setEditing] = useState<string | null>(null);
     // Typed relations (support/attack) are offered only when the profile
     // declares more than the single default 'link' type.
     const typeChoices = (relationTypes ?? []).filter(rt => rt !== 'link');
     const showTypes = Boolean(onChangeType) && typeChoices.length > 0;
 
-    if (state.relations.length === 0) {
+    if (state.nodes.length === 0) {
         return <p className="text-muted">{t('editor:norelations')}</p>;
     }
 
@@ -120,7 +224,7 @@ export function RelationListView(props: Props): React.ReactElement {
 
     return (
         <div className="vimipad-listview">
-            <h3 className="h6 vimipad-listview-heading">{t('editor:conceptsandrelations')}</h3>
+            <h3 className="h6 vimipad-listview-heading" tabIndex={-1}>{t('editor:conceptsandrelations')}</h3>
             <div className="vimipad-node-box" aria-label={t('editor:concepts')}>
                 <span className="vimipad-node-box-label text-muted small">{t('editor:concepts')}</span>
                 <ul className="vimipad-node-chips list-inline mb-0" aria-label={t('editor:dragnodes')}>
@@ -131,13 +235,21 @@ export function RelationListView(props: Props): React.ReactElement {
                             draggable={!disabled}
                             onDragStart={e => e.dataTransfer.setData(DND_MIME, n.stableid)}
                         >
-                            {nodeRolePrefix(n)}{n.label}
+                            <ConceptChip
+                                node={n}
+                                disabled={disabled}
+                                enforced={enforced}
+                                onRename={onRenameNode}
+                                onDelete={onDeleteNode}
+                                t={t}
+                            />
                         </li>
                     ))}
                 </ul>
             </div>
 
-            <table className="table table-sm vimipad-relation-list">
+            {rows.length === 0 && <p className="text-muted">{t('editor:norelations')}</p>}
+            {rows.length > 0 && <table className="table table-sm vimipad-relation-list">
                 <caption className="vimipad-sr-only">{t('editor:relations')}</caption>
                 <thead>
                     <tr>
@@ -300,7 +412,7 @@ export function RelationListView(props: Props): React.ReactElement {
                         );
                     })}
                 </tbody>
-            </table>
+            </table>}
         </div>
     );
 }

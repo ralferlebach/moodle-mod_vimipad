@@ -35,7 +35,7 @@ import {
     ContainerBox, parseGeometry, serializeGeometry, isNodePinnedForRearrange,
 } from '../canvas/container_geometry';
 import {computeContentBounds, downloadCanvasPdf, downloadCanvasPng, downloadCanvasSvg, extractMapData} from '../canvas/svg_export';
-import {EditorState, reduce} from '../store/reducer';
+import {EditorState, labelFor, reduce} from '../store/reducer';
 import {History, HistoryEntry, OpSpec} from '../store/history';
 import {CanvasView} from './CanvasView';
 import {JournalPanel} from './JournalPanel';
@@ -45,6 +45,7 @@ import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiContainer, VimiNod
 import {decodeLayout, encodeLayout} from '../canvas/layout_codec';
 import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
+import {useKeepFocus} from '../hooks/use_keep_focus';
 import {useConstraintHints} from '../hooks/use_constraint_hints';
 import {ConstraintBanner} from './ConstraintBanner';
 import {LockKind} from './LockPanel';
@@ -193,6 +194,10 @@ export function EditorApp(props: Props): React.ReactElement {
         statusTick.current = !statusTick.current;
         setStatus(statusTick.current ? text : `${text}\u00a0`);
     }, []);
+    // What an edit has done, with the words of the element: "Added: Water becomes Steam".
+    const tell = useCallback((what: 'added' | 'changed' | 'deleted', ...words: string[]) => {
+        announce(t(`editor:${what}`).replace('{$a}', () => words.filter(word => word !== '').join(' ')));
+    }, [announce, t]);
     const syncHistory = useCallback(() => {
         setCanUndo(historyRef.current.canUndo());
         setCanRedo(historyRef.current.canRedo());
@@ -336,6 +341,7 @@ export function EditorApp(props: Props): React.ReactElement {
     );
     const readonly = api.isReadonly();
     const disabled = busy || loading || state.locked === 1 || readonly;
+    useKeepFocus(rootRef, disabled, '.vimipad-listview-heading');
 
     // Soft, non-blocking constraint hints, refreshed (debounced) as the map
     // changes. Only for the editing owner of an open map.
@@ -374,8 +380,9 @@ export function EditorApp(props: Props): React.ReactElement {
             setError(null);
             return res;
         } catch (e) {
-            setError((e as Error).message);
+            // Loading takes back an old message, so the reason comes after it.
             await load();
+            setError((e as Error).message);
             return null;
         } finally {
             setBusy(false);
@@ -417,8 +424,9 @@ export function EditorApp(props: Props): React.ReactElement {
             dispatch({kind: 'setRevision', revision});
             setError(null);
         } catch (e) {
-            setError((e as Error).message);
+            // Loading takes back an old message, so the reason comes after it.
             await load();
+            setError((e as Error).message);
         } finally {
             setBusy(false);
         }
@@ -520,6 +528,10 @@ export function EditorApp(props: Props): React.ReactElement {
         downloadCanvasPdf(svg, bounds, `vimipad-${state.profile}.pdf`);
     }, [state.nodes, state.profile, state.containers, stored, sizes]);
 
+    // A relation as a sentence: subject, relation, object.
+    const inWords = useCallback((rel: {sourceid: string; targetid: string; label: string}): string[] =>
+        [labelFor(stateRef.current, rel.sourceid), rel.label, labelFor(stateRef.current, rel.targetid)], []);
+
     const addNode = useCallback(async () => {
         const label = nodeLabel.trim();
         if (!label) {
@@ -533,8 +545,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 redo: [{type: 'node_create', payload: {stableid: res.stableid, type: 'concept', label}}],
             });
             setNodeLabel('');
+            tell('added', label);
         }
-    }, [runOperation, nodeLabel, pushHistory]);
+    }, [runOperation, nodeLabel, pushHistory, tell]);
 
     const addRelation = useCallback(async () => {
         if (!relSource || !relTarget || relSource === relTarget) {
@@ -559,8 +572,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 })],
             });
             setRelLabel('');
+            tell('added', ...inWords({sourceid: relSource, targetid: relTarget, label}));
         }
-    }, [runOperation, relSource, relTarget, relLabel, pushHistory]);
+    }, [runOperation, relSource, relTarget, relLabel, pushHistory, tell, inWords]);
 
     const createRelation = useCallback(async (sourceid: string, targetid: string) => {
         if (sourceid === targetid) {
@@ -581,11 +595,13 @@ export function EditorApp(props: Props): React.ReactElement {
                     stableid: res.stableid, sourceid, targetid, type: 'related', label: '', direction: 1,
                 })],
             });
+            tell('added', ...inWords({sourceid, targetid, label: ''}));
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, inWords]);
 
     const deleteRelation = useCallback(async (stableid: string) => {
         const rel = stateRef.current.relations.find(r => r.stableid === stableid);
+        const words = rel ? inWords(rel) : [];
         const res = await runOperation('relation_delete', {stableid},
             () => dispatch({kind: 'deleteRelation', stableid}));
         if (res && rel) {
@@ -593,8 +609,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [relationCreateSpec(rel)],
                 redo: [{type: 'relation_delete', payload: {stableid}}],
             });
+            tell('deleted', ...words);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, inWords]);
 
     const deleteNode = useCallback(async (stableid: string) => {
         const node = stateRef.current.nodes.find(n => n.stableid === stableid);
@@ -610,8 +627,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [nodeCreateSpec(node), ...attached.map(relationCreateSpec)],
                 redo: [{type: 'node_delete', payload: {stableid}}],
             });
+            tell('deleted', node.label);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell]);
 
     const createContainer = useCallback(async (geometryjson: string) => {
         const label = t('editor:newcontainer');
@@ -727,8 +745,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'node_update', payload: {stableid, label: prev}}],
                 redo: [{type: 'node_update', payload: {stableid, label: trimmed}}],
             });
+            tell('changed', trimmed);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell]);
 
     const changeNodeStyle = useCallback(async (stableid: string, metadatajson: string) => {
         const prev = stateRef.current.nodes.find(n => n.stableid === stableid)?.metadatajson ?? '';
@@ -752,8 +771,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'relation_update', payload: {stableid, label: prev}}],
                 redo: [{type: 'relation_update', payload: {stableid, label: trimmed}}],
             });
+            tell('changed', trimmed);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell]);
 
     const changeType = useCallback(async (stableid: string, type: string) => {
         const prev = stateRef.current.relations.find(r => r.stableid === stableid)?.type ?? 'link';
@@ -767,8 +787,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'relation_update', payload: {stableid, type: prev}}],
                 redo: [{type: 'relation_update', payload: {stableid, type}}],
             });
+            tell('changed', t(`editor:reltype_${type}`));
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, t]);
 
     const changeDirection = useCallback(async (stableid: string, direction: number) => {
         const prev = stateRef.current.relations.find(r => r.stableid === stableid)?.direction ?? 1;
@@ -805,8 +826,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'relation_retarget', payload: undoPayload}],
                 redo: [{type: 'relation_retarget', payload}],
             });
+            tell('changed', ...inWords({...prev, ...change}));
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, inWords]);
 
     const onNodeMoved = useCallback(async (stableid: string, point: Point) => {
         const prevPos = stored;
@@ -963,8 +985,9 @@ export function EditorApp(props: Props): React.ReactElement {
             });
             announce(t('editor:rearrange'));
         } catch (e) {
-            setError((e as Error).message);
+            // Loading takes back an old message, so the reason comes after it.
             await load();
+            setError((e as Error).message);
         } finally {
             arrangingRef.current = false;
             setArranging(false);
@@ -1216,6 +1239,8 @@ export function EditorApp(props: Props): React.ReactElement {
                         onDeleteRelation={deleteRelation}
                         onRetarget={retarget}
                         onRenameRelation={renameRelation}
+                        onRenameNode={readonly ? undefined : renameNode}
+                        onDeleteNode={readonly ? undefined : deleteNode}
                         relationTypes={state.formconfig?.relationtypes}
                         onChangeType={changeType}
                         t={t}

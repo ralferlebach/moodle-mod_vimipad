@@ -31,6 +31,7 @@ import {get_strings as getStrings} from 'core/str';
 export const STRING_KEYS = [
     'constraint:hintsheading',
     'editor:concepts', 'editor:conceptsandrelations',
+    'editor:added', 'editor:changed', 'editor:deleted', 'editor:renameconcept', 'editor:deleteconcept',
     'editor:containers', 'editor:drawcontainer', 'editor:drawcontainerdone', 'editor:newcontainer',
     'editor:node', 'editor:templatelocks', 'editor:templatelockshint', 'editor:lockallowlabel',
     'editor:importnovimidata', 'editor:authortools',

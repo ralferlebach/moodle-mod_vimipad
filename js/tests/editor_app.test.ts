@@ -240,6 +240,7 @@ describe('every edit', () => {
         await edit();
         expect(sent('get_workspace')).toHaveLength(2);
         expect(content()).toBe(before);
+        expect(alert()).toBe('locked by the teacher');
         expect(stage.named<HTMLButtonElement>('editor:undo').disabled).toBe(true);
     });
 
@@ -474,6 +475,122 @@ describe('keyboard', () => {
     });
 });
 
+describe('for those who do not see the canvas', () => {
+    const spoken = (): string => stage.one('.vimipad-sr-only[role="status"]').textContent?.trim() ?? '';
+    const names = (key: string): string => /added|changed|deleted|concept$/.test(key) ? `${key}: {$a}` : key;
+    /** A control that is switched off loses the focus in a browser, without an event. jsdom leaves it. */
+    const lose = (el: HTMLElement): void => {
+        const fieldset = el.closest('fieldset') as HTMLFieldSetElement;
+        const silence = (event: Event): void => event.stopImmediatePropagation();
+        window.addEventListener('focusout', silence, true);
+        fieldset.disabled = false;
+        el.blur();
+        fieldset.disabled = true;
+        window.removeEventListener('focusout', silence, true);
+    };
+    /** Let the server answer an edit only when the test says so. */
+    const slow = (): (() => Promise<void>) => {
+        let answer: () => void = () => undefined;
+        const transport = server.transport;
+        server.transport = async (method, args) => {
+            if (method === 'mod_vimipad_apply_operation') {
+                await new Promise<void>(resolve => { answer = resolve; });
+            }
+            return transport(method, args);
+        };
+        return async () => {
+            await act(async () => { answer(); });
+        };
+    };
+
+    test('every edit of the list is said in words', async () => {
+        const nodes = [...VALUE.nodes, {stableid: 'd', type: 'concept', label: '$& Steam'}];
+        await start({initialView: 'list', t: names}, {...VALUE, nodes, relations: []});
+        await stage.type('#vimipad-node-label', 'Fog');
+        await stage.click('.vimipad-control:nth-child(1) button');
+        expect(spoken()).toBe('editor:added: Fog');
+        await stage.type('#vimipad-rel-source', 'a');
+        await stage.type('.vimipad-control:nth-child(2) input', 'becomes');
+        await stage.type('#vimipad-rel-target', 'd');
+        await stage.click('.vimipad-control:nth-child(2) button');
+        expect(spoken()).toBe('editor:added: Water becomes $& Steam');
+        await stage.click(stage.named('editor:reverse'));
+        expect(spoken()).toBe('editor:changed: $& Steam becomes Water');
+        await stage.click(stage.named('editor:reledit'));
+        const label = stage.one<HTMLInputElement>('tbody input');
+        label.value = 'cools';
+        await stage.fire(label, new Event('focusout', {bubbles: true}));
+        expect(spoken()).toBe('editor:changed: cools');
+        await stage.click(stage.named('editor:deleterelation'));
+        expect(spoken()).toBe('editor:deleted: $& Steam cools Water');
+        await stage.click(stage.named('editor:renameconcept: Ice'));
+        stage.one<HTMLInputElement>('.vimipad-concept-rename').value = 'Frost';
+        await stage.key('.vimipad-concept-rename', 'Enter');
+        expect(spoken()).toBe('editor:changed: Frost');
+        await stage.click(stage.named('editor:deleteconcept: Frost'));
+        expect(spoken()).toBe('editor:deleted: Frost');
+        expect(server.getState().nodes.map(node => node.label)).toEqual(['Water', '$& Steam', 'Fog']);
+    });
+
+    test('a refused edit is not said to be done', async () => {
+        await start({initialView: 'list', t: names});
+        failing.mod_vimipad_apply_operation = 'locked by the teacher';
+        await stage.click(stage.named('editor:deleteconcept: Ice'));
+        expect(spoken()).toBe('');
+        expect(alert()).toBe('locked by the teacher');
+    });
+
+    test('the focus comes back to the control after the answer of the server', async () => {
+        await start({initialView: 'list', t: names});
+        const finish = slow();
+        const button = stage.one<HTMLButtonElement>('.vimipad-control:nth-child(1) button');
+        await stage.type('#vimipad-node-label', 'Fog');
+        button.focus();
+        await stage.click(button);
+        expect(button.matches(':disabled')).toBe(true);
+        lose(button);
+        expect(document.activeElement).toBe(document.body);
+        await finish();
+        expect(document.activeElement).toBe(button);
+    });
+
+    test('after renaming with Enter the focus is at the button again', async () => {
+        await start({initialView: 'list', t: names});
+        const finish = slow();
+        await stage.click(stage.named('editor:renameconcept: Ice'));
+        stage.one<HTMLInputElement>('.vimipad-concept-rename').value = 'Frost';
+        await stage.key('.vimipad-concept-rename', 'Enter');
+        expect(stage.named<HTMLButtonElement>('editor:renameconcept: Ice').disabled).toBe(true);
+        await finish();
+        expect(document.activeElement).toBe(stage.named('editor:renameconcept: Frost'));
+    });
+
+    test('after a deletion the focus is at the heading of the list', async () => {
+        await start({initialView: 'list', t: names});
+        const button = stage.named('editor:deleteconcept: Ice');
+        button.focus();
+        await stage.click(button);
+        expect(button.isConnected).toBe(false);
+        expect(document.activeElement).toBe(stage.one('.vimipad-listview-heading'));
+    });
+
+    test('the focus stays away or where somebody has moved it', async () => {
+        await start({initialView: 'list', t: names});
+        const button = stage.one<HTMLButtonElement>('.vimipad-control:nth-child(1) button');
+        const outside = document.body.appendChild(document.createElement('button'));
+        for (const place of [document.body, outside]) {
+            const finish = slow();
+            await stage.type('#vimipad-node-label', 'Fog');
+            button.focus();
+            place === outside ? outside.focus() : button.blur();
+            await stage.click(button);
+            await finish();
+            expect(document.activeElement).toBe(place);
+        }
+        outside.remove();
+    });
+});
+
 describe('loading and views', () => {
     test('a failed load says so', async () => {
         failing.mod_vimipad_get_workspace = 'no access';
@@ -487,6 +604,8 @@ describe('loading and views', () => {
         expect(stage.all('.vimipad-controls-row, .vimipad-journal-control')).toHaveLength(0);
         await stage.click(stage.all('.vimipad-view-toggle button')[1]);
         expect(stage.all('.vimipad-relation-list')).toHaveLength(1);
+        expect(stage.one('.vimipad-node-chips').textContent).toBe('WaterIce');
+        expect(stage.all('.vimipad-node-chips button')).toHaveLength(0);
         await stage.click(stage.all('.vimipad-view-toggle button')[0]);
         expect(stage.all('svg.vimipad-canvas')).toHaveLength(1);
     });

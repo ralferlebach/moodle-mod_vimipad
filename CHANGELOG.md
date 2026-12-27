@@ -4,9 +4,43 @@
 > (`$plugin->release` / `$plugin->version`). Some early Session-002 entries below
 > used an exploratory 0.5.0–0.9.1 numbering that was later reset to the 0.2.x
 > line; those entries are kept for historical reference only. The current
-> release line is **1.1.0-dev**.
+> release line is **1.1.0**.
 
 
+
+## 1.1.0, build 2026122800
+
+The first stable release after 1.0.0. The entries below, from "1.1.0-dev", say in detail what
+has changed since then.
+
+### After an update from 1.0.0
+- Several fixes concern security. Please do not stay on 1.0.0. Details follow in security
+  advisories.
+- Grades that were already given stay as they are. Version 1.0.0 stored no grade when a
+  rubric or a marking guide was used, only the feedback. Open these submissions and save the
+  grading again.
+- Changes reach a push service by https only, unless it runs on the same server or the
+  administrator allows an unencrypted connection in the settings.
+- Update mod_vimipad first, or together with the other three plugins. They need this build.
+
+### Added
+- In the list, concepts can be renamed and deleted. Both needed the mouse before. Concepts
+  are listed as well when they are not connected yet.
+- Screen readers say what has been added, changed or deleted.
+
+### Fixed
+- When the server refused a change, the reason disappeared at once. It now stays until the
+  next change.
+- After each change with the keyboard the focus went to the top of the page. It now stays
+  where it was, and after a deletion it is at the heading of the list.
+
+### Documentation
+- SECURITY.md promises a first response to a report within seven calendar days. (#24)
+
+### Build and tests
+- Checked once with the screen reader Orca: editor, list, submission and grading here, and
+  the editor in a quiz, a database and a gallery.
+- The way through the list with the keyboard alone is a browser story.
 
 ## 1.1.0-dev, build 2026122701
 

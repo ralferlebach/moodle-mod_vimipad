@@ -19,6 +19,9 @@ Helpful in a report: the plugin version and the Moodle version, the role of the 
 steps that show the problem, and what an attacker could reach with it. Please leave out real
 personal data and real credentials.
 
+We acknowledge receipt of vulnerability reports and provide an initial response within seven
+calendar days of receipt.
+
 You will be told whether the report could be reproduced and when a fix is planned. Please give us
 the chance to publish a fix before you publish details.
 

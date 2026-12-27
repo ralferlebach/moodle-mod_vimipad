@@ -22,7 +22,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import {test, expect, Page} from '@playwright/test';
 import {readEnv} from './support/env';
-import {addConcept, canvasNode, login, openEditor, openTab} from './support/vimipad';
+import {addConcept, canvasNode, login, openEditor, openListView, openTab} from './support/vimipad';
 
 const env = readEnv();
 
@@ -172,5 +172,44 @@ test.describe('mod_vimipad - accessibility', () => {
         }
         await learner.context().close();
         await teacher.context().close();
+    });
+
+    /** Keyboard alone, and what is said about it. The list is the way to read and edit a map without seeing it. */
+    test('X5 - a map can be read and edited in the list', async ({page}) => {
+        await login(page, env.baseURL, env.userA);
+        await openEditor(page, env.baseURL, env.individualPath);
+        await openListView(page);
+        const spoken = page.locator('.vimipad-sr-only[role="status"]');
+        const [first, second] = ['Water ', 'Steam '].map(word => word + Date.now().toString(36));
+        for (const label of [first, second]) {
+            await addByKeyboard(page, label);
+            await expect(spoken).toHaveText(new RegExp(`Added: ${label}`));
+            // The focus stays where it was while the edit was on its way.
+            await expect(page.getByRole('group', {name: /Add concept/i}).getByRole('button', {name: /^Add$/})).toBeFocused();
+        }
+        const relation = page.getByRole('group', {name: /Add relation/i});
+        await relation.getByLabel('Subject').selectOption({label: first});
+        await relation.getByPlaceholder('Relation').fill('becomes');
+        await relation.getByLabel('Object').selectOption({label: second});
+        await relation.getByRole('button', {name: /^Add$/}).focus();
+        await page.keyboard.press('Enter');
+        await expect(spoken).toHaveText(new RegExp(`Added: ${first} becomes ${second}`));
+        const list = page.locator('.vimipad-listview');
+        await expect(list.getByRole('row', {name: new RegExp(`${first} becomes ${second}`)})).toBeVisible();
+        expect(await violations(page, '.vimipad-editor')).toEqual([]);
+        // Rename a concept, then delete it.
+        await list.getByRole('button', {name: `Rename concept: ${first}`}).focus();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.type(`${first} cold`);
+        await page.keyboard.press('Enter');
+        await expect(spoken).toHaveText(new RegExp(`Changed: ${first} cold`));
+        await expect(list.getByRole('button', {name: `Rename concept: ${first} cold`})).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(list.getByRole('button', {name: `Delete concept: ${first} cold`})).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(spoken).toHaveText(new RegExp(`Deleted: ${first} cold`));
+        await expect(list.getByRole('heading', {name: 'Concepts and relations'})).toBeFocused();
+        await expect(list.getByRole('row', {name: new RegExp(second)})).toHaveCount(0);
     });
 });

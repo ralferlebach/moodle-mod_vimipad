@@ -67,13 +67,22 @@ Tastaturschicht zu überladen.
 - `prefers-reduced-motion`: „Marching-ants"-Auswahlrahmen und Canvas-Transitions
   werden abgeschaltet.
 
+### Stand 1.1.0: einmaliger Durchgang mit einem Screenreader
+Geprüft am 27.12.2026 mit Orca 46.1 und Chrome auf künstlichen Daten: Editor und Liste, Abgabe,
+Bewertung, Galerie, Testfrage und Datenbankfeld. Daraus entstanden:
+- Ansagen nach jedem Hinzufügen, Ändern und Löschen, mit den Bezeichnungen.
+- Der Fokus bleibt am Bedienelement, während eine Änderung gespeichert wird
+  (`js/src/hooks/use_keep_focus.ts`).
+- Begriffe lassen sich in der Liste umbenennen und löschen.
+- Umschaltung Canvas/Liste auch in Testfrage und Datenbankfeld.
+- Die Galerie sagt, welche Map gezeigt wird, und liest neue Kommentare vor.
+
+Nicht geprüft: NVDA, JAWS, VoiceOver, mobile Screenreader. Ein Test mit Betroffenen steht aus.
+
 ## Offene Punkte — technisch adressierbar (geplant)
 
 - **Volle Canvas-Tastaturnavigation** (Knoten mit Pfeiltasten anfahren,
   auswählen, verschieben, verbinden) als optionale Ergänzung zur Listen-Ansicht.
-- **Reichere Live-Ansagen** je Aktion (Knoten/Relation hinzugefügt/gelöscht,
-  inkl. Bezeichnungen und aktualisierter Anzahl) statt nur der aktuell knappen
-  Aktionsnamen.
 - **Reduced-motion in JS-Tweens** (Knoten-Move/-Resize-Animation) explizit an
   `prefers-reduced-motion` koppeln (aktuell nur CSS-Animationen abgedeckt).
 - **Farbkontrast-Audit** der Standard- und Nutzerfarben (Füllung/Text/

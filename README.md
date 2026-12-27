@@ -1,7 +1,12 @@
 moodle-mod_vimipad
 ==================
 
-[![Moodle Plugin CI (main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml?query=branch%3Amain) [![ViMi Pad: Project site](https://img.shields.io/badge/ViMi%20Pad-Project%20site-0f6cbf)](https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/)
+[![Moodle Plugin CI](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml?query=branch%3Amain)
+[![MDL Shield](https://img.shields.io/endpoint?url=https%3A%2F%2Fmdlshield.com%2Fapi%2Fbadge%2Fmod_vimipad)](https://mdlshield.com/plugins/mod_vimipad)
+[![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-mod_vimipad/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-mod_vimipad?branch=main)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18892/baseline)](https://www.bestpractices.dev/projects/18892)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18892/badge)](https://www.bestpractices.dev/projects/18892)
+[![ViMi Pad: Project site](https://img.shields.io/badge/ViMi%20Pad-Project%20site-0f6cbf)](https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/)
 
 The ViMi Pad activity lets learners build knowledge maps - concept maps, mind maps, trees, semantic networks, flowcharts and more - alone or together, and lets teachers grade a frozen snapshot of that work.
 
@@ -180,7 +185,7 @@ Known limits
 ------------
 
 * A map holds up to 1000 elements, 2000 relations and 200 containers. A file to import may have up to 5 MB.
-* The editor needs a current browser with JavaScript. The list view is the way to work with a keyboard or a screen reader. No external accessibility audit has been made.
+* The editor needs a current browser with JavaScript. The list view is the way to work with a keyboard or a screen reader. It has been checked once with the screen reader Orca and Chrome, not with NVDA, JAWS or VoiceOver. No external accessibility audit has been made.
 * One map is meant for a group, not for a lecture. In a load test ten people changed the same map without a pause and all changes got through. With 25 people some changes were refused again and again, though nothing was lost.
 * Text from right to left is not supported.
 * Apart from English, the texts of the interface are machine translations that no native speaker has checked. German was revised.
