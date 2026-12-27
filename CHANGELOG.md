@@ -8,6 +8,33 @@
 
 
 
+## 1.1.0-dev, build 2026122701
+
+### Security
+- Learners see submissions of a group only as long as the group takes part in the activity,
+  as with its map. Without the right to see the activity nobody sees any.
+- Moodle announces changes to the push service by https only, unless the service runs on the
+  same server or the administrator allows an unencrypted connection in the settings. It
+  checks the certificate, follows no redirect, and its token is good for five minutes.
+- An address of the push service may not contain a user name. For browsers "localhost" is
+  accepted only if Moodle itself runs there.
+
+### Added
+- Resetting a course offers to delete only the grades and the feedback of teachers: points,
+  written feedback, filled in rubrics and marking guides, comments on the map and drafts of
+  the AI. The submissions stay and can be graded again.
+
+### Changed
+- "Delete all grades" in the gradebook section of the course reset does the same. The
+  gradebook takes its grades from the activity and had them back at once before.
+
+### Fixed
+- On narrow screens and at 400 % zoom the toolbars of the canvas no longer cover each
+  other, and the fields below it no longer have large gaps between them.
+
+### Build and tests
+- The pages are checked at 400 % zoom, and the menus with 300 learners and 300 groups.
+
 ## 1.1.0-dev, build 2026122502
 
 ### Security

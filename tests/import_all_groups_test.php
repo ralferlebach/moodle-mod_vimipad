@@ -624,7 +624,7 @@ final class import_all_groups_test extends \advanced_testcase {
         set_config('curlsecurityblockedhosts', '');
         set_config('curlsecurityallowedport', '');
         set_config('pushenabled', 1, 'mod_vimipad');
-        set_config('pushendpoint', 'http://127.0.0.1:9/hub', 'mod_vimipad');
+        set_config('pushendpoint', 'https://hub.invalid/hub', 'mod_vimipad');
         set_config('pushjwtkey', 'shared-secret', 'mod_vimipad');
         $requests = function (int $answers, callable $work): int {
             for ($i = 0; $i < $answers; $i++) {

@@ -41,6 +41,33 @@ class cleanup {
             return;
         }
 
+        self::delete_assessments($snapshotids);
+
+        [$insql, $params] = $DB->get_in_or_equal($snapshotids, SQL_PARAMS_NAMED);
+        $DB->delete_records_select('vimipad_peerreview', "snapshotid $insql", $params);
+        // Clear any reference pointer at a deleted snapshot. The frozen
+        // reference copy (referencemapjson) on the activity is deliberately
+        // kept: the model solution is course configuration and its JSON
+        // carries no user identifiers.
+        $DB->set_field_select('vimipad', 'referencesnapshotid', null, "referencesnapshotid $insql", $params);
+        $DB->delete_records_select('vimipad_snapshot', "id $insql", $params);
+    }
+
+    /**
+     * Delete what teachers have said about submissions: comments on the map, drafts of the
+     * AI, and what was filled in in a rubric or marking guide. The points and the feedback
+     * that go to the gradebook are not touched.
+     *
+     * @param int[] $snapshotids The submissions.
+     * @return void
+     */
+    public static function delete_assessments(array $snapshotids): void {
+        global $DB;
+
+        if (empty($snapshotids)) {
+            return;
+        }
+
         [$insql, $params] = $DB->get_in_or_equal($snapshotids, SQL_PARAMS_NAMED);
         $activities = $DB->get_records_sql_menu(
             "SELECT s.id, ws.vimipadid
@@ -58,15 +85,9 @@ class cleanup {
                 );
             }
         }
-        foreach (['vimipad_annotation', 'vimipad_aifeedback', 'vimipad_gradeinstance', 'vimipad_peerreview'] as $table) {
+        foreach (['vimipad_annotation', 'vimipad_aifeedback', 'vimipad_gradeinstance'] as $table) {
             $DB->delete_records_select($table, "snapshotid $insql", $params);
         }
-        // Clear any reference pointer at a deleted snapshot. The frozen
-        // reference copy (referencemapjson) on the activity is deliberately
-        // kept: the model solution is course configuration and its JSON
-        // carries no user identifiers.
-        $DB->set_field_select('vimipad', 'referencesnapshotid', null, "referencesnapshotid $insql", $params);
-        $DB->delete_records_select('vimipad_snapshot', "id $insql", $params);
     }
 
     /**

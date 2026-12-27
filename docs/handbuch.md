@@ -140,11 +140,17 @@ sudo systemctl enable --now mercure
 | `pushenabled` | an |
 | `pushendpoint` | öffentliche Hub-URL zum **Abonnieren**, z. B. `https://moodle.example.com:8443/.well-known/mercure` |
 | `pushpublishurl` | optional: interne **Publish**-URL (z. B. `http://127.0.0.1:PORT/.well-known/mercure`); leer → nutzt `pushendpoint` |
+| `pushpublishinsecure` | nur anhaken, wenn `pushpublishurl` im eigenen Netz ohne Verschlüsselung erreicht wird |
 | `pushjwtkey` | dasselbe Geheimnis wie die JWT-Keys des Hubs |
 
-`pushendpoint` muss mit `https://` beginnen, weil der Browser dorthin ein Token schickt; nur
-auf demselben Rechner (`localhost`, `127.0.0.1`) geht `http://`. Steht dort etwas anderes,
-bleibt Push aus, und der Editor fragt im Intervall ab. Moodle legt das Geheimnis lesbar in
+`pushendpoint` muss mit `https://` beginnen, weil der Browser dorthin ein Token schickt.
+`http://localhost` geht nur, wenn auch Moodle selbst unter `localhost` läuft, also zum
+Ausprobieren. Auch `pushpublishurl` braucht `https://`, denn Moodle schickt dorthin ein
+Token, mit dem sich Änderungen melden lassen (fünf Minuten gültig). Ausnahmen: Der Hub läuft
+auf dem Moodle-Server (`127.0.0.1`), oder `pushpublishinsecure` ist angehakt, etwa für
+`http://mercure:3000/…` zwischen zwei Containern. Moodle prüft das Zertifikat und folgt keiner
+Weiterleitung. Passt etwas nicht, bleibt Push aus, und der Editor fragt im Intervall ab.
+Moodle legt das Geheimnis lesbar in
 seiner Konfiguration ab, wie andere Passwörter für Dienste. Das Thema einer Map enthält eine
 Kennung der Moodle-Instanz (`vimipad/<Kennung>/workspace/<Nummer>`), sodass sich zwei
 Instanzen einen Hub teilen können.
@@ -223,9 +229,21 @@ alle Gruppen als „Gelöschte Gruppe“ mit den Namen der damaligen Mitglieder.
 #### Termine und Zurücksetzen
 
 Abgabetermin und letzter Abgabetermin stehen im Kalender und auf dem Dashboard, solange noch
-etwas abzugeben ist. Beim Zurücksetzen eines Kurses lassen sich alle Maps löschen, nur die
-Abgaben oder nur die Peer-Reviews. Einstellungen, Musterlösung und Rubrik bleiben. Mit dem
-neuen Kursbeginn verschieben sich die Termine, auch beim Wiederherstellen einer Sicherung.
+etwas abzugeben ist. Mit einem neuen Kursbeginn verschieben sie sich, auch beim
+Wiederherstellen einer Sicherung.
+
+Beim Zurücksetzen eines Kurses gibt es vier Möglichkeiten. Jede schließt ein, was von ihr
+abhängt. Einstellungen, Musterlösung und Rubrik bleiben immer.
+
+| Auswahl | Weg ist | Es bleibt |
+|---|---|---|
+| Alle Maps | Maps, Verlauf, Journale, Abgaben, Bewertungen, Peer-Reviews | – |
+| Alle Abgaben | Abgaben, Bewertungen, Peer-Reviews | Maps, wieder bearbeitbar |
+| Bewertungen und Rückmeldungen | Punkte, Rückmeldungen, ausgefüllte Rubriken, Kommentare zur Map, KI-Entwürfe | Abgaben, neu bewertbar, und Peer-Reviews |
+| Alle Peer-Reviews | Peer-Reviews | alles andere |
+
+„Alle Bewertungen löschen“ im Abschnitt zu den Bewertungen wirkt wie die dritte Zeile, denn
+Moodle holt sich die Bewertungen aus der Aktivität.
 
 ---
 

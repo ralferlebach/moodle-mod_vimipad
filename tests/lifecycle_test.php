@@ -115,9 +115,9 @@ final class lifecycle_test extends \advanced_testcase {
      * Grade a submission.
      *
      * @param \stdClass $snapshot The submission.
-     * @param float $grade The points.
+     * @param float|null $grade The points, if any.
      */
-    private function grade(\stdClass $snapshot, float $grade): void {
+    private function grade(\stdClass $snapshot, ?float $grade): void {
         global $DB;
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $snapshot->workspaceid]);
         (new grading_service())->save_grade(
@@ -219,6 +219,121 @@ final class lifecycle_test extends \advanced_testcase {
         $this->assertSame(1, $DB->count_records('vimipad_workspace'));
         $this->assertSame(1, $DB->count_records('vimipad_node'));
         $this->assertTrue($DB->record_exists('vimipad', ['id' => $this->instance->id]));
+    }
+
+    /**
+     * Grades and feedback go on their own. The submissions stay and can be graded again.
+     *
+     * The gradebook gets its grades from the activity. When it is emptied, they have to go
+     * here as well, or it has them back at once.
+     *
+     * @dataProvider ways_to_empty_the_gradebook
+     * @param array $choices What is ticked.
+     * @param string[] $done What is reported.
+     */
+    public function test_reset_of_grades(array $choices, array $done): void {
+        global $DB;
+        $this->prepare(['peerreviewmode' => 1, 'peerreviewcount' => 1, 'collaborationmode' => 0]);
+        [$ada, $cem, $ben] = [$this->submit('Ada'), $this->submit('Cem'), $this->submit('Ben')];
+        $this->assertSame(3, (new peer_review_service())->allocate($this->instance));
+        $before = $this->stored();
+        $status = fn(): array => $DB->get_records_menu('vimipad_snapshot', null, 'id', 'id, status');
+        $phases = $status();
+
+        // The same in another course, which must not change.
+        $mine = [$this->course, $this->instance, $this->context];
+        $this->course = $this->getDataGenerator()->create_course();
+        $this->getDataGenerator()->enrol_user($this->people['Ada']->id, $this->course->id, 'student');
+        $this->instance = $this->activity();
+        $this->context = \context_module::instance($this->instance->cmid);
+        $elsewhere = $this->submit('Ada');
+        $this->assess($elsewhere, 70);
+        $others = $this->stored();
+        $phases += $status();
+        [$this->course, $this->instance, $this->context] = $mine;
+
+        $this->assess($ada, 50);
+        $this->grade($cem, null);
+        $this->assess($ben, 20);
+        (new snapshot_service())->set_status((int) $ben->id, snapshot_service::STATUS_RETURNED);
+        $points = fn(\stdClass $instance, string $who): array => array_values((array) ($DB->get_record_sql(
+            'SELECT g.finalgrade, g.feedback FROM {grade_grades} g JOIN {grade_items} i ON i.id = g.itemid
+              WHERE i.itemmodule = ? AND i.iteminstance = ? AND g.userid = ?',
+            ['vimipad', $instance->id, $this->people[$who]->id]
+        ) ?: ['finalgrade' => null, 'feedback' => null]));
+        $this->assertEquals([50, 'Because.'], $points($this->instance, 'Ada'));
+        $this->assertEquals([null, 'Because.'], $points($this->instance, 'Cem'));
+
+        // A second time there is nothing left to do, and nothing goes wrong.
+        foreach ([1, 2] as $time) {
+            $this->assertSame(array_map(static fn($key): string => get_string($key, 'mod_vimipad'), $done), $this->reset($choices));
+            $expected = $others;
+            if (in_array('reset:peerreviews', $done)) {
+                unset($expected['vimipad_peerreview']);
+            }
+            $this->assertSame($expected, $this->stored());
+            $this->assertEquals($phases, $status());
+            foreach (['Ada', 'Cem', 'Ben'] as $who) {
+                $this->assertSame([null, null], $points($this->instance, $who), $who);
+                $feedback = (new grading_service())->get_feedback_for_user($this->instance, (int) $this->people[$who]->id);
+                $this->assertNull($feedback);
+            }
+            $this->assertSame(1, $DB->count_records('grading_instances'));
+            $this->assertSame(2, $DB->count_records('gradingform_rubric_fillings'));
+            // The rubrics themselves belong to the settings.
+            $this->assertSame(2, $DB->count_records('grading_definitions'));
+        }
+        // What was handed in is still locked, and takes a new grade.
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $ada->workspaceid]);
+        $this->assertEquals([1, $ada->id], [$workspace->locked, $workspace->submittedsnapshotid]);
+        $this->grade($ada, 60);
+        $this->assertEquals([60, 'Because.'], $points($this->instance, 'Ada'));
+        $this->assertGreaterThan(array_sum($before), array_sum($this->stored()));
+    }
+
+    /**
+     * What can be ticked to get rid of grades only.
+     *
+     * @return array[]
+     */
+    public static function ways_to_empty_the_gradebook(): array {
+        return [
+            'here' => [['reset_vimipad_grades' => 1], ['reset:grades']],
+            'in the gradebook' => [['reset_gradebook_grades' => 1], ['reset:grades']],
+            'in both' => [['reset_vimipad_grades' => 1, 'reset_gradebook_grades' => 1], ['reset:grades']],
+            'with the reviews' => [
+                ['reset_vimipad_grades' => 1, 'reset_vimipad_peerreviews' => 1], ['reset:grades', 'reset:peerreviews'],
+            ],
+        ];
+    }
+
+    /**
+     * Say everything a teacher can say about a submission: points, a filled in rubric, a
+     * comment on the map and a draft of the AI.
+     *
+     * @param \stdClass $snapshot The submission.
+     * @param float $grade The points.
+     */
+    private function assess(\stdClass $snapshot, float $grade): void {
+        global $DB;
+        $teacher = (int) $this->people['Teacher']->id;
+        $rubrics = $this->getDataGenerator()->get_plugin_generator('gradingform_rubric');
+        $manager = get_grading_manager($this->context, 'mod_vimipad', 'submissions');
+        $controller = $manager->get_active_method() ? $manager->get_active_controller()
+            : $rubrics->get_test_rubric($this->context, 'mod_vimipad', 'submissions');
+        $rubric = $controller->get_or_create_instance(0, $teacher, (int) $snapshot->id);
+        $rubric->submit_and_get_grade(
+            $rubrics->get_test_form_data($controller, (int) $snapshot->id, 1, 'Spelled well', 1, 'Drawn well'),
+            (int) $snapshot->id
+        );
+        $common = ['snapshotid' => $snapshot->id, 'timemodified' => 1];
+        $form = ['raterid' => $teacher, 'instanceid' => $rubric->get_id()];
+        $DB->insert_record('vimipad_gradeinstance', (object) ($common + $form));
+        $DB->insert_record('vimipad_annotation', (object) ($common + [
+            'targettype' => 'map', 'commenttext' => 'Good', 'userid' => $teacher,
+        ]));
+        $DB->insert_record('vimipad_aifeedback', (object) ($common + ['graderid' => $teacher, 'drafttext' => 'Draft']));
+        $this->grade($snapshot, $grade);
     }
 
     /**

@@ -217,13 +217,15 @@ function mod_vimipad_core_calendar_provide_event_action(
  */
 function vimipad_reset_course_form_definition($mform): void {
     $mform->addElement('header', 'vimipadheader', get_string('modulenameplural', 'mod_vimipad'));
-    foreach (['maps', 'submissions', 'peerreviews'] as $what) {
+    foreach (['maps', 'submissions', 'grades', 'peerreviews'] as $what) {
         $mform->addElement('advcheckbox', "reset_vimipad_$what", get_string("reset:$what", 'mod_vimipad'));
     }
     // Whoever deletes the maps deletes the rest with them.
     $mform->disabledIf('reset_vimipad_submissions', 'reset_vimipad_maps', 'checked');
-    $mform->disabledIf('reset_vimipad_peerreviews', 'reset_vimipad_maps', 'checked');
-    $mform->disabledIf('reset_vimipad_peerreviews', 'reset_vimipad_submissions', 'checked');
+    foreach (['grades', 'peerreviews'] as $what) {
+        $mform->disabledIf("reset_vimipad_$what", 'reset_vimipad_maps', 'checked');
+        $mform->disabledIf("reset_vimipad_$what", 'reset_vimipad_submissions', 'checked');
+    }
 }
 
 /**
@@ -233,7 +235,12 @@ function vimipad_reset_course_form_definition($mform): void {
  * @return int[]
  */
 function vimipad_reset_course_form_defaults($course): array {
-    return ['reset_vimipad_maps' => 1, 'reset_vimipad_submissions' => 0, 'reset_vimipad_peerreviews' => 0];
+    return [
+        'reset_vimipad_maps' => 1,
+        'reset_vimipad_submissions' => 0,
+        'reset_vimipad_grades' => 0,
+        'reset_vimipad_peerreviews' => 0,
+    ];
 }
 
 /**

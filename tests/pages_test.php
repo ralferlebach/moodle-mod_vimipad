@@ -930,6 +930,104 @@ final class pages_test extends \advanced_testcase {
     }
 
     /**
+     * Learners see what the groups have handed in that they are in now, if these take part.
+     * Nobody sees anything who may not see the activity.
+     */
+    public function test_submissions_after_changes(): void {
+        global $DB;
+        $this->prepare_groups();
+        $workspace = $this->hand_in_for_group('Ada');
+        $snapshotid = (int) $workspace->submittedsnapshotid;
+        $cmid = (int) $this->instance->cmid;
+        $gen = $this->getDataGenerator();
+        // One submission of a single person, from the time before there were group maps.
+        $single = clone $this->instance;
+        $single->collaborationmode = workspace_service::MODE_INDIVIDUAL;
+        $DB->set_field('vimipad', 'collaborationmode', $single->collaborationmode, ['id' => $single->id]);
+        $own = $gen->get_plugin_generator('mod_vimipad')
+            ->create_workspace($single, (int) $this->people['Ada']->id, [['stableid' => 'node_early', 'label' => 'Early']], true);
+        $DB->set_field('vimipad', 'collaborationmode', $this->instance->collaborationmode, ['id' => $single->id]);
+        $ownid = (int) $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $own->id]);
+        $sees = function (string $who) use ($cmid): array {
+            $ids = array_column(api\submissions::visible($cmid, (int) $this->people[$who]->id), 'id');
+            sort($ids);
+            return $ids;
+        };
+        $both = [$snapshotid, $ownid];
+        sort($both);
+        $this->assertSame([$both, [$snapshotid], []], [$sees('Ada'), $sees('Ben'), $sees('Cem')]);
+
+        // From now on only group B takes part. Group A cannot open its map any more, and this neither.
+        $grouping = $gen->create_grouping(['courseid' => $this->course->id]);
+        $gen->create_grouping_group(['groupingid' => $grouping->id, 'groupid' => $this->groups['B']->id]);
+        $DB->set_field('course_modules', 'groupingid', $grouping->id, ['id' => $cmid]);
+        rebuild_course_cache($this->course->id, true);
+        $this->assertSame([[$ownid], [], []], [$sees('Ada'), $sees('Ben'), $sees('Cem')]);
+        $this->assertSame($both, $sees('Teacher'));
+        $gen->create_grouping_group(['groupingid' => $grouping->id, 'groupid' => $this->groups['A']->id]);
+        rebuild_course_cache($this->course->id, true);
+        $this->assertSame([$snapshotid], $sees('Ben'));
+
+        // Ben leaves, Cem comes. Neither is about who was there when it was handed in.
+        groups_remove_member($this->groups['A']->id, $this->people['Ben']->id);
+        groups_add_member($this->groups['A']->id, $this->people['Cem']->id);
+        $this->assertSame([$both, [], [$snapshotid]], [$sees('Ada'), $sees('Ben'), $sees('Cem')]);
+
+        // Without the right to see the activity no other right helps.
+        $context = \context_module::instance($cmid);
+        foreach (['student' => 'Ada', 'editingteacher' => 'Teacher'] as $role => $who) {
+            $roleid = $DB->get_field('role', 'id', ['shortname' => $role]);
+            assign_capability('mod/vimipad:view', CAP_PROHIBIT, $roleid, $context->id, true);
+            $this->assertSame([], $sees($who));
+            $userid = (int) $this->people[$who]->id;
+            $this->assertEqualsCanonicalizing($both, api\submissions::existing($cmid, $both, $userid));
+        }
+        $this->assertTrue(has_capability('mod/vimipad:grade', $context, $this->people['Teacher']));
+        $this->expectExceptionMessage(get_string('error:notingroup', 'mod_vimipad'));
+        local\access::require_grade($context, (int) $workspace->id, (int) $this->people['Teacher']->id);
+    }
+
+    /**
+     * The menus of learners and of groups cost no more queries in a large course, and leave
+     * nobody out.
+     */
+    public function test_menus_in_a_large_course(): void {
+        global $DB;
+        $gen = $this->getDataGenerator();
+        $menus = [
+            'vimipaduserselect' => [],
+            'vimipadgroupselect' => ['collaborationmode' => 1, 'groupmode' => 1],
+        ];
+        foreach ($menus as $menu => $mode) {
+            $this->prepare($mode);
+            $cost = [];
+            $before = 0;
+            foreach ([5, 5, 300] as $more) {
+                for ($i = 0; $i < $more; $i++) {
+                    if ($mode === []) {
+                        $gen->create_and_enrol($this->course, 'student');
+                    } else {
+                        $gen->create_group(['courseid' => $this->course->id]);
+                    }
+                }
+                $this->setUser($this->people['Teacher']);
+                $this->view([]);
+                $reads = $DB->perf_get_reads();
+                $page = $this->view([]);
+                $cost[] = $DB->perf_get_reads() - $reads;
+                $this->assertSame(1, preg_match("~<form[^>]*id=\"{$menu}[^\"]*\".*?</form>~s", $page, $form), $menu);
+                $options = substr_count($form[0], '<option');
+                if ($before) {
+                    $this->assertSame($before + $more, $options);
+                }
+                $before = $options;
+            }
+            $this->assertGreaterThan(300, $before);
+            $this->assertSame($cost[1], $cost[2], json_encode($cost));
+        }
+    }
+
+    /**
      * If a group is gone, its submission still says whose it was.
      */
     public function test_submission_of_a_deleted_group(): void {

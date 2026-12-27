@@ -93,7 +93,7 @@ final class mode_change_test extends \advanced_testcase {
         set_config('curlsecurityblockedhosts', '');
         set_config('curlsecurityallowedport', '');
         set_config('pushenabled', 1, 'mod_vimipad');
-        set_config('pushendpoint', 'http://127.0.0.1:9/hub', 'mod_vimipad');
+        set_config('pushendpoint', 'https://hub.invalid/hub', 'mod_vimipad');
         set_config('pushjwtkey', 'shared-secret', 'mod_vimipad');
         return $wsid;
     }

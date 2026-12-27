@@ -26,6 +26,7 @@ use mod_vimipad\local\service\push_service;
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\service\push_service
+ * @covers     \mod_vimipad\local\push_url_setting
  */
 final class push_service_test extends \advanced_testcase {
     /**
@@ -60,15 +61,56 @@ final class push_service_test extends \advanced_testcase {
         $this->assertTrue(push_service::is_enabled());
 
         // The browser sends a token there, so the way has to be encrypted.
-        foreach (['http://hub.example/hub', 'http://localhost.example/hub', 'ftp://hub.example', '//hub.example', ''] as $url) {
+        global $CFG;
+        $CFG->wwwroot = 'http://localhost:8000/moodle';
+        $bad = [
+            'http://hub.example/hub', 'http://localhost.example/hub', 'ftp://hub.example', '//hub.example', '', 'https://',
+            'http://localhost:1@hub.example/', 'https://moodle@hub.example/', 'https://hub.example\\@evil.example/',
+            "https://hub.example/\n", 'https:/hub.example', 'javascript://localhost/%0aalert(1)',
+        ];
+        foreach ($bad as $url) {
             set_config('pushendpoint', $url, 'mod_vimipad');
             $this->assertFalse(push_service::is_enabled(), $url);
             $this->assertSame('', push_service::subscriber_token(7));
         }
-        foreach (['http://127.0.0.1:9/hub', 'http://localhost/hub', 'https://hub.example'] as $url) {
+        $here = ['http://127.0.0.1:9/hub', 'http://localhost/hub', 'http://[::1]:9/hub', 'HTTP://LOCALHOST/hub'];
+        foreach ([...$here, 'https://hub.example', 'https://[2001:db8::1]/hub'] as $url) {
             set_config('pushendpoint', $url, 'mod_vimipad');
             $this->assertTrue(push_service::is_enabled(), $url);
         }
+        // On a site that others can reach, "localhost" would be the computer of each visitor.
+        $CFG->wwwroot = 'https://moodle.example';
+        foreach ($here as $url) {
+            set_config('pushendpoint', $url, 'mod_vimipad');
+            $this->assertFalse(push_service::is_enabled(), $url);
+        }
+    }
+
+    /**
+     * Moodle sends a token as well, one that allows to publish. An address in the network
+     * around the server without encryption needs the explicit consent of the administrator.
+     */
+    public function test_address_to_publish_to(): void {
+        $this->resetAfterTest();
+        set_config('pushenabled', 1, 'mod_vimipad');
+        set_config('pushjwtkey', 'shared-secret', 'mod_vimipad');
+        set_config('pushendpoint', 'https://hub.example/hub', 'mod_vimipad');
+        $always = ['', 'https://10.0.0.7/hub', 'http://127.0.0.1:3000/hub', 'http://[::1]/hub'];
+        $never = ['http://127.0.0.1:1@hub.example/', 'ftp://127.0.0.1/', 'hub', 'http://a b/'];
+        foreach ([0, 1] as $allowed) {
+            set_config('pushpublishinsecure', $allowed, 'mod_vimipad');
+            foreach ([[$always, true], [$never, false], [['http://mercure:3000/hub'], (bool) $allowed]] as [$urls, $good]) {
+                foreach ($urls as $url) {
+                    set_config('pushpublishurl', $url, 'mod_vimipad');
+                    $this->assertSame($good, push_service::is_enabled(), "$allowed $url");
+                    $this->assertSame($good, push_service::subscriber_token(7) !== '', "$allowed $url");
+                }
+            }
+        }
+        set_config('pushpublishinsecure', 0, 'mod_vimipad');
+        set_config('pushpublishurl', 'http://mercure:3000/hub', 'mod_vimipad');
+        $this->assertFalse(push_service::publish(7, 1));
+        $this->assertDebuggingNotCalled();
     }
 
     /**
@@ -77,9 +119,21 @@ final class push_service_test extends \advanced_testcase {
     public function test_setting(): void {
         global $CFG;
         require_once($CFG->libdir . '/adminlib.php');
-        $setting = new \admin_setting_configtext('mod_vimipad/x', 'X', '', '', push_service::ENDPOINT_PATTERN);
-        foreach (['' => true, 'https://hub.example/hub' => true, 'http://hub.example/hub' => false] as $url => $good) {
-            $this->assertSame($good, $setting->validate($url) === true, $url);
+        $this->resetAfterTest();
+        $settings = [];
+        foreach (['is_safe_endpoint', 'is_safe_publish_url'] as $check) {
+            $issafe = [push_service::class, $check];
+            $settings[$check] = new \mod_vimipad\local\push_url_setting("mod_vimipad/$check", 'X', '', $issafe);
+        }
+        $addresses = [
+            '' => ['', ''], 'https://hub.example/hub' => ['', ''], 'http://hub.example/hub' => ['error:pushurl', 'error:pushurl'],
+            'http://127.0.0.1/hub' => ['error:pushurl', ''], 'https://a:b@hub.example/' => ['error:pushurl', 'error:pushurl'],
+        ];
+        foreach ($addresses as $url => $expected) {
+            foreach (array_values($settings) as $i => $setting) {
+                $message = $expected[$i] ? get_string($expected[$i], 'mod_vimipad') : '';
+                $this->assertSame($message, $setting->write_setting($url), $url);
+            }
         }
     }
 
@@ -137,6 +191,9 @@ final class push_service_test extends \advanced_testcase {
         // The token reaches one topic, to publish only; the update is private, so the
         // hub asks every subscriber for a token of its own, and it names the revision only.
         $this->assertSame(['publish' => [push_service::topic(7)]], $payload['mercure']);
+        // It is not good for long, goes to nobody who cannot prove who they are, and not further.
+        $this->assertLessThanOrEqual(time() + 300, $payload['exp']);
+        $this->assertSame([1, 0], [$req['options']['CURLOPT_SSL_VERIFYPEER'], $req['options']['CURLOPT_FOLLOWLOCATION']]);
         parse_str($req['body'], $fields);
         $this->assertSame([
             'topic' => push_service::topic(7),
@@ -267,7 +324,7 @@ final class push_service_test extends \advanced_testcase {
         // Nothing listens there; the address is not worth waiting for.
         set_config('curlsecurityblockedhosts', '');
         set_config('curlsecurityallowedport', '');
-        set_config('pushendpoint', 'http://127.0.0.1:9/hub', 'mod_vimipad');
+        set_config('pushpublishurl', 'http://127.0.0.1:9/hub', 'mod_vimipad');
         $start = microtime(true);
         $this->assertSame(3, $edit(2)['revision']);
         $this->assertLessThan(5, microtime(true) - $start);

@@ -240,7 +240,9 @@ class access {
      * The condition for the submissions somebody may see.
      *
      * Graders see all of them, with separate groups only those of their own groups and
-     * of the members of these. Everybody else sees what they or their groups handed in.
+     * of the members of these. Everybody else sees what they or their groups handed in, as
+     * long as the group takes part in the activity: a group that left its grouping has no
+     * way in here either. Whoever may not see the activity sees nothing.
      *
      * The settings for looking at the maps of other groups have no say here. They are
      * about maps as they are now.
@@ -252,6 +254,9 @@ class access {
     public static function submission_scope(context_module $context, int $userid): array {
         global $DB;
 
+        if (!has_capability('mod/vimipad:view', $context, $userid)) {
+            return ['1 = 0', []];
+        }
         $grades = has_capability('mod/vimipad:grade', $context, $userid);
         if ($grades) {
             $groupids = self::separated_groups($context, $userid);
@@ -259,8 +264,10 @@ class access {
                 return ['1 = 1', []];
             }
         } else {
-            [$course] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
-            $groupids = array_map('intval', groups_get_user_groups($course->id, $userid)[0] ?? []);
+            [$course, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+            $groupids = array_map('intval', array_keys(
+                groups_get_all_groups($course->id, $userid, (int) $cm->groupingid, 'g.id', false, true)
+            ));
         }
         [$insql, $params] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'subgroup', true, 0);
         $sql = "ws.userid = :subself OR ws.groupid $insql";

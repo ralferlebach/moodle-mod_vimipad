@@ -119,4 +119,58 @@ test.describe('mod_vimipad - accessibility', () => {
         const wider = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         expect(wider).toBeLessThanOrEqual(0);
     });
+
+    // 1280 x 1024 at 400 % leaves 320 x 256 CSS pixels, less than a small phone has.
+    test('X4 - all pages stay usable at 400 % zoom and on small screens', async ({browser}) => {
+        test.setTimeout(180_000);
+        const small = async(user: typeof env.userA): Promise<Page> => {
+            const page = await (await browser.newContext({viewport: {width: 320, height: 256}})).newPage();
+            await login(page, env.baseURL, user);
+            return page;
+        };
+        // What sticks out of the page to the right and does not scroll by itself, such as a
+        // map or a wide table may. Nobody should have to scroll in two directions to read.
+        const sticksOut = (page: Page): Promise<string[]> => page.evaluate(() => {
+            const scrolls = (e: Element | null): boolean => !!e && e !== document.body
+                && (['auto', 'scroll'].includes(getComputedStyle(e).overflowX) || e.tagName === 'svg' || scrolls(e.parentElement));
+            return [...document.querySelectorAll('[role="main"] *')]
+                .filter(e => e.getBoundingClientRect().right > window.innerWidth + 1 && e.getBoundingClientRect().width > 0)
+                .filter(e => !scrolls(e.parentElement))
+                .map(e => `${e.tagName}.${e.getAttribute('class')}`);
+        });
+        const learner = await small(env.userA);
+        await openEditor(learner, env.baseURL, env.individualPath);
+        const label = 'Small ' + Date.now().toString(36);
+        await addConcept(learner, label);
+        await expect(canvasNode(learner, label)).toBeAttached();
+        expect(await sticksOut(learner), 'editor').toEqual([]);
+        // No button of the canvas is under another one, and the fields follow each other closely.
+        expect(await learner.evaluate(() => {
+            const boxes = [...document.querySelectorAll('.vimipad-canvas-actions')].map(e => e.getBoundingClientRect());
+            const rows = [...document.querySelectorAll('.vimipad-controls-row > *')].map(e => e.getBoundingClientRect());
+            return {
+                toolbars: boxes.length,
+                covered: boxes.some((a, i) => boxes.some((b, k) => i < k && a.left < b.right && b.left < a.right
+                    && a.top < b.bottom && b.top < a.bottom)),
+                tall: rows.filter(r => r.height > 200).length,
+            };
+        })).toEqual({toolbars: 2, covered: false, tall: 0});
+        for (const tab of ['journal', 'revisions', 'feedback']) {
+            await openTab(learner, env.baseURL, env.individualPath, {tab});
+            expect(await sticksOut(learner), tab).toEqual([]);
+        }
+        await openTab(learner, env.baseURL, env.consentPath, {tab: 'journal'});
+        await expect(learner.locator('[data-vimipad-shownmap] svg').first()).toBeVisible({timeout: 30_000});
+        expect(await sticksOut(learner), 'joint submission').toEqual([]);
+        const teacher = await small(env.teacher);
+        await openTab(teacher, env.baseURL, env.gradedPath, {tab: 'grade'});
+        expect(await sticksOut(teacher), 'submissions').toEqual([]);
+        const open = teacher.getByRole('link', {name: /View and grade/i}).first();
+        if (await open.count()) {
+            await open.click();
+            expect(await sticksOut(teacher), 'grading').toEqual([]);
+        }
+        await learner.context().close();
+        await teacher.context().close();
+    });
 });

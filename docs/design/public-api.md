@@ -71,7 +71,8 @@ eigene Regel, damit eine Map nicht an einer Stelle verborgen und an der anderen 
 
 - `submissions::visible(int $cmid, int $userid, int $limit = 0): stdClass[]`
   liefert die Abgaben, die jemand sehen darf (`id`, `userid`, `groupid`, `mapjson`), bei
-  einem Limit die neuesten.
+  einem Limit die neuesten. Ohne `mod/vimipad:view` ist die Liste leer. Ob die Aktivität
+  verborgen oder gesperrt ist, prüft der Aufrufer am Kursmodul.
 - `submissions::existing(int $cmid, int[] $ids, ?int $userid): int[]`
   sagt, welche der genannten Abgaben es aus Sicht dieser Person noch gibt. Eine Abgabe, die
   durch eine neuere ersetzt wurde, ist für alle fort, die die neuere sehen dürfen.

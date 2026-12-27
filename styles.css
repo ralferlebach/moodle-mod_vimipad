@@ -498,6 +498,11 @@
         align-items: stretch;
     }
 
+    /* The basis is a width. In a column it would be the height, and leave gaps. */
+    .vimipad-controls-row > * {
+        flex-basis: auto;
+    }
+
     /* On phones the single-row controls may wrap so fields stay tappable. */
     .vimipad-control-line {
         flex-flow: row wrap;
@@ -537,6 +542,18 @@
 .vimipad-canvas-actions--right {
     left: auto;
     right: 0.5rem;
+}
+
+/* On narrow screens the two do not fit side by side and would cover each other's buttons. */
+@media (max-width: 480px) {
+    .vimipad-canvas-actions {
+        max-width: calc(100% - 1rem);
+    }
+
+    .vimipad-canvas-actions--right {
+        top: auto;
+        bottom: 0.5rem;
+    }
 }
 
 /* Position the full-view button within the right-hand overlay group. */

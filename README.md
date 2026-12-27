@@ -153,8 +153,9 @@ misconception. The grade is always the teacher's.
 works; it falls back to polling, which is the default.
 
 
-**Pitfall:** the push endpoint has to start with https://. With http, except on the same machine,
-push stays off and the editor polls.
+**Pitfall:** both addresses of the push service have to start with https://, with a certificate that
+the Moodle server trusts. Otherwise push stays off and the editor polls. To publish within your own
+network without encryption, switch that on in the settings. A service on the Moodle server itself needs no https.
 
 
 Data and privacy
@@ -170,9 +171,9 @@ Backup, reset and removal
 -------------------------
 
 * A backup of a course with user data contains the maps with their history, submissions, grades and reviews. Without user data it contains the settings and the reference map.
-* Resetting a course offers to delete the maps, or only the submissions, or only the peer reviews.
+* Resetting a course offers to delete the maps, or only the submissions, or only the grades and the feedback, or only the peer reviews.
 * Uninstalling the plugin deletes all maps. The satellites have to be uninstalled first, and their folders removed from the server.
-* An upgrade cannot be undone. Back up the database before.
+* An upgrade cannot be undone. Back up the database before. If it is interrupted, start it again.
 
 
 Known limits
@@ -181,6 +182,8 @@ Known limits
 * A map holds up to 1000 elements, 2000 relations and 200 containers. A file to import may have up to 5 MB.
 * The editor needs a current browser with JavaScript. The list view is the way to work with a keyboard or a screen reader. No external accessibility audit has been made.
 * One map is meant for a group, not for a lecture. In a load test ten people changed the same map without a pause and all changes got through. With 25 people some changes were refused again and again, though nothing was lost.
+* Text from right to left is not supported.
+* Apart from English, the texts of the interface are machine translations that no native speaker has checked. German was revised.
 * The push service has been checked with Mercure 1.1.10 only.
 
 
