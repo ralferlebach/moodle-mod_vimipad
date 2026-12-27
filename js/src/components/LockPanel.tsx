@@ -91,7 +91,7 @@ function LockRow(props: RowProps): React.ReactElement {
                 <span className="vimipad-lock-label">{label || t(`editor:${kind}`)}</span>
             </label>
             {state.locked && (
-                <label className="vimipad-lock-suboption ml-3">
+                <label className="vimipad-lock-suboption ms-3">
                     <input
                         type="checkbox"
                         checked={allowLabel}

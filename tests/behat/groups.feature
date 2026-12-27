@@ -115,3 +115,40 @@ Feature: ViMi Pad honours Moodle group modes
     And I press "Submit for grading"
     Then I should see "Submitted for grading. The map is now locked."
     And I should not see "Start submission process"
+
+  Scenario: The page of the submission process shows the map that is agreed to
+    Given the following "users" exist:
+      | username | firstname | lastname | email             |
+      | student3 | Sol       | Third    | student3@test.com |
+    And the following "course enrolments" exist:
+      | user     | course | role    |
+      | student3 | C1     | student |
+    And the following "group members" exist:
+      | user     | group |
+      | student3 | GA    |
+    And the following "activities" exist:
+      | activity | name     | course | idnumber | defaultprofile | collaborationmode | groupmode | requireallteamsubmit |
+      | vimipad  | Team map | C1     | vimipad1 | conceptmap     | 1                 | 1         | 1                    |
+    And the following "mod_vimipad > group edits" exist:
+      | vimipad  | user     | group | label |
+      | vimipad1 | student1 | GA    | Water |
+    # The learner looks at the map with "Water" in it.
+    And I am on the "Team map" "vimipad activity" page logged in as student3
+    # Somebody else goes on working on it before the learner opens the submission process.
+    And the following "mod_vimipad > group edits" exist:
+      | vimipad  | user     | group | label   |
+      | vimipad1 | student1 | GA    | Glacier |
+    When I follow "Journal"
+    Then I should see "The map to be submitted"
+    And I should see "You agree to exactly this version."
+    And I should see "Water"
+    And I should see "Glacier"
+    # What was shown can be agreed to, on purpose.
+    When I press "Start submission process"
+    And I should see "You have confirmed"
+    And I am on the "Team map" "vimipad activity" page logged in as student1
+    And I follow "Journal"
+    And I should see "Glacier"
+    And I set the field "I agree to submit the ViMi." to "1"
+    And I press "Submit for grading"
+    Then I should see "Submitted for grading. The map is now locked."

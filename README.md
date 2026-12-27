@@ -153,6 +153,37 @@ misconception. The grade is always the teacher's.
 works; it falls back to polling, which is the default.
 
 
+**Pitfall:** the push endpoint has to start with https://. With http, except on the same machine,
+push stays off and the editor polls.
+
+
+Data and privacy
+----------------
+
+* The plugin stores the maps, every change to them with its author and time, submissions, annotations, peer reviews, grades and feedback in the Moodle database. It sends nothing to other services by itself.
+* If push is switched on, the hub learns that a map has changed and its revision number, not what is in it.
+* If AI feedback is switched on, the content of a submitted map and the teacher's notes go to the AI provider that is set up in Moodle, when a teacher asks for a draft. Names are not sent by the plugin, but a map can contain some.
+* The plugin supports Moodle's privacy tools. When the data of one person is deleted, a map that others worked on stays, without that person's name.
+
+
+Backup, reset and removal
+-------------------------
+
+* A backup of a course with user data contains the maps with their history, submissions, grades and reviews. Without user data it contains the settings and the reference map.
+* Resetting a course offers to delete the maps, or only the submissions, or only the peer reviews.
+* Uninstalling the plugin deletes all maps. The satellites have to be uninstalled first, and their folders removed from the server.
+* An upgrade cannot be undone. Back up the database before.
+
+
+Known limits
+------------
+
+* A map holds up to 1000 elements, 2000 relations and 200 containers. A file to import may have up to 5 MB.
+* The editor needs a current browser with JavaScript. The list view is the way to work with a keyboard or a screen reader. No external accessibility audit has been made.
+* One map is meant for a group, not for a lecture. In a load test ten people changed the same map without a pause and all changes got through. With 25 people some changes were refused again and again, though nothing was lost.
+* The push service has been checked with Mercure 1.1.10 only.
+
+
 Theme support
 -------------
 

@@ -46,7 +46,10 @@ use stdClass;
  *
  * Individual maps follow the group mode as elsewhere in Moodle: with separate
  * groups, a grader who may not access all groups reaches the members of their own
- * groups only. See {@see reaches_user()}.
+ * groups only. See {@see reaches_user()}. The same holds for everything that was
+ * handed in, by one person or by a group: to see it, to grade it, to comment on it
+ * and to open it again. See {@see submission_scope()}, which is the only place that
+ * decides about submissions, for this activity and for others that show them.
  *
  * The two activity settings never grant anything. They switch the cross-group
  * rights off for one activity, including the core right, because an editing
@@ -231,6 +234,77 @@ class access {
         $sql = "(ws.userid IS NULL OR ws.userid = :self
                  OR EXISTS (SELECT 1 FROM {groups_members} gm WHERE gm.userid = ws.userid AND gm.groupid $insql))";
         return [$sql, $params + ['self' => $userid]];
+    }
+
+    /**
+     * The condition for the submissions somebody may see.
+     *
+     * Graders see all of them, with separate groups only those of their own groups and
+     * of the members of these. Everybody else sees what they or their groups handed in.
+     *
+     * The settings for looking at the maps of other groups have no say here. They are
+     * about maps as they are now.
+     *
+     * @param context_module $context The module context.
+     * @param int $userid The user.
+     * @return array{0: string, 1: array} SQL about the workspace table with the alias ws, and its parameters.
+     */
+    public static function submission_scope(context_module $context, int $userid): array {
+        global $DB;
+
+        $grades = has_capability('mod/vimipad:grade', $context, $userid);
+        if ($grades) {
+            $groupids = self::separated_groups($context, $userid);
+            if ($groupids === null) {
+                return ['1 = 1', []];
+            }
+        } else {
+            [$course] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+            $groupids = array_map('intval', groups_get_user_groups($course->id, $userid)[0] ?? []);
+        }
+        [$insql, $params] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'subgroup', true, 0);
+        $sql = "ws.userid = :subself OR ws.groupid $insql";
+        $params['subself'] = $userid;
+        if ($grades) {
+            [$insql, $more] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'submember', true, 0);
+            $sql .= " OR (ws.userid IS NULL AND ws.groupid IS NULL)
+                      OR EXISTS (SELECT 1 FROM {groups_members} gm WHERE gm.userid = ws.userid AND gm.groupid $insql)";
+            $params += $more;
+        }
+        return ["($sql)", $params];
+    }
+
+    /**
+     * Ensure that somebody may grade what was handed in from a map.
+     *
+     * @param context_module $context The module context.
+     * @param int $workspaceid The map.
+     * @param int $userid The user.
+     * @return void
+     * @throws \moodle_exception If not.
+     */
+    public static function require_grade(context_module $context, int $workspaceid, int $userid): void {
+        global $DB;
+
+        require_capability('mod/vimipad:grade', $context, $userid);
+        [$scope, $params] = self::submission_scope($context, $userid);
+        $sql = "SELECT 1 FROM {vimipad_workspace} ws WHERE ws.id = :id AND $scope";
+        if (!$DB->record_exists_sql($sql, $params + ['id' => $workspaceid])) {
+            throw new \moodle_exception('error:notingroup', 'mod_vimipad');
+        }
+    }
+
+    /**
+     * The groups within which learners may meet each other's work.
+     *
+     * @param context_module $context The module context.
+     * @return int[]|null The groups that take part, or null if they are not separate.
+     */
+    public static function separate_groups(context_module $context): ?array {
+        [, $cm] = get_course_and_cm_from_cmid($context->instanceid, 'vimipad');
+        return groups_get_activity_groupmode($cm) == SEPARATEGROUPS
+            ? array_map('intval', array_keys(self::eligible_groups($context)))
+            : null;
     }
 
     /**

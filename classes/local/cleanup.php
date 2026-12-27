@@ -28,6 +28,48 @@ namespace mod_vimipad\local;
  */
 class cleanup {
     /**
+     * Delete submissions and what others have said about them: comments, drafts, peer
+     * reviews, and what was filled in in a rubric or marking guide. Grades are not touched.
+     *
+     * @param int[] $snapshotids The submissions.
+     * @return void
+     */
+    public static function delete_submissions(array $snapshotids): void {
+        global $DB;
+
+        if (empty($snapshotids)) {
+            return;
+        }
+
+        [$insql, $params] = $DB->get_in_or_equal($snapshotids, SQL_PARAMS_NAMED);
+        $activities = $DB->get_records_sql_menu(
+            "SELECT s.id, ws.vimipadid
+               FROM {vimipad_snapshot} s
+               JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
+              WHERE s.id $insql",
+            $params
+        );
+        foreach (array_unique($activities) as $vimipadid) {
+            $cm = get_coursemodule_from_instance('vimipad', (int) $vimipadid);
+            if ($cm) {
+                \core_grading\privacy\provider::delete_data_for_instances(
+                    \context_module::instance($cm->id),
+                    array_keys($activities, $vimipadid)
+                );
+            }
+        }
+        foreach (['vimipad_annotation', 'vimipad_aifeedback', 'vimipad_gradeinstance', 'vimipad_peerreview'] as $table) {
+            $DB->delete_records_select($table, "snapshotid $insql", $params);
+        }
+        // Clear any reference pointer at a deleted snapshot. The frozen
+        // reference copy (referencemapjson) on the activity is deliberately
+        // kept: the model solution is course configuration and its JSON
+        // carries no user identifiers.
+        $DB->set_field_select('vimipad', 'referencesnapshotid', null, "referencesnapshotid $insql", $params);
+        $DB->delete_records_select('vimipad_snapshot', "id $insql", $params);
+    }
+
+    /**
      * Delete the given workspaces and every row that depends on them.
      *
      * @param int[] $workspaceids The workspace ids to purge.
@@ -42,20 +84,7 @@ class cleanup {
 
         [$insql, $params] = $DB->get_in_or_equal($workspaceids, SQL_PARAMS_NAMED);
 
-        $snapshotids = $DB->get_fieldset_select('vimipad_snapshot', 'id', "workspaceid $insql", $params);
-        if (!empty($snapshotids)) {
-            [$sinsql, $sparams] = $DB->get_in_or_equal($snapshotids, SQL_PARAMS_NAMED);
-            $DB->delete_records_select('vimipad_annotation', "snapshotid $sinsql", $sparams);
-            $DB->delete_records_select('vimipad_aifeedback', "snapshotid $sinsql", $sparams);
-            $DB->delete_records_select('vimipad_gradeinstance', "snapshotid $sinsql", $sparams);
-            $DB->delete_records_select('vimipad_peerreview', "snapshotid $sinsql", $sparams);
-            // Clear any reference pointer at a deleted snapshot. The frozen
-            // reference copy (referencemapjson) on the activity is deliberately
-            // kept: the model solution is course configuration and its JSON
-            // carries no user identifiers.
-            [$rinsql, $rparams] = $DB->get_in_or_equal($snapshotids, SQL_PARAMS_NAMED);
-            $DB->set_field_select('vimipad', 'referencesnapshotid', null, "referencesnapshotid $rinsql", $rparams);
-        }
+        self::delete_submissions($DB->get_fieldset_select('vimipad_snapshot', 'id', "workspaceid $insql", $params));
 
         $containerids = $DB->get_fieldset_select('vimipad_container', 'id', "workspaceid $insql", $params);
         if (!empty($containerids)) {
@@ -65,7 +94,7 @@ class cleanup {
 
         $childtables = [
             'vimipad_node', 'vimipad_relation', 'vimipad_container', 'vimipad_layout',
-            'vimipad_layouthist', 'vimipad_operation', 'vimipad_snapshot', 'vimipad_journalentry',
+            'vimipad_layouthist', 'vimipad_operation', 'vimipad_journalentry',
             'vimipad_lock', 'vimipad_submissionintent',
         ];
         foreach ($childtables as $table) {

@@ -83,6 +83,15 @@ export class LockClient {
     }
 
     /**
+     * Whether the client holds anything at all.
+     *
+     * @returns True if so.
+     */
+    public holdsAny(): boolean {
+        return this.held.size > 0;
+    }
+
+    /**
      * Try to acquire a lease (typically on drag-start).
      *
      * @param targettype The element type.

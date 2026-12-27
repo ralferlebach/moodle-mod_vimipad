@@ -125,7 +125,7 @@ if ($ADMIN->fulltree) {
         get_string('setting:pushendpoint', 'mod_vimipad'),
         get_string('setting:pushendpoint_desc', 'mod_vimipad'),
         '',
-        PARAM_URL
+        \mod_vimipad\local\service\push_service::ENDPOINT_PATTERN
     ));
 
     // Optional distinct URL the SERVER publishes to (e.g. an internal address of

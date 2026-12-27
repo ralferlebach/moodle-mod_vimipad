@@ -44,6 +44,8 @@ export interface VimipadEnv {
     groupPath: string;
     /** The group activity the import stories work in. */
     groupImportPath: string;
+    /** The group activity in which all members have to agree to a submission. */
+    consentPath: string;
     /** The ids of the seeded groups. */
     groups: {A: string; B: string; C: string};
     /** May look at every group, without any grading right. */
@@ -105,6 +107,7 @@ export function readEnv(): VimipadEnv {
         gradedPath: need('VIMIPAD_GRADED_PATH'),
         groupPath: need('VIMIPAD_GROUP_PATH'),
         groupImportPath: need('VIMIPAD_GROUPIMPORT_PATH'),
+        consentPath: need('VIMIPAD_CONSENT_PATH'),
         groups: {A: need('VIMIPAD_GROUP_A'), B: need('VIMIPAD_GROUP_B'), C: need('VIMIPAD_GROUP_C')},
         tutorViewer: {username: 'vimi_viewer', password: need('VIMIPAD_TUTOR_PASS'), fullname: 'Tom Viewer'},
         tutorHelper: {username: 'vimi_helper', password: need('VIMIPAD_TUTOR_PASS'), fullname: 'Tom Helper'},

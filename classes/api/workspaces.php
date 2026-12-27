@@ -123,4 +123,23 @@ class workspaces {
         $cm = get_coursemodule_from_instance('vimipad', (int) $workspace->vimipadid, 0, false, IGNORE_MISSING);
         return $cm && in_array($workspaceid, array_column(self::viewable((int) $cm->id, $userid), 'id'), true);
     }
+
+    /**
+     * Which maps of an activity still exist, whoever may see them.
+     *
+     * @param int $cmid The course module id of the activity.
+     * @param int[] $ids The workspace ids in question.
+     * @return int[] Those that exist.
+     */
+    public static function existing(int $cmid, array $ids): array {
+        global $DB;
+
+        if ($ids === []) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'id');
+        $params['vimipadid'] = (int) get_coursemodule_from_id('vimipad', $cmid, 0, false, MUST_EXIST)->instance;
+        $there = $DB->get_fieldset_select('vimipad_workspace', 'id', "id $insql AND vimipadid = :vimipadid", $params);
+        return array_values(array_map('intval', $there));
+    }
 }

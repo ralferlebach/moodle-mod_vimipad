@@ -41,9 +41,7 @@ final class peer_review_panel_test extends \advanced_testcase {
     private \stdClass $review;
 
     protected function tearDown(): void {
-        unset($_SERVER['REQUEST_METHOD']);
-        $_POST = [];
-        $_GET = [];
+        [$_GET, $_POST] = [[], []];
         parent::tearDown();
     }
 
@@ -84,11 +82,11 @@ final class peer_review_panel_test extends \advanced_testcase {
      */
     private function send(string $who, array $fields = [], string $method = 'POST'): bool {
         $this->setUser($this->users[$who]);
-        $_SERVER['REQUEST_METHOD'] = $method;
-        $_POST = $fields + [
+        $fields += [
             'savereview' => 1, 'reviewid' => $this->review->id, 'peerscore' => '70', 'peercomment' => 'Good',
             'sesskey' => sesskey(),
         ];
+        [$_GET, $_POST] = $method === 'POST' ? [[], $fields] : [$fields, []];
         [, $cm] = get_course_and_cm_from_cmid($this->instance->cmid, 'vimipad');
         try {
             peer_review_panel::handle_action($cm, $this->context, $this->instance, (int) $this->users[$who]->id);

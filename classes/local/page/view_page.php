@@ -23,10 +23,12 @@ use html_table;
 use html_writer;
 use mod_vimipad\event\snapshot_submitted;
 use mod_vimipad\local\access;
+use mod_vimipad\local\activity_settings;
 use mod_vimipad\local\consensus_notifier;
 use mod_vimipad\local\output\feedback_panel;
 use mod_vimipad\local\output\grading_panel;
 use mod_vimipad\local\output\journal_buckets;
+use mod_vimipad\local\output\map_outline;
 use mod_vimipad\local\output\peer_review_panel;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\consensus_service;
@@ -35,6 +37,8 @@ use mod_vimipad\local\service\journal_service;
 use mod_vimipad\local\service\peer_review_service;
 use mod_vimipad\local\service\snapshot_service;
 use mod_vimipad\local\service\workspace_service;
+use mod_vimipad\local\submission_cohort;
+use mod_vimipad\profile\profiles;
 use moodle_url;
 use stdClass;
 
@@ -363,7 +367,7 @@ class view_page {
      * Open the submission to be graded and do what a form of the grading tab asks for.
      */
     private function handle_grading(): void {
-        global $DB, $USER;
+        global $DB;
 
         if ($this->tab !== 'grade') {
             return;
@@ -377,12 +381,6 @@ class view_page {
                 '*',
                 MUST_EXIST
             );
-            if (
-                !empty($this->gradeworkspace->userid)
-                && !access::reaches_user($this->context, (int) $this->gradeworkspace->userid, (int) $USER->id)
-            ) {
-                throw new \moodle_exception('error:notingroup', 'mod_vimipad');
-            }
             grading_panel::handle_action(
                 $this->cm,
                 $this->course,
@@ -421,9 +419,6 @@ class view_page {
         }
 
         echo $OUTPUT->header();
-        if (!empty($this->instance->intro)) {
-            echo $OUTPUT->box(format_module_intro('vimipad', $this->instance, $this->cm->id), 'generalbox', 'intro');
-        }
         echo $OUTPUT->tabtree($tabtree, $this->tab);
 
         if ($this->isgroup && !$this->activegroupid && in_array($this->tab, ['canvas', 'list', 'tools', 'journal'], true)) {
@@ -449,9 +444,10 @@ class view_page {
         global $USER;
 
         // Companion channel (optional forum/chat/BBB link).
-        if (!empty($this->instance->channelurl)) {
+        $channel = activity_settings::channel_url($this->instance->channelurl);
+        if ($channel !== '') {
             echo html_writer::div(html_writer::link(
-                $this->instance->channelurl,
+                $channel,
                 get_string('channel:open', 'mod_vimipad'),
                 ['class' => 'btn btn-outline-secondary', 'target' => '_blank', 'rel' => 'noopener noreferrer']
             ), 'mb-3');
@@ -616,12 +612,12 @@ class view_page {
         // several submissions share a timestamp.
         $subsperpage = 50;
         $subspage = optional_param('subspage', 0, PARAM_INT);
-        [$ownersql, $params] = access::owner_scope($this->context, (int) $USER->id);
+        [$scope, $params] = access::submission_scope($this->context, (int) $USER->id);
         $params['vid'] = $this->instance->id;
         $countsql = "SELECT COUNT(1)
                        FROM {vimipad_snapshot} s
                        JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-                      WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $ownersql";
+                      WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $scope";
         $substotal = (int) $DB->count_records_sql($countsql, $params);
         if ($subspage < 0 || $subspage * $subsperpage >= max(1, $substotal)) {
             $subspage = 0;
@@ -629,7 +625,7 @@ class view_page {
         $sql = "SELECT s.id AS snapshotid, s.status, s.timecreated, ws.id AS workspaceid, ws.userid, ws.groupid
                   FROM {vimipad_snapshot} s
                   JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-                 WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $ownersql
+                 WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $scope
               ORDER BY s.timecreated DESC, s.id DESC";
         $submissions = $DB->get_records_sql(
             $sql,
@@ -669,11 +665,16 @@ class view_page {
         $groupnames = empty($groupids)
             ? []
             : $DB->get_records_list('groups', 'id', array_keys($groupids), '', 'id, name');
+        $orphans = array_filter($submissions, static fn(stdClass $sub): bool =>
+            empty($sub->userid) && !empty($sub->groupid) && !isset($groupnames[$sub->groupid]));
+        $formermembers = $this->former_members(array_map(static fn(stdClass $sub): int => (int) $sub->snapshotid, $orphans));
         foreach ($submissions as $sub) {
             if (!empty($sub->userid)) {
                 $who = isset($users[$sub->userid]) ? fullname($users[$sub->userid]) : '';
             } else if (!empty($sub->groupid)) {
-                $who = isset($groupnames[$sub->groupid]) ? $groupnames[$sub->groupid]->name : '';
+                $who = isset($groupnames[$sub->groupid])
+                    ? $groupnames[$sub->groupid]->name
+                    : trim(get_string('groupdeleted', 'mod_vimipad') . ': ' . $formermembers[(int) $sub->snapshotid], ': ');
             } else {
                 $who = get_string('mode_course', 'mod_vimipad');
             }
@@ -694,6 +695,26 @@ class view_page {
             $pagingurl = new moodle_url('/mod/vimipad/view.php', $this->baseparams + ['tab' => 'grade']);
             echo $OUTPUT->paging_bar($substotal, $subspage, $subsperpage, $pagingurl, 'subspage');
         }
+    }
+
+    /**
+     * Who the submissions of groups that are gone were handed in for.
+     *
+     * @param int[] $snapshotids The submissions.
+     * @return string[] The names by submission, separated by commas.
+     */
+    private function former_members(array $snapshotids): array {
+        global $DB;
+
+        $cohorts = [];
+        foreach ($DB->get_records_list('vimipad_snapshot', 'id', $snapshotids, '', 'id, cohortjson') as $row) {
+            $cohorts[(int) $row->id] = submission_cohort::members($row->cohortjson) ?? [];
+        }
+        $users = $DB->get_records_list('user', 'id', array_unique(array_merge(...array_values($cohorts))));
+        return array_map(
+            static fn(array $ids): string => implode(', ', array_map('fullname', array_intersect_key($users, array_flip($ids)))),
+            $cohorts
+        );
     }
 
     /**
@@ -817,6 +838,28 @@ class view_page {
     }
 
     /**
+     * The map that a group is about to agree to, drawn and in words.
+     *
+     * @param array $map The map that belongs to the state token in the forms below it.
+     */
+    private function render_shown_map(array $map): void {
+        global $PAGE;
+
+        echo html_writer::tag('h5', get_string('consensus:shownmap', 'mod_vimipad'));
+        echo html_writer::tag('p', get_string('consensus:shownhint', 'mod_vimipad'), ['class' => 'text-muted']);
+        echo html_writer::div('', 'vimipad-shown-map mb-2', [
+            'data-vimipad-shownmap' => json_encode($map, JSON_THROW_ON_ERROR),
+            'data-formconfig' => json_encode(profiles::form_config($map['profile']), JSON_THROW_ON_ERROR),
+        ]);
+        echo html_writer::tag(
+            'details',
+            html_writer::tag('summary', get_string('consensus:showninwords', 'mod_vimipad')) . map_outline::render($map),
+            ['class' => 'vimipad-shown-outline mb-3']
+        );
+        $PAGE->requires->js_call_amd('mod_vimipad/revision', 'show');
+    }
+
+    /**
      * Handing in together: the way there and who has agreed.
      *
      * @param stdClass $ws The map of the group.
@@ -825,6 +868,7 @@ class view_page {
         global $DB, $OUTPUT, $USER;
 
         $status = (new consensus_service())->get_status($this->instance, $ws, $this->context);
+        $this->render_shown_map($status['map']);
         if ((int) $status['state'] === consensus_service::STATE_OPEN) {
             echo html_writer::tag('p', get_string('consensus:openhint', 'mod_vimipad'), ['class' => 'text-muted']);
             echo $this->journal_form(
@@ -864,7 +908,7 @@ class view_page {
             $badgetext = $member['confirmed']
                 ? get_string('consensus:confirmed', 'mod_vimipad')
                 : get_string('consensus:pending', 'mod_vimipad');
-            $badgeclass = $member['confirmed'] ? 'badge badge-success' : 'badge badge-secondary';
+            $badgeclass = $member['confirmed'] ? 'badge bg-success text-white' : 'badge bg-secondary text-dark';
             echo ' ' . html_writer::tag('span', $badgetext, ['class' => $badgeclass]);
             echo html_writer::end_tag('li');
         }

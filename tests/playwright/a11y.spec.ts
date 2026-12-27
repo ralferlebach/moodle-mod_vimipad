@@ -85,6 +85,10 @@ test.describe('mod_vimipad - accessibility', () => {
             await openTab(learner, env.baseURL, env.individualPath, {tab});
             expect(await violations(learner), tab).toEqual([]);
         }
+        await openTab(learner, env.baseURL, env.consentPath, {tab: 'journal'});
+        await expect(learner.locator('[data-vimipad-shownmap] svg').first()).toBeVisible({timeout: 30_000});
+        await learner.getByText('The map in words').click();
+        expect(await violations(learner), 'joint submission').toEqual([]);
         const teacher = await (await browser.newContext()).newPage();
         await login(teacher, env.baseURL, env.teacher);
         await openTab(teacher, env.baseURL, env.gradedPath, {tab: 'grade'});

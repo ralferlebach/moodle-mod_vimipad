@@ -28,46 +28,16 @@ use mod_vimipad\local\policy\request_policy;
  */
 final class request_policy_test extends \advanced_testcase {
     /**
-     * Only POST counts as a mutating request; GET and the other read-ish verbs
-     * do not, however they are cased.
-     *
-     * @return void
+     * Only a form that was sent may change something. Parameters in the address do not.
      */
-    public function test_only_post_is_a_mutating_request(): void {
-        $this->assertTrue(request_policy::is_mutating_request('POST'));
-        $this->assertTrue(request_policy::is_mutating_request('post'));
-        $this->assertTrue(request_policy::is_mutating_request(' POST '));
-
-        foreach (['GET', 'HEAD', 'get', 'PUT', 'DELETE', 'OPTIONS', ''] as $method) {
-            $this->assertFalse(
-                request_policy::is_mutating_request($method),
-                "{$method} must not be treated as mutating"
-            );
-        }
-    }
-
-    /**
-     * With no explicit method the policy reads the current request, and a
-     * missing REQUEST_METHOD is treated as non-mutating (fail closed).
-     *
-     * @return void
-     */
-    public function test_falls_back_to_current_request_method(): void {
-        $this->resetAfterTest();
-        $original = $_SERVER['REQUEST_METHOD'] ?? null;
-
-        $_SERVER['REQUEST_METHOD'] = 'POST';
+    public function test_only_a_form_may_change_something(): void {
+        $_GET = $_POST = [];
+        $this->assertFalse(request_policy::is_mutating_request());
+        $_GET = ['savegrade' => 1, 'sesskey' => sesskey()];
+        $this->assertFalse(request_policy::is_mutating_request());
+        $_POST = ['savegrade' => 1];
         $this->assertTrue(request_policy::is_mutating_request());
-
-        $_SERVER['REQUEST_METHOD'] = 'GET';
-        $this->assertFalse(request_policy::is_mutating_request());
-
-        unset($_SERVER['REQUEST_METHOD']);
-        $this->assertFalse(request_policy::is_mutating_request());
-
-        if ($original !== null) {
-            $_SERVER['REQUEST_METHOD'] = $original;
-        }
+        $_GET = $_POST = [];
     }
 
     /**
@@ -102,7 +72,6 @@ final class request_policy_test extends \advanced_testcase {
         $snapshot = $DB->get_record('vimipad_snapshot', ['id' => $snapshotid], '*', MUST_EXIST);
 
         // Simulate a GET that carries a valid-looking annotation mutation.
-        $_SERVER['REQUEST_METHOD'] = 'GET';
         $_POST = [];
         $_GET['addannotation'] = 1;
         $_GET['annotationbody'] = 'injected via GET';
@@ -122,6 +91,5 @@ final class request_policy_test extends \advanced_testcase {
         $this->assertSame($before, $after, 'a GET request must not create an annotation');
 
         unset($_GET['addannotation'], $_GET['annotationbody'], $_GET['sesskey']);
-        $_SERVER['REQUEST_METHOD'] = 'POST';
     }
 }

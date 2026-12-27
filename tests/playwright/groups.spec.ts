@@ -147,6 +147,44 @@ test.describe('mod_vimipad - looking after groups', () => {
     });
 });
 
+test.describe('mod_vimipad - agreeing to a joint submission', () => {
+    // Nothing is handed in here, so that the story can be repeated.
+    test('C1 - the page shows the map that is agreed to, and a newer one is refused first', async ({browser}) => {
+        test.setTimeout(120_000);
+        const learner = await pageAs(browser, env.userA);
+        const helper = await pageAs(browser, env.tutorHelper);
+        await openGroup(learner, env.consentPath, 'A');
+        await openGroup(helper, env.consentPath, 'A');
+        const change = async(label: string): Promise<void> => {
+            await addConcept(helper, label);
+            await expect.poll(async() => (await stateOf(helper, env.consentPath, 'A')).data!.nodes.map(n => n.label))
+                .toContain(label);
+        };
+        const shown = learner.locator('[data-vimipad-shownmap]');
+        const start = learner.getByRole('button', {name: 'Start submission process'});
+
+        // Changed after the learner has looked at the map, before the learner opens the page.
+        const first = 'Seen ' + Date.now().toString(36);
+        await change(first);
+        await openTab(learner, env.baseURL, env.consentPath, {tab: 'journal'});
+        await expect(canvasNode(learner, first)).toBeVisible({timeout: 30_000});
+        await expect(shown.getByRole('button', {name: /Add concept/i})).toHaveCount(0);
+        await expect(learner.getByText('Consent fixture')).toHaveCount(1);
+        await learner.getByText('The map in words').click();
+        await expect(learner.locator('.vimipad-shown-outline').getByText(first)).toBeVisible();
+
+        // Changed while the page is open: nobody has agreed to that.
+        const second = 'Unseen ' + Date.now().toString(36);
+        await change(second);
+        await start.click();
+        await expect(learner.getByText(/has changed since you opened this page/)).toBeVisible();
+        await expect(canvasNode(learner, second)).toBeVisible({timeout: 30_000});
+        await expect(start).toBeVisible();
+        await learner.context().close();
+        await helper.context().close();
+    });
+});
+
 test.describe('mod_vimipad - importing into all groups', () => {
     const template = JSON.stringify({
         formatversion: 1, generator: 'mod_vimipad', activity: 'Template', exportedat: 0,

@@ -202,31 +202,48 @@ class consensus_service {
     }
 
     /**
-     * The identity of what somebody agrees to.
+     * A map as it is now, and the identity of what somebody agrees to who is shown it.
      *
-     * It covers the elements of the map, their revision and which of them are in which
-     * container, and the process under way. Where the elements stand is no part of it:
-     * to move something about is no change, unless it gets into another container.
+     * Both come from the same reading. Whoever hands out the identity shows this map with
+     * it, never one that was read before: otherwise a person could agree to something
+     * other than what they have in front of them.
+     *
+     * The identity covers the elements of the map, their revision and which of them are in
+     * which container, and the process under way. Where the elements stand is no part of
+     * it: to move something about is no change, unless it gets into another container.
      *
      * @param stdClass $instance The activity instance.
      * @param stdClass $workspace The group workspace. Its id is 0 if nobody has begun.
-     * @return string 64 hexadecimal digits.
+     * @return array{token: string, map: array} 64 hexadecimal digits, and the normalised map.
      */
-    public static function state_token(stdClass $instance, stdClass $workspace): string {
+    public static function shown_state(stdClass $instance, stdClass $workspace): array {
         global $DB;
 
         $workspace->currentrevision ??= 0;
-        $map = (new snapshot_service())->build_normalized($workspace, (string) $instance->defaultprofile);
+        $shown = (new snapshot_service())->build_normalized($workspace, (string) $instance->defaultprofile);
+        $map = $shown;
         unset($map['layout'], $map['metadata']);
         // A process ends when it is cancelled or the map changes. The next one is another.
         $process = $DB->get_field_sql(
             'SELECT MIN(id) FROM {vimipad_submissionintent} WHERE workspaceid = ?',
             [(int) $workspace->id]
         );
-        return hash('sha256', json_encode(
+        $token = hash('sha256', json_encode(
             [(int) $instance->id, (int) $workspace->groupid, (int) $process, $map],
             JSON_THROW_ON_ERROR
         ));
+        return ['token' => $token, 'map' => $shown];
+    }
+
+    /**
+     * Only the identity of {@see shown_state()}, to compare it with that of what was shown.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $workspace The group workspace.
+     * @return string 64 hexadecimal digits.
+     */
+    public static function state_token(stdClass $instance, stdClass $workspace): string {
+        return self::shown_state($instance, $workspace)['token'];
     }
 
     /**
@@ -247,7 +264,8 @@ class consensus_service {
      * @param stdClass $instance The activity instance.
      * @param stdClass $workspace The group workspace.
      * @param \context $context The module context.
-     * @return array The status: state, statetoken, members (userid + confirmed), startedby, timestarted.
+     * @return array The status: state, statetoken, map (what the token stands for), members (userid +
+     *     confirmed), startedby, timestarted.
      */
     public function get_status(stdClass $instance, stdClass $workspace, \context $context): array {
         global $DB;
@@ -273,9 +291,11 @@ class consensus_service {
             $timestarted = (int) $first->timecreated;
         }
 
+        $shown = self::shown_state($instance, $workspace);
         return [
             'state' => $this->state($workspace),
-            'statetoken' => self::state_token($instance, $workspace),
+            'statetoken' => $shown['token'],
+            'map' => $shown['map'],
             'members' => $members,
             'startedby' => $startedby,
             'timestarted' => $timestarted,

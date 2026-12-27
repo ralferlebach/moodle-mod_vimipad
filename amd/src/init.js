@@ -40,6 +40,14 @@ import Notification from 'core/notification';
 /** @type {string[]} Editor string keys, kept in sync with lang/en/vimipad.php. */
 
 /**
+ * The longest wait for an answer, in milliseconds. After that it counts as a failure, and
+ * the editor can go on instead of waiting for ever.
+ *
+ * @type {number}
+ */
+const REQUEST_TIMEOUT = 60000;
+
+/**
  * Load all editor strings and return a key → text map.
  *
  * @returns {Promise<Object.<string, string>>} Resolved strings.
@@ -61,7 +69,7 @@ const loadStrings = async() => {
  * @returns {function(string, Object): Promise<*>} A (methodname, args) transport.
  */
 const buildTransport = () => (methodname, args) => {
-    const [promise] = fetchMany([{methodname, args}]);
+    const [promise] = fetchMany([{methodname, args}], true, true, false, REQUEST_TIMEOUT);
     return promise;
 };
 

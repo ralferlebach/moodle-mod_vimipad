@@ -58,6 +58,29 @@ final class push_service_test extends \advanced_testcase {
         $this->assertFalse(push_service::is_enabled(), 'still off without a key');
         set_config('pushjwtkey', 'shared-secret', 'mod_vimipad');
         $this->assertTrue(push_service::is_enabled());
+
+        // The browser sends a token there, so the way has to be encrypted.
+        foreach (['http://hub.example/hub', 'http://localhost.example/hub', 'ftp://hub.example', '//hub.example', ''] as $url) {
+            set_config('pushendpoint', $url, 'mod_vimipad');
+            $this->assertFalse(push_service::is_enabled(), $url);
+            $this->assertSame('', push_service::subscriber_token(7));
+        }
+        foreach (['http://127.0.0.1:9/hub', 'http://localhost/hub', 'https://hub.example'] as $url) {
+            set_config('pushendpoint', $url, 'mod_vimipad');
+            $this->assertTrue(push_service::is_enabled(), $url);
+        }
+    }
+
+    /**
+     * The settings page takes no address that push would refuse.
+     */
+    public function test_setting(): void {
+        global $CFG;
+        require_once($CFG->libdir . '/adminlib.php');
+        $setting = new \admin_setting_configtext('mod_vimipad/x', 'X', '', '', push_service::ENDPOINT_PATTERN);
+        foreach (['' => true, 'https://hub.example/hub' => true, 'http://hub.example/hub' => false] as $url => $good) {
+            $this->assertSame($good, $setting->validate($url) === true, $url);
+        }
     }
 
     /**
@@ -66,7 +89,12 @@ final class push_service_test extends \advanced_testcase {
      * @return void
      */
     public function test_topic(): void {
-        $this->assertSame('vimipad/workspace/42', push_service::topic(42));
+        $this->resetAfterTest();
+        $this->assertMatchesRegularExpression('~^vimipad/[0-9a-f]{16}/workspace/42$~', push_service::topic(42));
+        // Another site that uses the same hub has other topics.
+        $here = push_service::topic(42);
+        set_config('siteidentifier', 'somewhere else');
+        $this->assertNotSame($here, push_service::topic(42));
     }
 
     /**
@@ -83,7 +111,7 @@ final class push_service_test extends \advanced_testcase {
         $jwt = push_service::subscriber_token(7);
         [$header, $payload] = $this->decode($jwt, 'shared-secret');
         $this->assertSame('HS256', $header['alg']);
-        $this->assertSame(['vimipad/workspace/7'], $payload['mercure']['subscribe']);
+        $this->assertSame([push_service::topic(7)], $payload['mercure']['subscribe']);
         $this->assertArrayNotHasKey('publish', $payload['mercure']);
         $this->assertGreaterThan(time(), $payload['exp']);
     }
@@ -108,10 +136,10 @@ final class push_service_test extends \advanced_testcase {
         [, $payload] = $this->decode($token, 'shared-secret');
         // The token reaches one topic, to publish only; the update is private, so the
         // hub asks every subscriber for a token of its own, and it names the revision only.
-        $this->assertSame(['publish' => ['vimipad/workspace/7']], $payload['mercure']);
+        $this->assertSame(['publish' => [push_service::topic(7)]], $payload['mercure']);
         parse_str($req['body'], $fields);
         $this->assertSame([
-            'topic' => 'vimipad/workspace/7',
+            'topic' => push_service::topic(7),
             'private' => 'on',
             'data' => '{"revision":99}',
         ], $fields);

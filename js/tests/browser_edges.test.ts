@@ -133,7 +133,20 @@ describe('service calls without Moodle\'s own loader', () => {
         const mock = answer([{error: false, data: {ok: 1}}]);
         await expect(createFetchTransport()('mod_vimipad_x', {cmid: 1})).resolves.toEqual({ok: 1});
         expect(mock.mock.calls[0][0]).toBe('https://example.test/lib/ajax/service.php?sesskey=a%26b&info=mod_vimipad_x');
+        expect(mock.mock.calls[0][1].signal.aborted).toBe(false);
         expect(JSON.parse(mock.mock.calls[0][1].body)).toEqual([{index: 0, methodname: 'mod_vimipad_x', args: {cmid: 1}}]);
+    });
+
+    test('do not wait for ever', async () => {
+        jest.useFakeTimers();
+        const mock = jest.fn((_url: string, options: {signal: AbortSignal}) => new Promise((_done, failed) => {
+            options.signal.addEventListener('abort', () => failed(new Error('aborted')));
+        }));
+        (globalThis as unknown as {fetch: unknown}).fetch = mock;
+        const call = expect(createFetchTransport()('mod_vimipad_x', {})).rejects.toThrow('aborted');
+        jest.advanceTimersByTime(60000);
+        await call;
+        jest.useRealTimers();
     });
 
     test('report a refusal in the words of the server, or at least that there was one', async () => {

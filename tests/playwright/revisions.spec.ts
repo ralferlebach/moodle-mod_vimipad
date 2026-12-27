@@ -80,6 +80,16 @@ test('R1 - revision view and replay show the sizes of their revision', async ({p
     };
 
     await login(page, env.baseURL, env.userB);
+    // A second attempt finds what the first one has left. It starts with an empty map as well.
+    const left = await callService<{workspaceid: number; nodes: {stableid: string}[]}>(page, 'mod_vimipad_get_workspace', {cmid});
+    for (const {stableid} of left.data!.nodes) {
+        const removed = await callService(page, 'mod_vimipad_apply_operation', {
+            cmid, workspaceid: left.data!.workspaceid, baserevision: await revision(), operationtype: 'node_delete',
+            payloadjson: JSON.stringify({stableid}),
+        });
+        expect(removed.errorcode).toBeUndefined();
+    }
+    const start = await revision();
     await openEditor(page, env.baseURL, env.individualPath);
     await node('Rectangle');
     await node('Oval');
@@ -138,6 +148,6 @@ test('R1 - revision view and replay show the sizes of their revision', async ({p
     await scrub(last);
     await expectSize(page, 'Rectangle', viewer, later);
     // Before it was resized for the first time, the node had its automatic size.
-    await scrub(2);
+    await scrub(start + 2);
     await expectSize(page, 'Rectangle', viewer, automatic);
 });

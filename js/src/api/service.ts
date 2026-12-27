@@ -37,6 +37,9 @@ export interface ApplyResult {
     stableid: string;
 }
 
+/** The longest wait for an answer, in milliseconds. The same as in amd/src/init.js. */
+const REQUEST_TIMEOUT = 60000;
+
 /** Web-service methods that mutate state; blocked in read-only mode. */
 const WRITE_METHODS = new Set<string>([
     'mod_vimipad_apply_operation',
@@ -78,6 +81,9 @@ export class ApiClient {
      * Only ever tightens enforcement server-side.
      */
     private enforceLocks = false;
+
+    /** Our own layouts: those on their way, and all so far. */
+    private readonly layoutSaves = {running: 0, started: 0};
 
     /**
      * @param transport The call transport.
@@ -312,14 +318,32 @@ export class ApiClient {
         viewportjson = '',
         mode: 'replace' | 'merge' = 'replace'
     ): Promise<void> {
-        await this.transport('mod_vimipad_save_layout', {
-            cmid: this.cmid,
-            workspaceid,
-            layoutjson,
-            viewportjson,
-            mode,
-            enforcelocks: this.enforceLocks,
-        });
+        this.layoutSaves.running++;
+        this.layoutSaves.started++;
+        try {
+            await this.transport('mod_vimipad_save_layout', {
+                cmid: this.cmid,
+                workspaceid,
+                layoutjson,
+                viewportjson,
+                mode,
+                enforcelocks: this.enforceLocks,
+            });
+        } finally {
+            this.layoutSaves.running--;
+        }
+    }
+
+    /**
+     * How many of our own layouts have been saved, or null while one is on its way.
+     *
+     * A layout from the server is only news if this was the same number before and after
+     * asking for it. Otherwise it can be older than what the person has just done.
+     *
+     * @returns The number, or null.
+     */
+    layoutMark(): number | null {
+        return this.layoutSaves.running > 0 ? null : this.layoutSaves.started;
     }
 
     /**
@@ -436,6 +460,7 @@ export class ApiClient {
             onLayout?: (layoutjson: string) => void;
             onWorkspaceState?: (state: {locked: number; profile: string}) => void;
             onError?: (error: Error) => void;
+            paused?: () => boolean;
         }
     ): PollClient {
         return new PollClient({
@@ -443,6 +468,7 @@ export class ApiClient {
             workspaceid,
             transport: this.transport,
             adaptive,
+            layoutMark: () => this.layoutMark(),
             ...handlers,
         });
     }
@@ -480,11 +506,14 @@ export function createFetchTransport(): ServiceTransport {
         }
         const url = `${cfg.wwwroot}/lib/ajax/service.php?sesskey=${encodeURIComponent(cfg.sesskey)}`
             + `&info=${encodeURIComponent(methodname)}`;
+        const limit = new AbortController();
+        const timer = window.setTimeout(() => limit.abort(), REQUEST_TIMEOUT);
         const response = await fetch(url, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify([{index: 0, methodname, args}]),
-        });
+            signal: limit.signal,
+        }).finally(() => window.clearTimeout(timer));
         const payload = await response.json();
         const first = Array.isArray(payload) ? payload[0] : payload;
         if (!first || first.error) {

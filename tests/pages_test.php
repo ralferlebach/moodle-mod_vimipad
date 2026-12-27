@@ -94,7 +94,6 @@ final class pages_test extends \advanced_testcase {
     private function open(string $name, array $params, bool $post = false): string {
         global $CFG, $OUTPUT, $PAGE;
         [$_GET, $_POST] = $post ? [[], $params + ['sesskey' => sesskey()]] : [$params, []];
-        $_SERVER['REQUEST_METHOD'] = $post ? 'POST' : 'GET';
         $PAGE = new \moodle_page();
         $OUTPUT = new \core\output\bootstrap_renderer();
         ob_start();
@@ -114,7 +113,6 @@ final class pages_test extends \advanced_testcase {
             }
             ob_end_clean();
             [$_GET, $_POST] = [[], []];
-            unset($_SERVER['REQUEST_METHOD']);
         }
     }
 
@@ -202,6 +200,27 @@ final class pages_test extends \advanced_testcase {
     }
 
     /**
+     * The map that somebody's group has handed in.
+     *
+     * @param string $name Who hands it in.
+     * @return \stdClass The workspace.
+     */
+    private function hand_in_for_group(string $name): \stdClass {
+        global $DB;
+        $before = $GLOBALS['USER'];
+        $this->setUser($this->people[$name]);
+        $userid = (int) $this->people[$name]->id;
+        $context = \context_module::instance($this->instance->cmid);
+        $workspace = (new workspace_service())->get_or_create_for_user($this->instance, $context, $userid);
+        $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+            ->create_node($workspace, ['label' => 'Draft' . self::EVIL, 'createdby' => $userid, 'modifiedby' => $userid]);
+        (new \mod_vimipad\local\service\snapshot_service())
+            ->create_submission($this->instance, $workspace, $context, $userid);
+        $this->setUser($before);
+        return $DB->get_record('vimipad_workspace', ['id' => $workspace->id]);
+    }
+
+    /**
      * The tabs that a page offers.
      *
      * @param string $page The page.
@@ -219,7 +238,8 @@ final class pages_test extends \advanced_testcase {
     public function test_editor(): void {
         $this->prepare(['intro' => 'Introduction']);
         $page = $this->view();
-        $this->assertStringContainsString('Introduction', $page);
+        // Moodle has it in the header of the activity. Once is enough.
+        $this->assertStringNotContainsString('Introduction', $page);
         $this->assertStringContainsString('data-readonly="0"', $page);
         $this->assertStringContainsString('data-importgroups="0"', $page);
         $this->assertTrue($this->starts('mod_vimipad/init'));
@@ -837,5 +857,196 @@ final class pages_test extends \advanced_testcase {
         // Nobody in the course has lost their own map.
         $this->setUser($this->people['Dora']);
         $this->assertStringContainsString('data-readonly', $this->view());
+    }
+
+    /**
+     * What a group has handed in is closed to a teacher of another one: in the list, to look
+     * at, and for every form of the grading page. The setting about looking at the current
+     * maps of other groups makes no difference, neither does one's right to do that.
+     */
+    public function test_submissions_of_separate_groups(): void {
+        global $DB;
+        $this->prepare_groups(['allowcrossgroupview' => 1, 'aienabled' => 1]);
+        $gen = $this->getDataGenerator();
+        foreach (['TutorA' => ['A'], 'TutorB' => ['B'], 'Loner' => []] as $name => $groups) {
+            $this->people[$name] = $gen->create_and_enrol($this->course, 'teacher', ['firstname' => $name]);
+            foreach ($groups as $group) {
+                groups_add_member($this->groups[$group]->id, $this->people[$name]->id);
+            }
+        }
+        $workspace = $this->hand_in_for_group('Ada');
+        $snapshotid = (int) $workspace->submittedsnapshotid;
+        $this->assertGreaterThan(0, $snapshotid);
+        $draftid = $DB->insert_record('vimipad_aifeedback', (object) [
+            'snapshotid' => $snapshotid, 'graderid' => $this->people['TutorA']->id, 'provider' => 'x', 'drafttext' => 'Draft',
+            'status' => 0, 'timecreated' => 1, 'timemodified' => 1,
+        ]);
+        $forms = [
+            [], ['savegrade' => 1, 'grade' => '30', 'feedback' => 'x'], ['reopen' => 1], ['setreference' => 1, 'makeref' => 1],
+            ['addannotation' => 1, 'annotationtarget' => 'map', 'commenttext' => 'x'], ['genai' => 1], ['runai' => 1],
+            ['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'x'],
+        ];
+        $tables = ['vimipad', 'vimipad_grade', 'vimipad_workspace', 'vimipad_snapshot', 'vimipad_annotation', 'vimipad_aifeedback'];
+        $everything = static fn(): array => array_map(static fn(string $table): array => $DB->get_records($table), $tables);
+        $before = $everything();
+        foreach ([1, 0] as $setting) {
+            $DB->set_field('vimipad', 'allowcrossgroupview', $setting);
+            $before[0] = $DB->get_records('vimipad');
+            foreach (['TutorB', 'Loner'] as $who) {
+                $this->setUser($this->people[$who]);
+                $list = $this->view(['tab' => 'grade']);
+                $this->assertStringContainsString(get_string('nosubmissions', 'mod_vimipad'), $list);
+                $this->assertStringNotContainsString('Group A', $list);
+                foreach ($forms as $form) {
+                    foreach ([false, true] as $post) {
+                        $page = ['id' => $this->instance->cmid, 'tab' => 'grade', 'snapshotid' => $snapshotid];
+                        $this->refused('error:notingroup', 'view.php', $page + $form, $post);
+                    }
+                }
+                $this->assertSame([], api\submissions::visible((int) $this->instance->cmid, (int) $this->people[$who]->id));
+            }
+            $this->assertEquals($before, $everything());
+            foreach (['TutorA', 'Teacher'] as $who) {
+                $this->setUser($this->people[$who]);
+                $this->assertStringContainsString('Group A', $this->view(['tab' => 'grade']));
+                $this->assertStringContainsString('Draft', $this->view(['tab' => 'grade', 'snapshotid' => $snapshotid]));
+                $this->assertCount(1, api\submissions::visible((int) $this->instance->cmid, (int) $this->people[$who]->id));
+            }
+        }
+        $this->setUser($this->people['TutorA']);
+        $this->act(['tab' => 'grade', 'snapshotid' => $snapshotid, 'savegrade' => 1, 'grade' => '30', 'feedback' => 'Fine']);
+        // Ada, Ben and Dora. The tutor belongs to the group as well, but learns nothing.
+        $this->assertSame(3, $DB->count_records('vimipad_grade', ['grade' => 30]));
+        // The form of a group map shows what was given before, so that saving again loses nothing.
+        $page = $this->view(['tab' => 'grade', 'snapshotid' => $snapshotid]);
+        $this->assertMatchesRegularExpression('~name="grade"[^>]*value="30(\.0+)?"~', $page);
+        $this->assertStringContainsString('>Fine</textarea>', $page);
+
+        // Without separate groups everybody who grades, grades everything.
+        set_coursemodule_groupmode($this->instance->cmid, VISIBLEGROUPS);
+        $this->setUser($this->people['TutorB']);
+        $this->assertStringContainsString('Group A', $this->view(['tab' => 'grade']));
+        $this->assertStringContainsString('Draft', $this->view(['tab' => 'grade', 'snapshotid' => $snapshotid]));
+    }
+
+    /**
+     * If a group is gone, its submission still says whose it was.
+     */
+    public function test_submission_of_a_deleted_group(): void {
+        $this->prepare_groups();
+        $this->hand_in_for_group('Cem');
+        groups_delete_group($this->groups['B']);
+        $list = $this->view(['tab' => 'grade']);
+        $this->assertStringContainsString(get_string('groupdeleted', 'mod_vimipad') . ': Cem X', $list);
+        delete_user($this->people['Cem']);
+        \mod_vimipad\local\submission_cohort::forget((int) $this->instance->id, [(int) $this->people['Cem']->id]);
+        $this->assertStringContainsString(get_string('groupdeleted', 'mod_vimipad') . '</td>', $this->view(['tab' => 'grade']));
+    }
+
+    /**
+     * Without points a teacher writes feedback, and it arrives.
+     */
+    public function test_feedback_without_points(): void {
+        global $DB;
+        foreach ([50, 0] as $max) {
+            $this->prepare(['grade' => $max]);
+            $this->map('Ada', true);
+            $page = ['tab' => 'grade', 'snapshotid' => $DB->get_field('vimipad_snapshot', 'MAX(id)', [])];
+            if ($max === 0) {
+                // A rubric from the time when there were points has no say any more.
+                $this->getDataGenerator()->get_plugin_generator('gradingform_rubric')
+                    ->get_test_rubric(\context_module::instance($this->instance->cmid), 'mod_vimipad', 'submissions');
+            }
+            $form = $this->view($page);
+            $this->assertSame($max > 0, str_contains($form, 'name="grade"'));
+            $this->assertStringContainsString('name="feedback"', $form);
+            $this->assertStringNotContainsString('advancedgrading', $form);
+            $this->act($page + ['savegrade' => 1, 'grade' => '', 'feedback' => 'Well <b>done</b>']);
+            $this->setUser($this->people['Ada']);
+            $feedback = $this->view(['tab' => 'feedback']);
+            $this->assertStringContainsString('Well', $feedback);
+            $this->assertStringContainsString('done', $feedback);
+            $this->assertStringNotContainsString(get_string('feedback:gradeheading', 'mod_vimipad'), $feedback);
+            $this->assertStringNotContainsString(get_string('feedback:none', 'mod_vimipad'), $feedback);
+            $item = \grade_item::fetch(['itemmodule' => 'vimipad', 'iteminstance' => $this->instance->id]);
+            if ($max > 0) {
+                $grade = \grade_grade::fetch(['itemid' => $item->id, 'userid' => $this->people['Ada']->id]);
+                $this->assertNull($grade->finalgrade);
+                $this->assertStringContainsString('Well', $grade->feedback);
+            }
+        }
+    }
+
+    /**
+     * Whoever agrees to hand in has the map before them that their consent is about. If
+     * somebody changed it since they last saw it, they see the changed one.
+     */
+    public function test_consent_shows_its_map(): void {
+        global $DB;
+        $this->prepare_groups(['requireallteamsubmit' => 1]);
+        $workspace = $this->map('Ada');
+        $this->give($workspace, 'A');
+        $shown = function (): array {
+            $page = $this->view(['tab' => 'journal']);
+            $this->assertStringContainsString("js_call_amd('mod_vimipad/revision', 'show'", str_replace(
+                ['amd.show(', "require(['mod_vimipad/revision'], function(amd) {amd.show("],
+                "js_call_amd('mod_vimipad/revision', 'show'",
+                implode("\n", $this->amd)
+            ));
+            $this->assertSame(1, preg_match('~data-vimipad-shownmap="([^"]*)"~', $page, $map));
+            $this->assertSame(1, preg_match('~<details class="vimipad-shown-outline.*?</details>~s', $page, $words));
+            $this->assertGreaterThan(0, preg_match('~name="statetoken" value="(\w+)"~', $page, $token));
+            return [json_decode(html_entity_decode($map[1]), true), $words[0], $token[1]];
+        };
+        $edit = fn(string $label) => (new \mod_vimipad\local\service\operation_service())->apply(
+            (int) $workspace->id,
+            (int) $DB->get_field('vimipad_workspace', 'currentrevision', ['id' => $workspace->id]),
+            'node_create',
+            ['type' => 'concept', 'label' => $label],
+            (int) $this->people['Ben']->id
+        );
+
+        // Ada has looked at the map. Ben adds something before she opens the page to agree.
+        $this->setUser($this->people['Ada']);
+        $this->assertStringContainsString('vimipad-editor-root', $this->view());
+        $edit('Added by Ben <i>');
+        [$map, $words, $token] = $shown();
+        $this->assertSame(['Concept' . self::EVIL, 'Added by Ben <i>'], array_column($map['nodes'], 'label'));
+        $this->assertStringContainsString('Added by Ben &lt;i&gt;', $words);
+        $current = fn(): array => consensus_service::shown_state(
+            $DB->get_record('vimipad', ['id' => $this->instance->id]),
+            $DB->get_record('vimipad_workspace', ['id' => $workspace->id])
+        );
+        $this->assertSame($current()['token'], $token);
+        $this->assertSame($current()['map']['nodes'], $map['nodes']);
+
+        // Another change after that is one she has not seen.
+        $edit('Later');
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'statetoken' => $token]);
+        $this->assertFalse(consensus_service::is_voting((int) $workspace->id));
+        [$map, , $token] = $shown();
+        $this->assertContains('Later', array_column($map['nodes'], 'label'));
+        $this->act(['tab' => 'journal', 'consensus' => 'start', 'statetoken' => $token]);
+        $this->assertTrue(consensus_service::is_voting((int) $workspace->id));
+
+        // The web service hands out both together, too.
+        $this->setUser($this->people['Dora']);
+        $status = external\get_consensus_status::execute((int) $this->instance->cmid, (int) $this->groups['A']->id);
+        [$map, , $token] = $shown();
+        $this->assertSame($token, $status['statetoken']);
+        $this->assertSame($map['nodes'], json_decode($status['mapjson'], true)['nodes']);
+    }
+
+    /**
+     * An address that a browser would run is no button, however it got into the database.
+     */
+    public function test_channel(): void {
+        global $DB;
+        $this->prepare(['channelurl' => 'https://chat.example/room']);
+        $this->assertStringContainsString('href="https://chat.example/room"', $this->view());
+        $DB->set_field('vimipad', 'channelurl', 'javascript:alert(1)', ['id' => $this->instance->id]);
+        $page = $this->view();
+        $this->assertStringNotContainsString('javascript:', $page);
+        $this->assertStringNotContainsString(get_string('channel:open', 'mod_vimipad'), $page);
     }
 }

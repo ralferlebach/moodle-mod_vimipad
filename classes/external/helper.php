@@ -78,7 +78,8 @@ class helper extends external_api {
         return new external_function_parameters(self::consensus_parameters()->keys + [
             'statetoken' => new external_value(
                 PARAM_ALPHANUM,
-                'What the user has seen: the statetoken that get_consensus_status returned with the map. '
+                'What the user has seen: the statetoken that get_consensus_status returned together with '
+                    . 'the mapjson that was shown. '
                     . 'The call fails if the map or the process has changed since'
             ),
         ]);
@@ -93,6 +94,10 @@ class helper extends external_api {
         return new external_single_structure([
             'state' => new external_value(PARAM_INT, 'Consensus state: 0 open, 1 voting, 2 submitted'),
             'statetoken' => new external_value(PARAM_ALPHANUM, 'Identity of the map and the process, for the next step'),
+            'mapjson' => new external_value(
+                PARAM_RAW,
+                'The map that the statetoken stands for, as JSON. Show it to the user before the next step'
+            ),
             'snapshotid' => new external_value(PARAM_INT, 'Snapshot id if just submitted, else 0'),
             'startedby' => new external_value(PARAM_INT, 'User id who started the process, or 0'),
             'timestarted' => new external_value(PARAM_INT, 'Unix time the process started, or 0'),
@@ -114,6 +119,7 @@ class helper extends external_api {
         return [
             'state' => (int) $status['state'],
             'statetoken' => $status['statetoken'],
+            'mapjson' => json_encode($status['map'], JSON_THROW_ON_ERROR),
             'snapshotid' => $snapshotid,
             'startedby' => (int) $status['startedby'],
             'timestarted' => (int) $status['timestarted'],

@@ -36,6 +36,9 @@ class push_service {
     /** @var int Publisher/subscriber token lifetime in seconds. */
     private const TOKEN_TTL = 3600;
 
+    /** @var string What the address for browsers has to look like, if there is one. */
+    public const ENDPOINT_PATTERN = '/^(https:\/\/\S+|http:\/\/(localhost|127\.0\.0\.1)([:\/]\S*)?)?$/';
+
     /**
      * Whether push is enabled and sufficiently configured to be usable.
      *
@@ -43,18 +46,33 @@ class push_service {
      */
     public static function is_enabled(): bool {
         return ((int) get_config('mod_vimipad', 'pushenabled') === 1)
-            && (string) get_config('mod_vimipad', 'pushendpoint') !== ''
+            && self::is_safe_endpoint((string) get_config('mod_vimipad', 'pushendpoint'))
             && (string) get_config('mod_vimipad', 'pushjwtkey') !== '';
+    }
+
+    /**
+     * Whether browsers may be sent to an address with their token.
+     *
+     * Without encryption the token could be read on the way. The computer that Moodle
+     * runs on is the exception, to try things out.
+     *
+     * @param string $url The address.
+     * @return bool
+     */
+    public static function is_safe_endpoint(string $url): bool {
+        return $url !== '' && preg_match(self::ENDPOINT_PATTERN, $url) === 1;
     }
 
     /**
      * The Mercure topic for a workspace.
      *
+     * It names the site, because several of them can share a hub and count their maps alike.
+     *
      * @param int $workspaceid The workspace id.
      * @return string
      */
     public static function topic(int $workspaceid): string {
-        return 'vimipad/workspace/' . $workspaceid;
+        return 'vimipad/' . substr(hash('sha256', get_site_identifier()), 0, 16) . '/workspace/' . $workspaceid;
     }
 
     /**

@@ -70,6 +70,8 @@ Moodle-Web-Service. Für den Regelbetrieb ist **nichts zusätzlich einzurichten*
   sie an; Positionen werden weich getweent, Presence/Locks über kurze Leases.
 - Das Intervall passt sich an: aktiv → `pollmin`, ruhig → bis `pollmax`
   (wenn `polladaptive` an).
+- In einem verdeckten Browser-Tab ruht die Abfrage, solange dort niemand gerade etwas
+  bearbeitet. Beim Zurückkehren wird sofort nachgeholt.
 
 **Optionaler Echtzeit-Push über Mercure (SSE) ✅.** Für niedrige Latenz kann ein
 **Mercure-Hub** angebunden werden: bei aktiviertem Push publiziert der Server nach
@@ -140,6 +142,13 @@ sudo systemctl enable --now mercure
 | `pushpublishurl` | optional: interne **Publish**-URL (z. B. `http://127.0.0.1:PORT/.well-known/mercure`); leer → nutzt `pushendpoint` |
 | `pushjwtkey` | dasselbe Geheimnis wie die JWT-Keys des Hubs |
 
+`pushendpoint` muss mit `https://` beginnen, weil der Browser dorthin ein Token schickt; nur
+auf demselben Rechner (`localhost`, `127.0.0.1`) geht `http://`. Steht dort etwas anderes,
+bleibt Push aus, und der Editor fragt im Intervall ab. Moodle legt das Geheimnis lesbar in
+seiner Konfiguration ab, wie andere Passwörter für Dienste. Das Thema einer Map enthält eine
+Kennung der Moodle-Instanz (`vimipad/<Kennung>/workspace/<Nummer>`), sodass sich zwei
+Instanzen einen Hub teilen können.
+
 Moodle sperrt von sich aus Anfragen an interne Adressen und an andere Ports als 80 und
 443 (*Website-Administration → Sicherheit → HTTP-Sicherheit*). Liegt die Publish-URL
 dort, zum Beispiel auf `127.0.0.1`, müssen Adresse und Port freigegeben sein.
@@ -202,6 +211,21 @@ Auswahl, beim Ansehen, beim Export, in der Liste der Abgaben und beim Bewerten. 
 ohne Gruppe erreicht sie nicht. Das Formular setzt den Gruppenmodus bei Einzelarbeit auf
 „Keine Gruppen“; getrennte Gruppen entstehen dort durch eine Änderung auf der Kursseite
 oder durch einen Gruppenmodus, den der Kurs vorschreibt.
+
+#### Abgaben von Gruppen bei getrennten Gruppen
+
+Dasselbe gilt für die Abgaben gemeinsamer Maps. Wer bewertet und keinen Zugriff auf alle
+Gruppen hat, sieht und bewertet nur, was die eigenen Gruppen abgegeben haben. Die Bewertung
+bekommen die Mitglieder, für die abgegeben wurde, auch wenn jemand die Gruppe inzwischen
+verlassen hat. Eine Abgabe, deren Gruppe gelöscht wurde, erscheint für alle mit Zugriff auf
+alle Gruppen als „Gelöschte Gruppe“ mit den Namen der damaligen Mitglieder.
+
+#### Termine und Zurücksetzen
+
+Abgabetermin und letzter Abgabetermin stehen im Kalender und auf dem Dashboard, solange noch
+etwas abzugeben ist. Beim Zurücksetzen eines Kurses lassen sich alle Maps löschen, nur die
+Abgaben oder nur die Peer-Reviews. Einstellungen, Musterlösung und Rubrik bleiben. Mit dem
+neuen Kursbeginn verschieben sich die Termine, auch beim Wiederherstellen einer Sicherung.
 
 ---
 
@@ -280,11 +304,15 @@ Container gerät. Auch eine andere Diagrammform der Aktivität nimmt Zustimmunge
 Wer die Seite vorher geöffnet hat und dann starten, zustimmen oder abbrechen will, bekommt
 eine Meldung und sieht zuerst den neuen Stand. Webservices schicken dafür den Wert
 `statetoken` mit, den `get_consensus_status` liefert; ohne ihn gibt es keine Zustimmung.
-Eine abgegebene Map lässt sich auch nicht mehr verschieben.
+Eine abgegebene Map lässt sich auch nicht mehr verschieben. Das Journal zeigt dazu die Map,
+um die es geht, als Zeichnung und in Worten. Wer im Editor noch einen älteren Stand vor Augen
+hatte, sieht dort den aktuellen und stimmt diesem zu, keinem anderen.
 
 **Punkte:** Punkte müssen eine Zahl zwischen 0 und dem Höchstwert sein. Ein leeres Feld
 heißt „keine Bewertung“ und ist etwas anderes als 0. Alles andere wird mit einer Meldung
-abgelehnt, und nichts ändert sich.
+abgelehnt, und nichts ändert sich. Feedback ohne Punkte ist möglich und erreicht die
+Lernenden. Bei einer gemeinsamen Map bekommen nur Mitglieder eine Bewertung, die abgeben
+dürfen; wer eine Gruppe nur betreut, bekommt keine.
 
 **Gesperrte Elemente (Vorlagen):** Lehrende können Elemente sperren, zum Beispiel in
 einer vorgegebenen Map. Lernende können gesperrte Elemente nicht ändern und die Sperre
@@ -351,6 +379,9 @@ Ebenen-Modell auf Snapshots (kein eigenes Modul):
 3. Gutachtende vergeben je Snapshot **Score + Kommentar** (Status *submitted*).
 4. Lehrende sehen das **Aggregat** (Anzahl, Mittelwert, Median, offene Reviews)
    im Peer-Review-Panel und beziehen es in die Note ein.
+
+Bei getrennten Gruppen begutachten sich nur Mitglieder derselben Gruppe. Früher über Gruppen
+hinweg zugeteilte Reviews lassen sich dann nicht mehr öffnen; einfach neu zuteilen.
 
 > 🔭 Der Vollausbau (5-Phasen-Modell Einrichtung→Bearbeitung→Begutachtung→
 > Bewertung→geschlossen, Kalibrierung, Gewichtung) ist als Premium-Subplugin

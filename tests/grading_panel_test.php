@@ -51,8 +51,7 @@ final class grading_panel_test extends \advanced_testcase {
     private \stdClass $workspace;
 
     protected function tearDown(): void {
-        unset($_SERVER['REQUEST_METHOD']);
-        $_POST = [];
+        [$_GET, $_POST] = [[], []];
         // The panel keeps the advanced grading form of a request in the class.
         foreach (['advancedform', 'advancedcached'] as $name) {
             $property = new \ReflectionProperty(grading_panel::class, $name);
@@ -110,8 +109,8 @@ final class grading_panel_test extends \advanced_testcase {
      */
     private function send(array $fields, string $method = 'POST', bool $sesskey = true): bool {
         global $DB;
-        $_SERVER['REQUEST_METHOD'] = $method;
-        $_POST = $fields + ['sesskey' => $sesskey ? sesskey() : 'wrong'];
+        $fields += ['sesskey' => $sesskey ? sesskey() : 'wrong'];
+        [$_GET, $_POST] = $method === 'POST' ? [[], $fields] : [$fields, []];
         $instance = $DB->get_record('vimipad', ['id' => $this->instance->id]);
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $this->workspace->id]);
         [, $cm] = get_course_and_cm_from_cmid($this->instance->cmid, 'vimipad');
@@ -371,7 +370,6 @@ final class grading_panel_test extends \advanced_testcase {
      * @return string
      */
     private function page_with_ai_score(): string {
-        $_SERVER['REQUEST_METHOD'] = 'POST';
         $_POST = ['runai' => 1, 'sesskey' => sesskey()];
         return $this->page();
     }
@@ -423,12 +421,10 @@ final class grading_panel_test extends \advanced_testcase {
         $this->ai('SCORE: 50', 0);
         $this->assertStringContainsString('name="runai"', $this->page());
 
-        $_GET = $_POST = ['runai' => 1, 'sesskey' => sesskey()];
-        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_GET = ['runai' => 1, 'sesskey' => sesskey()];
         $this->assertStringNotContainsString('50%', $this->page());
-        $_SERVER['REQUEST_METHOD'] = 'POST';
         $_GET = [];
-        $_POST['sesskey'] = 'wrong';
+        $_POST = ['runai' => 1, 'sesskey' => 'wrong'];
         try {
             $this->assertStringNotContainsString('50%', $this->page());
         } catch (\moodle_exception $e) {

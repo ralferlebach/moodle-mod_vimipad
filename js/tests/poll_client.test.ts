@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
+import {ApiClient} from '../src/api/service';
 import {PollClient} from '../src/collab/poll_client';
 import {PollResult} from '../src/types';
 
@@ -182,5 +183,96 @@ describe('PollClient', () => {
         });
         await expect(client.pollOnce()).resolves.toBeUndefined();
         expect(errored).toBe(true);
+    });
+
+    describe('while the person is moving things', () => {
+        const adaptive = {min: 1000, max: 10000, base: 1000, adaptive: true};
+        const old = JSON.stringify({v: 1, pos: {}, size: {n1: {w: 167, h: 98}}});
+
+        /** An API whose requests are answered by hand. */
+        const byHand = (): {api: ApiClient; answer: Record<string, (value?: unknown) => void>; calls: Record<string, unknown>[]} => {
+            const answer: Record<string, (value?: unknown) => void> = {};
+            const calls: Record<string, unknown>[] = [];
+            const api = new ApiClient((method, args) => new Promise(resolve => {
+                calls.push({method, ...args});
+                answer[method.replace('mod_vimipad_', '')] = resolve;
+            }), 1);
+            return {api, answer, calls};
+        };
+
+        test.each([
+            ['saved while the question was on its way', async(save: () => Promise<void>, poll: () => Promise<void>, answer: Record<string, (value?: unknown) => void>) => {
+                const polled = poll();
+                const saved = save();
+                answer.save_layout();
+                await saved;
+                return polled;
+            }],
+            ['asked while the layout was being saved', async(save: () => Promise<void>, poll: () => Promise<void>, answer: Record<string, (value?: unknown) => void>) => {
+                const saved = save();
+                const polled = poll();
+                answer.save_layout();
+                await saved;
+                return polled;
+            }],
+            ['answered before the layout is saved', async(save: () => Promise<void>, poll: () => Promise<void>) => {
+                const polled = poll();
+                void save();
+                return polled;
+            }],
+        ])('an old layout does not undo it: %s', async(_, order) => {
+            const {api, answer, calls} = byHand();
+            const seen: string[] = [];
+            const client = api.createPollClient(2, adaptive, {onLayout: json => seen.push(json)});
+            const polled = order(() => api.saveLayout(2, '{}'), () => client.pollOnce(), answer);
+            answer.poll_changes(result({layoutjson: old, layouttime: 5}));
+            await polled;
+            expect(seen).toEqual([]);
+
+            // The next answer counts again, and it is asked for from the start.
+            answer.save_layout();
+            await Promise.resolve();
+            await Promise.resolve();
+            const next = client.pollOnce();
+            expect(calls[calls.length - 1]).toMatchObject({layoutsince: 0});
+            answer.poll_changes(result({layoutjson: old, layouttime: 6}));
+            await next;
+            expect(seen).toEqual([old]);
+        });
+
+        test('a layout that could not be saved counts as well', async() => {
+            const api = new ApiClient(() => Promise.reject(new Error('offline')), 1);
+            await expect(api.saveLayout(2, '{}')).rejects.toThrow('offline');
+            expect(api.layoutMark()).toBe(1);
+        });
+    });
+
+    describe('behind another tab', () => {
+        test('it does not ask, and asks at once when it is seen again', async() => {
+            const transport = jest.fn(async() => result());
+            const timers: Array<() => void> = [];
+            const cancel = jest.fn();
+            let hidden = true;
+            const client = new PollClient({
+                cmid: 1, workspaceid: 2, transport,
+                adaptive: {min: 1000, max: 10000, base: 1500, adaptive: true},
+                paused: () => hidden, schedule: fn => timers.push(fn), cancel,
+            });
+            client.start();
+            timers[0]();
+            expect(transport).not.toHaveBeenCalled();
+            expect(client.getInterval()).toBe(10000);
+
+            hidden = false;
+            client.wake();
+            expect(cancel).toHaveBeenCalledWith(2);
+            expect(transport).toHaveBeenCalledTimes(1);
+            // The request is under way: waking it again asks for nothing.
+            client.wake();
+            expect(transport).toHaveBeenCalledTimes(1);
+            await new Promise(process.nextTick);
+            expect(timers).toHaveLength(3);
+            client.stop();
+        });
     });
 });

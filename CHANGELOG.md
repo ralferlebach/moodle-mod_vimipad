@@ -8,6 +8,48 @@
 
 
 
+## 1.1.0-dev, build 2026122502
+
+### Security
+- With separate groups, whoever grades without access to all groups reaches the
+  submissions of their own groups only, for group maps as well: in the list, on the page
+  for grading, when grading and when returning a submission.
+- With separate groups, peer reviews stay within a group. Reviews given out across groups
+  earlier can no longer be opened.
+- The page of a joint submission shows the map that is agreed to, drawn and in words.
+  Whoever has looked at an older state in the editor sees there what has become of it.
+- The push service has to be reached by https, except on the same machine. An address
+  with http switches push off, and the editor polls. The topics name the site, so that
+  two sites can share a hub.
+
+### Added
+- Closing dates appear in the calendar and on the dashboard, and move with a course that
+  is restored or reset with another start date.
+- Resetting a course offers to delete the maps, the submissions or the peer reviews.
+- mod_vimipad\api\submissions says which submissions somebody may see, and
+  mod_vimipad\api\workspaces says which maps still exist.
+
+### Changed
+- Feedback without points reaches the learners and the gradebook. (An activity can be
+  without a grade, too.)
+- In a group map, only members who may submit get a grade. Tutors in the group do not.
+- Settings from a backup or a web service are held to what the form offers.
+- An editor in a hidden browser tab does not ask for changes, unless somebody is editing
+  there. It catches up when the tab is shown.
+- A request that gets no answer within a minute ends with a message.
+- The description of the activity is no longer shown twice.
+
+### Fixed
+- An answer of the server that was on its way while somebody resized or moved an element
+  could put the old size or place back on the screen.
+- Grading a group again came with empty fields and could delete the points by saving.
+- The privacy export and deletion cover the members a map was submitted for, and what is
+  filled in in a rubric or marking guide.
+- Submissions of a deleted group are listed with the names of its members.
+
+### Build and tests
+- The story on revisions can be repeated in the same activity.
+
 ## 1.1.0-dev, build 2026122501
 
 ### Security

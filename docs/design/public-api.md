@@ -54,12 +54,29 @@ danach `map::current_value()` auf.
   `revision`, `timemodified`, `profile`), legt aber nie eine an.
 - `workspaces::can_view(int $workspaceid, int $userid): bool`
   ist genau dann wahr, wenn `viewable()` die Map aufführt.
+- `workspaces::existing(int $cmid, int[] $ids): int[]`
+  sagt, welche der genannten Maps es noch gibt, ohne Rücksicht auf Rechte. Damit
+  entscheidet ein anderes Plugin, was es von sich aus löscht.
 
 Maps von Gruppen außerhalb der Gruppierung der Aktivität sind geschlossen, hier wie
 in der Aktivität selbst und auch für ihre Mitglieder. Sie bleiben gespeichert und
 öffnen sich wieder, sobald die Gruppe wieder teilnimmt.
 Das Bewertungsrecht allein öffnet keine aktuelle Map einer fremden Gruppe; bewertet
 wird der eingereichte Stand.
+
+### `\mod_vimipad\api\submissions`
+
+Dieselbe Frage für Abgaben. Wer Abgaben anderswo zeigt, fragt hier und baut keine
+eigene Regel, damit eine Map nicht an einer Stelle verborgen und an der anderen offen ist.
+
+- `submissions::visible(int $cmid, int $userid, int $limit = 0): stdClass[]`
+  liefert die Abgaben, die jemand sehen darf (`id`, `userid`, `groupid`, `mapjson`), bei
+  einem Limit die neuesten.
+- `submissions::existing(int $cmid, int[] $ids, ?int $userid): int[]`
+  sagt, welche der genannten Abgaben es aus Sicht dieser Person noch gibt. Eine Abgabe, die
+  durch eine neuere ersetzt wurde, ist für alle fort, die die neuere sehen dürfen.
+- `submissions::reference(int $cmid, int $userid): ?string` liefert die Musterlösung, wenn
+  die Person bewerten darf, sonst `null`; `submissions::has_reference(int $cmid): bool`.
 
 ### `\mod_vimipad\api\score`
 

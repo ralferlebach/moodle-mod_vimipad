@@ -115,12 +115,6 @@ parameters:
 			path: ../../classes/local/service/ai_feedback_service.php
 
 		-
-			message: '#^Parameter \#2 \$fields of function groups_get_members expects int, string given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../classes/local/service/grading_service.php
-
-		-
 			message: '#^Variable \$result might not be defined\.$#'
 			identifier: variable.undefined
 			count: 1

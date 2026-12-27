@@ -30,6 +30,7 @@ import React from 'react';
 import {createRoot, Root} from 'react-dom/client';
 import {act} from 'react';
 import {ApiClient} from '../src/api/service';
+import {LockClient} from '../src/collab/lock_client';
 import {useCollaboration} from '../src/collab/use_collaboration';
 
 (globalThis as unknown as {IS_REACT_ACT_ENVIRONMENT: boolean}).IS_REACT_ACT_ENVIRONMENT = true;
@@ -85,5 +86,55 @@ describe('useCollaboration base revision', () => {
         // BEFORE the loop starts — so the first fetch asks only for newer ops.
         expect(setRevisionArg).toBe(42);
         expect(calls).toEqual(['setRevision', 'start']);
+    });
+
+    test('behind another tab only somebody who holds an element keeps asking', () => {
+        let paused: () => boolean = () => { throw new Error('not given'); };
+        let holding = false;
+        const poll = {
+            setRevision: jest.fn(), start: jest.fn(), stop: jest.fn(), pollOnce: jest.fn(async() => undefined), wake: jest.fn(),
+        };
+        const api = {
+            createPollClient: (_id: number, _adaptive: unknown, handlers: {paused: () => boolean}): unknown => {
+                paused = handlers.paused;
+                return poll;
+            },
+            createLockClient: (): unknown => ({heartbeat: jest.fn(), holdsAny: () => holding}),
+        } as unknown as ApiClient;
+        const Harness = (): React.ReactElement => {
+            useCollaboration(api, 7, 1, undefined, () => undefined, undefined, undefined, undefined, 1);
+            return React.createElement('div');
+        };
+        const state = jest.spyOn(document, 'visibilityState', 'get');
+        const show = (value: DocumentVisibilityState): void => {
+            state.mockReturnValue(value);
+            document.dispatchEvent(new Event('visibilitychange'));
+        };
+        act(() => { root.render(React.createElement(Harness)); });
+
+        show('hidden');
+        expect(paused()).toBe(true);
+        expect(poll.wake).not.toHaveBeenCalled();
+        holding = true;
+        expect(paused()).toBe(false);
+        holding = false;
+        show('visible');
+        expect(paused()).toBe(false);
+        expect(poll.wake).toHaveBeenCalledTimes(1);
+
+        // A page that is gone listens to nothing any more.
+        act(() => { root.render(null); });
+        show('visible');
+        expect(poll.wake).toHaveBeenCalledTimes(1);
+        state.mockRestore();
+    });
+
+    test('LockClient knows whether it holds anything', async() => {
+        const client = new LockClient({cmid: 1, workspaceid: 2, transport: async() => ({acquired: true, userid: 1, timeexpires: 9})});
+        expect(client.holdsAny()).toBe(false);
+        await client.acquire('node', 'n1');
+        expect(client.holdsAny()).toBe(true);
+        await client.release('node', 'n1');
+        expect(client.holdsAny()).toBe(false);
     });
 });

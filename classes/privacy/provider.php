@@ -24,6 +24,7 @@ use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
 use context;
 use context_module;
+use mod_vimipad\local\submission_cohort;
 
 /**
  * Privacy provider for mod_vimipad.
@@ -74,6 +75,7 @@ class provider implements
 
         $collection->add_database_table('vimipad_snapshot', [
             'submittedby' => 'privacy:metadata:vimipad_snapshot:submittedby',
+            'cohortjson' => 'privacy:metadata:vimipad_snapshot:cohortjson',
             'timecreated' => 'privacy:metadata:timecreated',
         ], 'privacy:metadata:vimipad_snapshot');
 
@@ -135,6 +137,8 @@ class provider implements
             [],
             'privacy:metadata:core_ai'
         );
+
+        $collection->add_subsystem_link('core_grading', [], 'privacy:metadata:core_grading');
 
         // When an administrator configures a push endpoint, the server tells
         // that hub which workspace changed and to which revision. The payload
@@ -217,6 +221,9 @@ class provider implements
         );
         // Snapshots submitted.
         $contextlist->add_from_sql($base . $snap . "WHERE s.submittedby = :u", $mod + ['u' => $userid]);
+        // Submissions handed in for the user, by whomever.
+        [$includes, $params] = submission_cohort::includes_sql($userid);
+        $contextlist->add_from_sql($base . $snap . "WHERE $includes", $mod + $params);
         // Annotations authored.
         $contextlist->add_from_sql(
             $base . $snap . "JOIN {vimipad_annotation} a ON a.snapshotid = s.id WHERE a.userid = :u",
@@ -253,6 +260,8 @@ class provider implements
      * @return void
      */
     public static function get_users_in_context(userlist $userlist): void {
+        global $DB;
+
         $context = $userlist->get_context();
         if (!$context instanceof context_module) {
             return;
@@ -297,6 +306,9 @@ class provider implements
             JOIN {vimipad_submissionintent} si ON si.workspaceid = ws.id WHERE cm.id = :cmid", $params);
         $userlist->add_from_sql('submittedby', "SELECT s.submittedby $snap
             WHERE cm.id = :cmid AND s.submittedby IS NOT NULL", $params);
+        foreach ($DB->get_fieldset_sql("SELECT s.cohortjson $snap WHERE cm.id = :cmid", $params) as $cohort) {
+            $userlist->add_users(submission_cohort::members($cohort) ?? []);
+        }
         $userlist->add_from_sql('userid', "SELECT a.userid $snap
             JOIN {vimipad_annotation} a ON a.snapshotid = s.id WHERE cm.id = :cmid", $params);
         $userlist->add_from_sql('graderid', "SELECT af.graderid $snap
@@ -397,6 +409,22 @@ class provider implements
                 );
             }
 
+            // What was filled in in a rubric or guide about submissions the user has a part in.
+            $graded = array_keys($DB->get_records_select(
+                'vimipad_snapshot',
+                'workspaceid IN (SELECT id FROM {vimipad_workspace} WHERE vimipadid = :vid AND userid = :userid)',
+                ['vid' => $cm->instance, 'userid' => $userid],
+                '',
+                'id'
+            ) + submission_cohort::of_user((int) $cm->instance, (int) $userid));
+            foreach ($graded as $snapshotid) {
+                \core_grading\privacy\provider::export_item_data(
+                    $context,
+                    (int) $snapshotid,
+                    [get_string('privacy:path:grades', 'mod_vimipad'), (string) $snapshotid]
+                );
+            }
+
             // Grades the user received in this activity.
             $grades = $DB->get_records('vimipad_grade', ['vimipadid' => $cm->instance, 'userid' => $userid]);
             if ($grades) {
@@ -474,6 +502,7 @@ class provider implements
                   WHERE ws.vimipadid = :vid AND s.submittedby = :u",
                 ['vid' => $vid, 'u' => $userid]
             );
+            $handedinfor = submission_cohort::of_user((int) $vid, (int) $userid);
             $layouts = $DB->get_records_sql(
                 "SELECT l.id, l.profile, l.timemodified
                    FROM {vimipad_layout} l
@@ -495,7 +524,7 @@ class provider implements
                   WHERE ws.vimipadid = :vid AND si.userid = :u",
                 ['vid' => $vid, 'u' => $userid]
             );
-            if ($ops || $snapshots || $layouts || $locks || $intents) {
+            if ($ops || $snapshots || $handedinfor || $layouts || $locks || $intents) {
                 writer::with_context($context)->export_data(
                     [get_string('privacy:path:involvement', 'mod_vimipad')],
                     (object) [
@@ -505,6 +534,9 @@ class provider implements
                         'submittedsnapshots' => array_values(array_map(static function ($s) {
                             return ['revision' => $s->revision, 'timecreated' => $s->timecreated];
                         }, $snapshots)),
+                        'submissionsforme' => array_values(array_map(static function ($s) {
+                            return ['revision' => $s->revision, 'timecreated' => $s->timecreated];
+                        }, $handedinfor)),
                         'layoutedits' => array_values(array_map(static function ($l) {
                             return ['profile' => $l->profile, 'timemodified' => $l->timemodified];
                         }, $layouts)),
@@ -740,6 +772,8 @@ class provider implements
      */
     private static function anonymise_shared_contributions(int $vimipadid, int $userid): void {
         global $DB;
+
+        submission_cohort::forget($vimipadid, [$userid]);
 
         // The user acted as grader on grades belonging to others: keep the grade
         // but drop the grader identity. (Grades the user received are deleted in

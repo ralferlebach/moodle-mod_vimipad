@@ -496,5 +496,14 @@ function xmldb_vimipad_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026122300, 'vimipad');
     }
 
+    if ($oldversion < 2026122502) {
+        // The dates of the activities appear in the calendar from now on. A task adds those
+        // of the activities that exist already.
+        $refreshtask = new \core\task\refresh_mod_calendar_events_task();
+        $refreshtask->set_custom_data(['plugins' => ['vimipad']]);
+        \core\task\manager::queue_adhoc_task($refreshtask, true);
+        upgrade_mod_savepoint(true, 2026122502, 'vimipad');
+    }
+
     return true;
 }

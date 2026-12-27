@@ -127,7 +127,7 @@ export function RelationListView(props: Props): React.ReactElement {
                     {state.nodes.map(n => (
                         <li
                             key={n.stableid}
-                            className="list-inline-item badge badge-secondary"
+                            className="list-inline-item badge bg-secondary text-dark"
                             draggable={!disabled}
                             onDragStart={e => e.dataTransfer.setData(DND_MIME, n.stableid)}
                         >
@@ -144,7 +144,7 @@ export function RelationListView(props: Props): React.ReactElement {
                         <th scope="col">{t('editor:subject')}</th>
                         <th scope="col">{t('editor:relation')}</th>
                         <th scope="col">{t('editor:object')}</th>
-                        <th scope="col"><span className="sr-only">{t('editor:actions')}</span></th>
+                        <th scope="col"><span className="vimipad-sr-only">{t('editor:actions')}</span></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -229,15 +229,15 @@ export function RelationListView(props: Props): React.ReactElement {
                                 </td>
                                 {!relSkip && (
                                 <td
-                                    className="text-right vimipad-relation-actions"
+                                    className="text-end vimipad-relation-actions"
                                     rowSpan={relSpan ? 2 : undefined}
                                 >
                                     {anyLocked && (
-                                        <Icon name={FA.lock} title={lockTitle} className="text-muted mr-1" />
+                                        <Icon name={FA.lock} title={lockTitle} className="text-muted me-1" />
                                     )}
                                     {showTypes && !relSkip && (
                                         <select
-                                            className="custom-select custom-select-sm mr-1 vimipad-reltype-select"
+                                            className="form-select form-select-sm custom-select custom-select-sm me-1 vimipad-reltype-select"
                                             style={{width: 'auto', display: 'inline-block'}}
                                             disabled={disabled || moveLocked}
                                             title={t('editor:relationtype')}
@@ -253,7 +253,7 @@ export function RelationListView(props: Props): React.ReactElement {
                                     {isEd ? (
                                         <button
                                             type="button"
-                                            className="btn btn-sm btn-success mr-1"
+                                            className="btn btn-sm btn-success me-1"
                                             disabled={disabled}
                                             title={t('editor:confirm')}
                                             aria-label={t('editor:confirm')}
@@ -264,7 +264,7 @@ export function RelationListView(props: Props): React.ReactElement {
                                     ) : (
                                         <button
                                             type="button"
-                                            className="btn btn-sm btn-outline-secondary mr-1"
+                                            className="btn btn-sm btn-outline-secondary me-1"
                                             disabled={disabled || textLocked}
                                             title={textLocked ? lockTitle : t('editor:reledit')}
                                             aria-label={t('editor:reledit')}
@@ -275,7 +275,7 @@ export function RelationListView(props: Props): React.ReactElement {
                                     )}
                                     <button
                                         type="button"
-                                        className="btn btn-sm btn-outline-secondary mr-1"
+                                        className="btn btn-sm btn-outline-secondary me-1"
                                         disabled={disabled || moveLocked}
                                         title={moveLocked ? lockTitle : t('editor:reverse')}
                                         aria-label={t('editor:reverse')}

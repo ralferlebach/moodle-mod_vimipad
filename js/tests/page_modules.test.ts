@@ -27,7 +27,7 @@ const strings = jest.fn();
 const ajax = jest.fn();
 const exception = jest.fn();
 jest.mock('core/str', () => ({get_strings: (requests: unknown) => strings(requests)}), {virtual: true});
-jest.mock('core/ajax', () => ({call: (requests: unknown) => ajax(requests)}), {virtual: true});
+jest.mock('core/ajax', () => ({call: (...all: unknown[]) => ajax(...all)}), {virtual: true});
 jest.mock('core/notification', () => ({__esModule: true, default: {exception: (e: Error) => exception(e)}}), {virtual: true});
 
 // @ts-expect-error The AMD sources have no type declarations.
@@ -87,7 +87,7 @@ describe('the editor on a page', () => {
         expect(options.getString('editor:undo')).toBe('<editor:undo>');
         expect(options.getString('editor:unknown')).toBeUndefined();
         await expect(options.callService('mod_vimipad_x', {a: 1})).resolves.toBe('answer');
-        expect(ajax).toHaveBeenCalledWith([{methodname: 'mod_vimipad_x', args: {a: 1}}]);
+        expect(ajax).toHaveBeenCalledWith([{methodname: 'mod_vimipad_x', args: {a: 1}}], true, true, false, 60000);
     });
 
     test('what the page asks for', async() => {
@@ -168,6 +168,30 @@ describe('the revisions in the journal', () => {
         serve({mount});
         await revision.init(7);
         expect(exception.mock.calls[0][0].message).toContain('did not expose mountRevision()');
+    });
+});
+
+describe('the map that somebody is about to agree to', () => {
+    const mountValue = jest.fn();
+    beforeEach(() => {
+        document.body.innerHTML = '<div data-vimipad-shownmap=\'{"nodes":[]}\' data-formconfig=\'{"profile":"flowchart"}\'></div>';
+    });
+
+    test('is the one in the page, to look at only', async() => {
+        serve({mountValue});
+        await revision.show();
+        const [place, options] = mountValue.mock.calls[0];
+        expect(place).toBe(document.querySelector('[data-vimipad-shownmap]'));
+        expect(options).toMatchObject({value: '{"nodes":[]}', profile: 'flowchart', formconfig: {profile: 'flowchart'}, readonly: true});
+        expect(options.onChange('{}')).toBeUndefined();
+        expect([options.getString('editor:undo'), options.getString('other')]).toEqual(['<editor:undo>', 'other']);
+        expect(ajax).not.toHaveBeenCalled();
+    });
+
+    test('an old bundle is reported', async() => {
+        serve({mount});
+        await revision.show();
+        expect(exception.mock.calls[0][0].message).toContain('did not expose mountValue()');
     });
 });
 

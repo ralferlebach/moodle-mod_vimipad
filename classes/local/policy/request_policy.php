@@ -21,11 +21,10 @@ namespace mod_vimipad\local\policy;
  *
  * Every state-changing handler in view.php and the output panels is reached
  * from a POST form and guarded by sesskey. This policy adds the second half of
- * that contract: the request method itself must be POST, so a mutation can
+ * that contract: the request must send a form (POST), so a mutation can
  * never be triggered by a plain GET — browser prefetch, history replay, a
  * pasted URL or an embedded image tag must all be inert. Keeping the check in
- * one place means the handlers cannot drift apart, and it can be unit tested
- * without a web request.
+ * one place means the handlers cannot drift apart.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
@@ -35,15 +34,9 @@ class request_policy {
     /**
      * Whether the current request may perform a state change.
      *
-     * @param string|null $method Request method to evaluate; defaults to the
-     *                            current request's method. Passing it
-     *                            explicitly keeps this unit testable.
-     * @return bool True when the request is a POST.
+     * @return bool True when a form was sent.
      */
-    public static function is_mutating_request(?string $method = null): bool {
-        if ($method === null) {
-            $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-        }
-        return strtoupper(trim($method)) === 'POST';
+    public static function is_mutating_request(): bool {
+        return data_submitted() !== false;
     }
 }

@@ -1040,7 +1040,7 @@ export function EditorApp(props: Props): React.ReactElement {
         <fieldset disabled={disabled} className="vimipad-control">
             <legend className="h6">{t('editor:addnode')}</legend>
             <div className="vimipad-control-line">
-                <label className="sr-only" htmlFor="vimipad-node-label">{t('editor:nodelabel')}</label>
+                <label className="vimipad-sr-only" htmlFor="vimipad-node-label">{t('editor:nodelabel')}</label>
                 <input
                     id="vimipad-node-label"
                     type="text"
@@ -1060,7 +1060,7 @@ export function EditorApp(props: Props): React.ReactElement {
         <fieldset disabled={disabled || state.nodes.length < 2} className="vimipad-control">
             <legend className="h6">{t('editor:addrelation')}</legend>
             <div className="vimipad-control-line">
-                <label className="sr-only" htmlFor="vimipad-rel-source">{t('editor:subject')}</label>
+                <label className="vimipad-sr-only" htmlFor="vimipad-rel-source">{t('editor:subject')}</label>
                 <select
                     id="vimipad-rel-source"
                     className="form-control"
@@ -1077,7 +1077,7 @@ export function EditorApp(props: Props): React.ReactElement {
                     placeholder={t('editor:relation')}
                     onChange={e => setRelLabel(e.target.value)}
                 />
-                <label className="sr-only" htmlFor="vimipad-rel-target">{t('editor:object')}</label>
+                <label className="vimipad-sr-only" htmlFor="vimipad-rel-target">{t('editor:object')}</label>
                 <select
                     id="vimipad-rel-target"
                     className="form-control"

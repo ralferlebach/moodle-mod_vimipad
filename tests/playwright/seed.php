@@ -340,8 +340,8 @@ function vimipad_seed_group_map(int $vimipadid, int $groupid, string $label): vo
     );
 }
 
-// Two group activities: one for looking after groups, one for importing into all
-// of them. Student A belongs to group A; nobody else is in a group.
+// Three group activities: one for looking after groups, one for importing into all
+// of them, one for handing in together. Student A belongs to group A; nobody else is in a group.
 $groups = [];
 foreach (['A', 'B', 'C'] as $name) {
     $groups[$name] = (int) groups_create_group((object) ['courseid' => $course->id, 'name' => 'Group ' . $name]);
@@ -349,10 +349,11 @@ foreach (['A', 'B', 'C'] as $name) {
 groups_add_member($groups['A'], $usera->id);
 
 $grouppaths = [];
-foreach (['support' => 'Group map', 'import' => 'Group template'] as $key => $name) {
+foreach (['support' => 'Group map', 'import' => 'Group template', 'consent' => 'Joint map'] as $key => $name) {
     $groupinfo = clone $moduleinfo;
     $groupinfo->name = $name;
-    $groupinfo->intro = 'Group fixture';
+    $groupinfo->intro = $key === 'consent' ? 'Consent fixture' : 'Group fixture';
+    $groupinfo->requireallteamsubmit = (int) ($key === 'consent');
     $groupinfo->collaborationmode = 1;
     $groupinfo->groupmode = SEPARATEGROUPS;
     $groupcreated = add_moduleinfo($groupinfo, $course);
@@ -392,6 +393,7 @@ echo "export VIMIPAD_STOCKFLOW_PATH='{$stockflowpath}'\n";
 echo "export VIMIPAD_GRADED_PATH='{$gradedpath}'\n";
 echo "export VIMIPAD_GROUP_PATH='{$grouppaths['support']}'\n";
 echo "export VIMIPAD_GROUPIMPORT_PATH='{$grouppaths['import']}'\n";
+echo "export VIMIPAD_CONSENT_PATH='{$grouppaths['consent']}'\n";
 echo "export VIMIPAD_GROUP_A='{$groups['A']}'\n";
 echo "export VIMIPAD_GROUP_B='{$groups['B']}'\n";
 echo "export VIMIPAD_GROUP_C='{$groups['C']}'\n";

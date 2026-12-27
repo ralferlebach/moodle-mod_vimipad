@@ -16,6 +16,9 @@
 
 namespace mod_vimipad\api;
 
+use mod_vimipad\local\access;
+use stdClass;
+
 /**
  * Public facade for questions about submitted snapshots.
  *
@@ -31,6 +34,123 @@ namespace mod_vimipad\api;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class submissions {
+    /**
+     * The submissions of an activity that somebody may see, the oldest first.
+     *
+     * Each entry has the integer properties 'id' (of the submission), 'userid' (0 unless
+     * one person handed it in) and 'groupid' (0 unless a group did), and the string
+     * 'mapjson'. Whether the user may enter the activity at all is a question for the
+     * course module and is not asked here.
+     *
+     * Whoever shows submissions elsewhere uses this and no rule of their own, so that a
+     * map is not hidden in one place and open in another.
+     *
+     * @param int $cmid The course module of the activity.
+     * @param int $userid The user.
+     * @param int $limit The most entries to return, the latest ones, or 0 for all.
+     * @return stdClass[] The entries.
+     */
+    public static function visible(int $cmid, int $userid, int $limit = 0): array {
+        global $DB;
+
+        [$scope, $params] = access::submission_scope(\context_module::instance($cmid), $userid);
+        $records = $DB->get_records_sql(
+            "SELECT s.id, s.snapshotjson, ws.userid, ws.groupid
+               FROM {vimipad_workspace} ws
+               JOIN {vimipad_snapshot} s ON s.id = ws.submittedsnapshotid
+              WHERE ws.vimipadid = :vimipadid AND $scope
+           ORDER BY s.timecreated DESC, s.id DESC",
+            $params + ['vimipadid' => self::instance($cmid)],
+            0,
+            $limit
+        );
+        return array_values(array_map(static fn(stdClass $record): stdClass => (object) [
+            'id' => (int) $record->id,
+            'userid' => (int) $record->userid,
+            'groupid' => (int) $record->groupid,
+            'mapjson' => (string) $record->snapshotjson,
+        ], array_reverse($records)));
+    }
+
+    /**
+     * Which submissions still exist, as far as somebody can tell.
+     *
+     * A submission that was replaced by a newer one is gone for those who may see the
+     * newer one. For everybody else it is still there.
+     *
+     * @param int $cmid The course module of the activity.
+     * @param int[] $ids The submissions in question.
+     * @param int|null $userid The user, or null for somebody who may not enter the activity.
+     * @return int[] Those that exist.
+     */
+    public static function existing(int $cmid, array $ids, ?int $userid): array {
+        global $DB;
+
+        if ($ids === []) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'id');
+        $params['vimipadid'] = self::instance($cmid);
+        $sql = "SELECT s.id
+                  FROM {vimipad_snapshot} s
+                  JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
+                 WHERE s.id $insql AND ws.vimipadid = :vimipadid AND ws.submittedsnapshotid IS NOT NULL";
+        $there = $DB->get_fieldset_sql($sql, $params);
+        if ($userid !== null) {
+            [$scope, $more] = access::submission_scope(\context_module::instance($cmid), $userid);
+            $there = array_diff(
+                $there,
+                $DB->get_fieldset_sql("$sql AND ws.submittedsnapshotid <> s.id AND $scope", $params + $more)
+            );
+        }
+        return array_values(array_map('intval', $there));
+    }
+
+    /**
+     * The reference map of an activity. It gives the solution away.
+     *
+     * @param int $cmid The course module of the activity.
+     * @param int $userid The user.
+     * @return string|null The map, or null if there is none or the user may not grade.
+     */
+    public static function reference(int $cmid, int $userid): ?string {
+        return has_capability('mod/vimipad:grade', \context_module::instance($cmid), $userid)
+            ? self::stored_reference($cmid) : null;
+    }
+
+    /**
+     * Whether an activity has a reference map.
+     *
+     * @param int $cmid The course module of the activity.
+     * @return bool
+     */
+    public static function has_reference(int $cmid): bool {
+        return self::stored_reference($cmid) !== null;
+    }
+
+    /**
+     * The reference map as it is stored.
+     *
+     * @param int $cmid The course module of the activity.
+     * @return string|null
+     */
+    private static function stored_reference(int $cmid): ?string {
+        global $DB;
+
+        $map = (string) $DB->get_field('vimipad', 'referencemapjson', ['id' => self::instance($cmid)]);
+        return $map === '' ? null : $map;
+    }
+
+    /**
+     * The activity of a course module.
+     *
+     * @param int $cmid The course module.
+     * @return int
+     */
+    private static function instance(int $cmid): int {
+        return (int) get_coursemodule_from_id('vimipad', $cmid, 0, false, MUST_EXIST)->instance;
+    }
+
     /**
      * The users who contributed to the workspace a snapshot was taken from.
      *
