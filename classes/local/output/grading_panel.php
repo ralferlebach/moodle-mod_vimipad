@@ -312,7 +312,7 @@ class grading_panel {
         $data = json_decode($snapshot->snapshotjson, true);
         $labels = map_outline::labels($data);
 
-        echo html_writer::tag('h3', get_string('profile_' . $data['profile'], 'mod_vimipad'));
+        echo html_writer::tag('h3', s(\mod_vimipad\local\form\registry::profile_name((string) ($data['profile'] ?? ''))));
         echo html_writer::tag('h4', get_string('editor:relations', 'mod_vimipad'));
         echo map_outline::relations($data);
 
@@ -356,6 +356,8 @@ class grading_panel {
         $acceptedforfeedback = self::render_ai_assistance($context, $instance, $snapshot, $pageurl);
         self::render_assessment($cm, $context, $instance, $snapshot, $pageurl);
         self::render_peer_summary($instance, $snapshot);
+        // Opening the page changes nothing, so no action has prepared the form then.
+        self::resolve_advanced($cm, $context, $instance, $snapshot);
         if (self::$advancedform !== null) {
             echo html_writer::tag('h4', get_string('gradingmethod', 'mod_vimipad'), ['class' => 'mt-4']);
             self::$advancedform->display();

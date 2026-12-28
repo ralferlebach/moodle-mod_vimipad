@@ -50,7 +50,7 @@ const result = await build({
     outfile: 'amd/build/editor_lazy.min.js',
     jsx: 'automatic',
     define: {'process.env.NODE_ENV': '"production"'},
-    banner: {js: '/*! mod_vimipad editor bundle (GPLv3+). Bundled third-party components: React 18.3.1 (MIT), ReactDOM 18.3.1 (MIT), Scheduler 0.23.2 (MIT); upstream https://react.dev. Built by build.mjs. */\ndefine("mod_vimipad/editor_lazy", [], function() {'},
+    banner: {js: '/*! mod_vimipad editor bundle (GPLv3+). Bundled third-party components: React 19.3.1 (MIT), ReactDOM 19.3.1 (MIT), Scheduler 0.28.0 (MIT); upstream https://react.dev. Built by build.mjs. */\ndefine("mod_vimipad/editor_lazy", [], function() {'},
     footer: {js: 'return __vimipadEditor.default || __vimipadEditor;\n});'},
     logLevel: 'info',
 });

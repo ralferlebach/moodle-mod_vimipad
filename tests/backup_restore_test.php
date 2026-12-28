@@ -506,4 +506,50 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame('Today', $DB->get_field('vimipad_journalentry', 'entrytext', ['workspaceid' => $newworkspace->id]));
         $this->assertFalse($DB->record_exists('vimipad_gradeinstance', ['snapshotid' => $newsnapshot]));
     }
+
+    /**
+     * Texts come back as they were. An element without a usable id, which only a changed
+     * file can have, is left out instead of making the whole map unreadable.
+     *
+     * @return void
+     */
+    public function test_unusual_texts_and_broken_elements(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $student = (int) $generator->create_and_enrol($course, 'student')->id;
+        $instance = $generator->create_module('vimipad', ['course' => $course->id]);
+        $maps = $generator->get_plugin_generator('mod_vimipad');
+        $workspace = $maps->create_workspace($instance, $student, [
+            ['stableid' => 'node_aaaaaaaaaaaa', 'label' => 'a<b'],
+            ['stableid' => 'node_bbbbbbbbbbbb', 'label' => '<script>x</script>', 'type' => 'is a'],
+            ['stableid' => 'node_<b>', 'label' => 'Broken'],
+        ]);
+        $relation = ['sourceid' => 'node_aaaaaaaaaaaa', 'targetid' => 'node_bbbbbbbbbbbb'];
+        $maps->create_relation($workspace, $relation + ['stableid' => 'rel_aaaaaaaaaaaa', 'label' => '<=']);
+        $maps->create_relation($workspace, $relation + ['stableid' => 'rel "x"', 'label' => 'Broken']);
+        foreach (['cont_aaaaaaaaaaaa' => 'x > y', '<c>' => 'Broken'] as $id => $label) {
+            $container = $maps->create_container($workspace, ['stableid' => $id, 'label' => $label]);
+            $maps->create_membership($container, ['itemstableid' => 'node_aaaaaaaaaaaa']);
+        }
+
+        $newcourseid = $this->backup_and_restore($course, true);
+        $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
+        $cmid = (int) get_coursemodule_from_instance('vimipad', $restored->id)->id;
+        $map = \core_external\external_api::clean_returnvalue(
+            external\get_workspace::execute_returns(),
+            external\get_workspace::execute($cmid, 0, $student)
+        );
+        $this->assertSame(['a<b', '<script>x</script>'], array_column($map['nodes'], 'label'));
+        $this->assertSame(['concept', 'is a'], array_column($map['nodes'], 'type'));
+        $this->assertSame(['<='], array_column($map['relations'], 'label'));
+        $this->assertSame(['x > y'], array_column($map['containers'], 'label'));
+        $this->assertSame(1, $DB->count_records_sql(
+            'SELECT COUNT(1) FROM {vimipad_membership} m JOIN {vimipad_container} c ON c.id = m.containerid
+              WHERE c.workspaceid = ?',
+            [$map['workspaceid']]
+        ));
+    }
 }

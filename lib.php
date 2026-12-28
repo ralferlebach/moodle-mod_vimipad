@@ -345,15 +345,21 @@ function vimipad_enforce_group_consistency(stdClass $data): void {
  * when the checkbox is off (or missing) the stored threshold is zeroed, which is
  * how the rule is treated as "off".
  *
+ * While the completion settings are locked, because somebody has already completed the
+ * activity, the form does not send the rules. The stored ones are then left alone.
+ *
  * @param stdClass $data Form data (modified in place).
+ * @param string $suffix The suffix of the element names in this form.
  * @return void
  */
-function vimipad_prepare_completion_fields(stdClass $data): void {
-    if (empty($data->completionminnodesenabled)) {
-        $data->completionminnodes = 0;
-    } else {
-        $data->completionminnodes = max(0, (int) ($data->completionminnodes ?? 0));
+function vimipad_prepare_completion_fields(stdClass $data, string $suffix = ''): void {
+    $minnodes = 'completionminnodes' . $suffix;
+    $enabled = 'completionminnodesenabled' . $suffix;
+    if (isset($data->completionunlocked) && !$data->completionunlocked) {
+        unset($data->$minnodes, $data->$enabled, $data->{'completionsubmit' . $suffix}, $data->{'completiongraded' . $suffix});
+        return;
     }
+    $data->$minnodes = empty($data->$enabled) ? 0 : max(0, (int) ($data->$minnodes ?? 0));
 }
 
 /**

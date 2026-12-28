@@ -96,19 +96,19 @@ class get_constraint_status extends external_api {
             'configured' => new external_value(PARAM_BOOL, 'Whether any constraint is configured'),
             'satisfied' => new external_value(PARAM_BOOL, 'Whether the map satisfies all constraints'),
             'messages' => new external_multiple_structure(
-                new external_value(PARAM_TEXT, 'A localized hint message'),
+                new external_value(PARAM_RAW, 'A localized hint message'),
                 'Localized hint messages for display'
             ),
             'requiredmissing' => new external_multiple_structure(
-                new external_value(PARAM_TEXT, 'A missing required concept'),
+                new external_value(PARAM_RAW, 'A missing required concept'),
                 'Required concepts still missing'
             ),
             'forbiddenpresent' => new external_multiple_structure(
-                new external_value(PARAM_TEXT, 'A forbidden concept present'),
+                new external_value(PARAM_RAW, 'A forbidden concept present'),
                 'Forbidden concepts currently present'
             ),
             'typeviolations' => new external_multiple_structure(
-                new external_value(PARAM_TEXT, 'A disallowed relation type in use'),
+                new external_value(PARAM_RAW, 'A disallowed relation type in use'),
                 'Relation types used but not allowed'
             ),
         ]);

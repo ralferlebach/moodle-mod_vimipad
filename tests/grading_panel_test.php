@@ -51,13 +51,19 @@ final class grading_panel_test extends \advanced_testcase {
     private \stdClass $workspace;
 
     protected function tearDown(): void {
+        self::forget_form();
+        parent::tearDown();
+    }
+
+    /**
+     * Begin a new request: the panel keeps the advanced grading form of one in the class.
+     */
+    private static function forget_form(): void {
         [$_GET, $_POST] = [[], []];
-        // The panel keeps the advanced grading form of a request in the class.
         foreach (['advancedform', 'advancedcached'] as $name) {
             $property = new \ReflectionProperty(grading_panel::class, $name);
             $property->setValue(null, null);
         }
-        parent::tearDown();
     }
 
     /**
@@ -242,6 +248,32 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertStringNotContainsString('feeds <u>', $html);
         $this->assertStringContainsString(get_string('gradetab:late', 'mod_vimipad'), $html);
         $this->assertStringContainsString('name="reopen"', $html);
+    }
+
+    /**
+     * The heading names the diagram form of the submission, whichever it is.
+     */
+    public function test_name_of_the_form(): void {
+        global $DB;
+        $this->prepare();
+        $map = json_decode($this->snapshot()->snapshotjson, true);
+        $heading = function (?string $profile) use ($DB, $map): string {
+            $json = json_encode(['profile' => $profile] + $map);
+            $DB->set_field('vimipad_snapshot', 'snapshotjson', $json, ['id' => $this->snapshot()->id]);
+            preg_match('~<h3>(.*?)</h3>~', $this->page(), $found);
+            return $found[1] ?? 'none';
+        };
+        $names = \mod_vimipad\local\form\registry::menu_options();
+        $this->assertGreaterThanOrEqual(14, count($names));
+        foreach ($names as $profile => $name) {
+            $this->assertStringNotContainsString('[[', $name);
+            $this->assertSame(s($name), $heading($profile));
+        }
+        // The form of an old submission may be gone, and a restored file may say anything.
+        $this->assertSame('ganttchart', $heading('ganttchart'));
+        $this->assertSame('&lt;b&gt;x', $heading('<b>x'));
+        $this->assertSame('', $heading(null));
+        $this->assertDebuggingNotCalled();
     }
 
     /**
@@ -566,6 +598,155 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertEqualsWithDelta(37.5, (float) $grade->grade, 0.01);
         $this->assertSame('By the guide', $grade->feedback);
         $this->assertSame(1, $DB->count_records('vimipad_gradeinstance', ['snapshotid' => $snapshotid]));
+    }
+
+    /**
+     * Forms that Moodle offers for grading.
+     *
+     * @return array[]
+     */
+    public static function method_provider(): array {
+        return [
+            'rubric' => ['rubric', 'Spelling is important', 1, 2, 'gradingform_rubric_fillings'],
+            'marking guide' => ['guide', 'Spelling mistakes', 20, 5, 'gradingform_guide_fillings'],
+        ];
+    }
+
+    /**
+     * A filled rubric or marking guide belongs to the restored submission as it did to the
+     * old one: the grader sees it, and grading again changes it.
+     *
+     * @dataProvider method_provider
+     * @param string $method The form.
+     * @param string $criterion Its first criterion.
+     * @param int $points The points for that.
+     * @param int $better Other points for that.
+     * @param string $table Where the form keeps what was filled in.
+     */
+    public function test_filled_form_after_restore(
+        string $method,
+        string $criterion,
+        int $points,
+        int $better,
+        string $table
+    ): void {
+        global $DB;
+        $this->prepare();
+        $forms = $this->getDataGenerator()->get_plugin_generator("gradingform_$method");
+        $controller = $forms->{"get_test_$method"}($this->context, 'mod_vimipad', 'submissions');
+        $fill = function (int $score, string $remark) use ($forms, &$controller, $criterion): void {
+            $filled = $forms->get_submitted_form_data($controller, (int) $this->snapshot()->id, [
+                $criterion => ['score' => $score, 'remark' => $remark],
+                'Pictures' => ['score' => 1, 'remark' => 'One <b>picture'],
+            ]);
+            self::forget_form();
+            $this->assertTrue($this->send(
+                form\grade_form::mock_generate_submit_keys(['advancedgrading' => $filled, 'feedback' => 'All in all'])
+            ));
+        };
+        $fill($points, 'Mind the gap');
+        $this->assertStringContainsString('Mind the gap', $this->fresh_page());
+        $old = [$this->snapshot(), $DB->get_record('vimipad_gradeinstance', [], '*', MUST_EXIST), $DB->get_records($table)];
+        $grade = $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]);
+
+        // Neither a copy without the submissions nor one with them changes anything here.
+        $this->restore_course(false);
+        $this->assertSame(1, $DB->count_records('vimipad_gradeinstance'));
+        $new = $this->restore_course(true);
+        $this->assertEquals($old[1], $DB->get_record('vimipad_gradeinstance', ['id' => $old[1]->id]));
+        $this->assertEquals($old[2], array_intersect_key($DB->get_records($table), $old[2]));
+
+        [$source, $sourcecontext] = [$this->instance, $this->context];
+        $this->course = get_course($new);
+        $this->instance = $DB->get_record('vimipad', ['course' => $new], '*', MUST_EXIST);
+        $this->instance->cmid = get_coursemodule_from_instance('vimipad', $this->instance->id)->id;
+        $this->context = \context_module::instance($this->instance->cmid);
+        $this->workspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $this->instance->id], '*', MUST_EXIST);
+        $snapshot = (int) $this->snapshot()->id;
+        $this->assertNotEquals($old[0]->id, $snapshot);
+
+        // One filled form, of this submission and in the grading area of this activity.
+        $link = $DB->get_record('vimipad_gradeinstance', ['snapshotid' => $snapshot], '*', MUST_EXIST);
+        $this->assertNotEquals($old[1]->instanceid, $link->instanceid);
+        $this->assertEquals([$this->teacher->id, $old[1]->timemodified], [$link->raterid, $link->timemodified]);
+        $filled = $DB->get_record('grading_instances', ['id' => $link->instanceid], '*', MUST_EXIST);
+        $this->assertEquals([$snapshot, $this->teacher->id], [$filled->itemid, $filled->raterid]);
+        $area = $DB->get_field_sql(
+            'SELECT a.contextid FROM {grading_areas} a JOIN {grading_definitions} d ON d.areaid = a.id WHERE d.id = ?',
+            [$filled->definitionid]
+        );
+        $this->assertEquals($this->context->id, $area);
+        $fillings = $DB->get_records($table, ['instanceid' => $filled->id], 'id');
+        $this->assertSame(['Mind the gap', 'One <b>picture'], array_values(array_column($fillings, 'remark')));
+        $this->assertEquals($grade, $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]));
+
+        // The grader finds it filled in, and changes it.
+        $this->assertStringContainsString('Mind the gap', $this->fresh_page());
+        $controller = get_grading_manager($this->context, 'mod_vimipad', 'submissions')->get_active_controller();
+        $fill($better, 'Better');
+        $this->assertNotEquals($grade, $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]));
+        $this->assertSame(1, $DB->count_records('vimipad_gradeinstance', ['snapshotid' => $snapshot]));
+        $this->assertStringContainsString('Better', $this->fresh_page());
+
+        // The original is still what it was.
+        $this->assertEquals($grade, $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $source->id]));
+        $this->assertEquals($old[2], array_intersect_key($DB->get_records($table), $old[2]));
+        $this->assertNotEquals($sourcecontext->id, $this->context->id);
+    }
+
+    /**
+     * The page as the grader sees it when opening it again.
+     *
+     * @return string
+     */
+    private function fresh_page(): string {
+        self::forget_form();
+        $this->assertFalse($this->send([], 'GET'));
+        return $this->page();
+    }
+
+    /**
+     * Copy the course by backup and restore.
+     *
+     * @param bool $users Whether to take the submissions along.
+     * @return int The new course.
+     */
+    private function restore_course(bool $users): int {
+        global $CFG;
+        require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
+        require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
+        $CFG->backup_file_logger_level = \backup::LOG_NONE;
+        $this->setAdminUser();
+        $set = function (\base_plan $plan) use ($users): void {
+            $plan->get_setting('users')->set_status(\backup_setting::NOT_LOCKED);
+            $plan->get_setting('users')->set_value($users);
+        };
+        $backup = new \backup_controller(
+            \backup::TYPE_1COURSE,
+            $this->course->id,
+            \backup::FORMAT_MOODLE,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_IMPORT,
+            get_admin()->id
+        );
+        $set($backup->get_plan());
+        $backup->execute_plan();
+        $new = \restore_dbops::create_new_course('Copy', 'copy' . (int) $users, $this->course->category);
+        $restore = new \restore_controller(
+            $backup->get_backupid(),
+            $new,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_GENERAL,
+            get_admin()->id,
+            \backup::TARGET_NEW_COURSE
+        );
+        $set($restore->get_plan());
+        $this->assertTrue($restore->execute_precheck());
+        $restore->execute_plan();
+        $backup->destroy();
+        $restore->destroy();
+        $this->setUser($this->teacher);
+        return $new;
     }
 
     /**

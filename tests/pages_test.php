@@ -773,7 +773,15 @@ final class pages_test extends \advanced_testcase {
         $hidden = $this->getDataGenerator()->create_module('vimipad', [
             'course' => $this->course->id, 'visible' => 0, 'name' => 'Hidden',
         ]);
+        $sink = $this->redirectEvents();
         $page = $this->open('index.php', ['id' => $this->course->id]);
+        $events = array_filter($sink->get_events(), fn(\core\event\base $event): bool => $event->component === 'mod_vimipad');
+        $sink->close();
+        $this->assertCount(1, $events);
+        $event = reset($events);
+        $this->assertInstanceOf(event\course_module_instance_list_viewed::class, $event);
+        $this->assertEquals(\context_course::instance($this->course->id), $event->get_context());
+        $this->assertStringContainsString('/mod/vimipad/index.php?id=' . $this->course->id, $event->get_url()->out());
         $this->assertStringContainsString('/mod/vimipad/view.php?id=' . $this->instance->cmid, $page);
         $this->assertStringContainsString('/mod/vimipad/view.php?id=' . $hidden->cmid, $page);
         $this->assertStringNotContainsString(self::EVIL, $page);

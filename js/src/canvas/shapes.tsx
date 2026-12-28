@@ -87,7 +87,7 @@ export function shapeElement(
     w: number,
     h: number,
     extra: React.SVGProps<SVGRectElement & SVGEllipseElement & SVGPolygonElement & SVGPathElement>
-): React.ReactElement {
+): React.ReactElement<any> {
     const hw = w / 2;
     const hh = h / 2;
 

@@ -16,6 +16,7 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\operation\operation_type;
 use stdClass;
 
 /**
@@ -151,6 +152,8 @@ class import_service {
     ): array {
         global $DB;
 
+        self::assert_types($data);
+
         // A fixed order, so two of these running at once cannot each hold a lock
         // the other is waiting for.
         sort($ids);
@@ -197,6 +200,8 @@ class import_service {
             }
         }
 
+        self::log_changes($revisions, $userid);
+
         // Only now does everything really exist. One message per map with its final
         // revision, and none for an import that was undone. If the hub does not answer,
         // the other maps are left to polling instead of waiting for every one of them.
@@ -207,6 +212,28 @@ class import_service {
         }
 
         return $totals;
+    }
+
+    /**
+     * Log one change per map that the import has changed, like the editor does for its changes.
+     *
+     * @param int[] $revisions The new revisions, by workspace id.
+     * @param int $userid Who imported.
+     * @return void
+     */
+    private static function log_changes(array $revisions, int $userid): void {
+        global $DB;
+
+        foreach ($revisions as $id => $revision) {
+            $instanceid = (int) $DB->get_field('vimipad_workspace', 'vimipadid', ['id' => $id], MUST_EXIST);
+            $cm = get_coursemodule_from_instance('vimipad', $instanceid, 0, false, MUST_EXIST);
+            \mod_vimipad\event\map_updated::create([
+                'context' => \context_module::instance($cm->id),
+                'objectid' => $id,
+                'userid' => $userid,
+                'other' => ['operationtype' => 'import', 'revision' => $revision],
+            ])->trigger();
+        }
     }
 
     /**
@@ -549,6 +576,24 @@ class import_service {
             'containers' => $containercount,
             'memberships' => $membershipcount,
         ], $idmap, $revision];
+    }
+
+    /**
+     * Refuse a document with an element type no export contains, before anything is touched.
+     *
+     * @param array $data The normalized data.
+     * @return void
+     * @throws \moodle_exception If a type is unusable.
+     */
+    private static function assert_types(array $data): void {
+        foreach (['nodes', 'relations', 'containers'] as $kind) {
+            foreach (is_array($data[$kind] ?? null) ? $data[$kind] : [] as $element) {
+                $type = is_array($element) ? $element['type'] ?? null : null;
+                if ($type !== null && !(is_string($type) && operation_type::is_element_type($type))) {
+                    throw new \moodle_exception('error:importformat', 'mod_vimipad');
+                }
+            }
+        }
     }
 
     /**

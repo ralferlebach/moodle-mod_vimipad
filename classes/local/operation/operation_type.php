@@ -88,6 +88,48 @@ class operation_type {
         return in_array($type, self::all(), true);
     }
 
+    /** @var int Longest element type (matches the char(64) columns). */
+    private const MAX_TYPE = 64;
+
+    /** @var int Longest stable id (matches the char(40) columns). */
+    private const MAX_STABLEID = 40;
+
+    /**
+     * Whether a value can name the type of an element.
+     *
+     * Every type a diagram form defines is such a name. Which of them a map uses is
+     * not checked here, because an activity can change its form.
+     *
+     * @param string $value The element type.
+     * @return bool
+     */
+    public static function is_element_type(string $value): bool {
+        return self::is_identifier($value, self::MAX_TYPE);
+    }
+
+    /**
+     * Whether a value can be the stable id of a stored element.
+     *
+     * More generous than what the server assigns today, so that older maps stay usable.
+     *
+     * @param string $value The stable id.
+     * @return bool
+     */
+    public static function is_stored_id(string $value): bool {
+        return self::is_identifier($value, self::MAX_STABLEID);
+    }
+
+    /**
+     * Whether a value is a plain identifier: letters, digits, underscores and hyphens.
+     *
+     * @param string $value The value.
+     * @param int $max The greatest length.
+     * @return bool
+     */
+    private static function is_identifier(string $value, int $max): bool {
+        return $value !== '' && strlen($value) <= $max && clean_param($value, PARAM_ALPHANUMEXT) === $value;
+    }
+
     /**
      * Validate a decoded payload for the given operation type.
      *
@@ -331,7 +373,11 @@ class operation_type {
      * @throws \invalid_parameter_exception
      */
     private static function optional_string(array $payload, string $key): void {
-        if (array_key_exists($key, $payload) && !is_string($payload[$key])) {
+        if (!array_key_exists($key, $payload)) {
+            return;
+        }
+        // Text is stored as it was entered. Only a null byte is refused, which not every database can hold.
+        if (!is_string($payload[$key]) || str_contains($payload[$key], "\0")) {
             throw new \invalid_parameter_exception('Invalid field type: ' . $key);
         }
     }

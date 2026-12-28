@@ -24,3 +24,6 @@ parameters:
         # Moodle sets these before it includes a page, a settings.php or a db file.
         - message: '#^Variable \$(DB|PAGE|OUTPUT|CFG|USER|COURSE|ADMIN|settings|SITE|SESSION|hassiteconfig) might not be defined\.$#'
           reportUnmatched: false
+        # Moodle documents this parameter as an array but takes and passes the name of the area.
+        - message: '#^Parameter \#1 \$areaname of static method restore_gradingform_plugin::itemid_mapping\(\) expects array, string given\.$#'
+          path: ../../backup/moodle2/restore_vimipad_stepslib.php

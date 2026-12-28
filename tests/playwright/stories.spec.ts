@@ -206,4 +206,48 @@ test.describe('mod_vimipad - Student stories', () => {
         await openListView(page);
         await expect(page.locator('.vimipad-editor')).toContainText(label);
     });
+
+    // S2: people write what they need: signs, quotation marks, other scripts, even markup.
+    // It all is text, the same for the author after a reload and for somebody else.
+    test('S2 - unusual characters come back as they were, for others too', async ({browser}) => {
+        const stamp = Date.now().toString(36);
+        const first = `a<b & "c" ${stamp}`;
+        const second = `<img src="x" onerror="window.vimiattack = 1"> 水 {{x}} ${stamp}`;
+        const says = `x > y & it's <b>so</b> ${stamp}`;
+        const author = await (await browser.newContext()).newPage();
+        await login(author, env.baseURL, env.userA);
+        await openEditor(author, env.baseURL, env.activityPath);
+        await addConcept(author, first);
+        await addConcept(author, second);
+        const relation = author.getByRole('group', {name: /Add relation/i});
+        await relation.getByLabel('Subject').selectOption({label: first});
+        await relation.getByPlaceholder('Relation').fill(says);
+        await relation.getByLabel('Object').selectOption({label: second});
+        await relation.getByRole('button', {name: /^Add$/}).click();
+        await expect(author.locator('.vimipad-canvas-relation').filter({hasText: stamp})).toHaveCount(1);
+        await saveMap(author);
+
+        const other = await (await browser.newContext()).newPage();
+        await login(other, env.baseURL, env.userB);
+        const cmid = Number(new URLSearchParams(env.activityPath.split('?')[1]).get('id'));
+        for (const page of [author, other]) {
+            await openEditor(page, env.baseURL, env.activityPath);
+            for (const label of [first, second]) {
+                await expect(page.locator('.vimipad-canvas-node', {hasText: label})).toHaveCount(1, {timeout: 30_000});
+            }
+            const state = await callService<{nodes: {label: string}[]; relations: {label: string}[]}>(
+                page, 'mod_vimipad_get_workspace', {cmid}
+            );
+            expect(state.errorcode).toBeUndefined();
+            expect(state.data!.nodes.map(n => n.label)).toEqual(expect.arrayContaining([first, second]));
+            expect(state.data!.relations.map(r => r.label)).toContain(says);
+            await expect(page.locator('img[src="x"]')).toHaveCount(0);
+            expect(await page.evaluate(() => (window as unknown as {vimiattack?: number}).vimiattack)).toBeUndefined();
+            await openListView(page);
+            await expect(page.locator('.vimipad-editor')).toContainText(second);
+            await expect(page.locator('.vimipad-editor')).toContainText(says);
+        }
+        await author.context().close();
+        await other.context().close();
+    });
 });

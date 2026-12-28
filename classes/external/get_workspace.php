@@ -271,13 +271,17 @@ class get_workspace extends external_api {
      * External structure for a single node. Shared by get_workspace and
      * get_workspace_elements so both validate node pages identically.
      *
+     * Labels are plain text and returned as they are stored: "a<b" is a label like any
+     * other. Whoever shows one has to treat it as text. The type is returned as stored
+     * as well, so that one unusual element does not make the whole map unreadable.
+     *
      * @return external_single_structure
      */
     public static function node_structure(): external_single_structure {
         return new external_single_structure([
             'stableid' => new external_value(PARAM_ALPHANUMEXT, 'Stable node id'),
-            'type' => new external_value(PARAM_ALPHANUMEXT, 'Node type'),
-            'label' => new external_value(PARAM_TEXT, 'Node label'),
+            'type' => new external_value(PARAM_RAW, 'Node type'),
+            'label' => new external_value(PARAM_RAW, 'Node label (plain text)'),
             'content' => new external_value(PARAM_RAW, 'Rich node content (HTML), empty if none'),
             'contentformat' => new external_value(PARAM_INT, 'Content format (1 = HTML)'),
             'metadatajson' => new external_value(PARAM_RAW, 'Style/profile metadata JSON, empty if none'),
@@ -295,9 +299,9 @@ class get_workspace extends external_api {
             'stableid' => new external_value(PARAM_ALPHANUMEXT, 'Stable relation id'),
             'sourceid' => new external_value(PARAM_ALPHANUMEXT, 'Source node stable id'),
             'targetid' => new external_value(PARAM_ALPHANUMEXT, 'Target node stable id'),
-            'type' => new external_value(PARAM_ALPHANUMEXT, 'Relation type'),
-            'label' => new external_value(PARAM_TEXT, 'Relation label'),
-            'direction' => new external_value(PARAM_INT, 'Direction 0/1/2'),
+            'type' => new external_value(PARAM_RAW, 'Relation type'),
+            'label' => new external_value(PARAM_RAW, 'Relation label (plain text)'),
+            'direction' => new external_value(PARAM_INT, 'Direction -1/0/1/2'),
             'metadatajson' => new external_value(PARAM_RAW, 'Style/profile metadata JSON, empty if none'),
         ]);
     }
@@ -311,8 +315,8 @@ class get_workspace extends external_api {
     public static function container_structure(): external_single_structure {
         return new external_single_structure([
             'stableid' => new external_value(PARAM_ALPHANUMEXT, 'Stable container id'),
-            'type' => new external_value(PARAM_ALPHANUMEXT, 'Container type'),
-            'label' => new external_value(PARAM_TEXT, 'Container label'),
+            'type' => new external_value(PARAM_RAW, 'Container type'),
+            'label' => new external_value(PARAM_RAW, 'Container label (plain text)'),
             'geometryjson' => new external_value(PARAM_RAW, 'Geometry JSON (x,y,w,h), empty if none'),
             'metadatajson' => new external_value(PARAM_RAW, 'Style/lock metadata JSON, empty if none'),
         ]);

@@ -297,7 +297,33 @@ final class api_value_test extends \advanced_testcase {
             'membership of no relation' => [['containers' => [$box],
                 'memberships' => [['containerstableid' => 'c1', 'itemtype' => 'relation', 'itemstableid' => 'n1']]],
                 'danglingmembership'],
+            'membership with a list' => [['containers' => [$box],
+                'memberships' => [['containerstableid' => 'c1', 'itemstableid' => ['n1']]]], 'badmembership'],
+            'relation between lists' => [['relations' => [['sourceid' => ['n1'], 'targetid' => 'n2']]], 'badrelation'],
+            'label is no text' => [['nodes' => [['label' => ['x']] + $node], 'relations' => []], 'badtext'],
+            'content is no text' => [['nodes' => [$node + ['content' => ['x']]], 'relations' => []], 'badtext'],
+            'type is no text' => [['nodes' => [$node + ['type' => ['x']]], 'relations' => []], 'badtext'],
+            'type too long' => [['nodes' => [$node + ['type' => $long(64)]], 'relations' => []], 'typetoolong'],
+            'container label too long' => [['containers' => [['label' => $long(limits::MAX_LABEL)] + $box]], 'labeltoolong'],
         ];
+    }
+
+    /**
+     * A label is any text, and it comes back as it was.
+     */
+    public function test_any_text_is_a_label(): void {
+        foreach (['a<b', '<script>x</script>', '&amp;', '日本 🙂', '"', "it's", '0'] as $text) {
+            $map = $this->map([
+                'nodes' => [['stableid' => 'n1', 'label' => $text, 'type' => 'is a'], ['stableid' => 'n2', 'label' => 5]],
+                'relations' => [['sourceid' => 'n1', 'targetid' => 'n2', 'label' => $text]],
+                'containers' => [['stableid' => 'c1', 'label' => $text]],
+            ]);
+            $this->assertSame([], value::validate($map));
+            $stored = json_decode(value::normalise($map), true);
+            foreach (['nodes', 'relations', 'containers'] as $kind) {
+                $this->assertSame($text, $stored[$kind][0]['label']);
+            }
+        }
     }
 
     /**

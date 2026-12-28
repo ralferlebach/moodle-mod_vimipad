@@ -111,7 +111,8 @@ class reconstruction_service {
         array &$containers
     ): void {
         $stableid = $payload['stableid'] ?? null;
-        if ($stableid === null) {
+        if (!is_string($stableid) || !operation_type::is_stored_id($stableid)) {
+            // No element has such an id. Only a backup that was changed by hand can contain one.
             return;
         }
 

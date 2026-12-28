@@ -259,6 +259,7 @@ class operation_service {
                 // soft-deleted node), so undo of a deletion / redo of a creation
                 // does not violate the unique (workspaceid, stableid) index.
                 $existing = $this->get_deleted_element('vimipad_node', $workspaceid, $stableid);
+                $this->assert_type($payload['type'], $existing->type ?? null);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_node', (object) $record);
@@ -272,6 +273,7 @@ class operation_service {
             case operation_type::NODE_UPDATE:
                 $node = $this->get_live_node($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($node->metadatajson, 'update', $payload);
+                $this->assert_type($payload['type'] ?? $node->type, $node->type);
                 $update = ['id' => $node->id, 'modifiedby' => $userid, 'timemodified' => $now];
                 foreach (['label', 'type', 'content', 'metadatajson'] as $field) {
                     if (array_key_exists($field, $payload)) {
@@ -317,6 +319,7 @@ class operation_service {
                 // Reuse any existing row with this stable id (revives a
                 // soft-deleted relation), unique-index safe as for nodes.
                 $existing = $this->get_deleted_element('vimipad_relation', $workspaceid, $stableid);
+                $this->assert_type($payload['type'], $existing->type ?? null);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_relation', (object) $record);
@@ -330,6 +333,7 @@ class operation_service {
             case operation_type::RELATION_UPDATE:
                 $relation = $this->get_live_relation($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($relation->metadatajson, 'update', $payload);
+                $this->assert_type($payload['type'] ?? $relation->type, $relation->type);
                 $update = ['id' => $relation->id, 'modifiedby' => $userid, 'timemodified' => $now];
                 foreach (['type', 'label', 'metadatajson'] as $field) {
                     if (array_key_exists($field, $payload)) {
@@ -380,6 +384,7 @@ class operation_service {
                 // Reuse any existing row with this stable id (revive a
                 // soft-deleted container), keeping the unique index intact.
                 $existing = $this->get_deleted_element('vimipad_container', $workspaceid, $stableid);
+                $this->assert_type($payload['type'], $existing->type ?? null);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_container', (object) $record);
@@ -391,6 +396,7 @@ class operation_service {
             case operation_type::CONTAINER_UPDATE:
                 $container = $this->get_live_container($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($container->metadatajson, 'update', $payload);
+                $this->assert_type($payload['type'] ?? $container->type, $container->type);
                 $update = ['id' => $container->id];
                 foreach (['type', 'label', 'geometryjson', 'metadatajson'] as $field) {
                     if (array_key_exists($field, $payload)) {
@@ -459,6 +465,23 @@ class operation_service {
 
             default:
                 throw new \invalid_parameter_exception('Unhandled operation type: ' . $type);
+        }
+    }
+
+    /**
+     * Refuse an element type that is not a plain identifier.
+     *
+     * An element keeps the type it was once stored with, so that an older map can
+     * still be edited and a deletion in it be undone.
+     *
+     * @param string $type The requested type.
+     * @param string|null $stored The type the element has now, or null for a new one.
+     * @return void
+     * @throws \invalid_parameter_exception If the type is unusable.
+     */
+    private function assert_type(string $type, ?string $stored): void {
+        if ($type !== $stored && !operation_type::is_element_type($type)) {
+            throw new \invalid_parameter_exception('Invalid element type');
         }
     }
 

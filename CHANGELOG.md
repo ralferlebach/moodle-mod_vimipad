@@ -4,9 +4,38 @@
 > (`$plugin->release` / `$plugin->version`). Some early Session-002 entries below
 > used an exploratory 0.5.0–0.9.1 numbering that was later reset to the 0.2.x
 > line; those entries are kept for historical reference only. The current
-> release line is **1.1.0**.
+> release line is **1.1.1**.
 
 
+
+## 1.1.1, build 2026122900
+
+A maintenance release after an external review. Nothing has to be done after the update.
+
+### Fixed
+- A label with characters such as `<` made a map unreadable for everybody who opened it,
+  because the web service refused to hand it out. Labels are text and arrive as they were
+  written, in all three collaboration modes. (#42)
+- The type of a concept, relation or container is an identifier. Anything else is refused on
+  every way into a map: editing, import and restore. Maps with other types from before can
+  still be read, edited and restored.
+- An import that contains such a type is refused before anything is changed. An import that
+  works is logged, once for each map it has changed.
+- Backup and restore: rubrics and marking guides that were filled in belong to the restored
+  submission again. They were lost before.
+- The rubric or marking guide is shown when a teacher opens a submission. It only appeared
+  after the first attempt to save.
+- The completion rules work in the default and in the bulk completion form of a course. The
+  checkbox for the minimum number of concepts keeps its value when the settings are saved.
+- The grading page shows the name of the diagram form in the language of the reader.
+- The list of all activities in a course is logged like that of other activities.
+
+### Changed
+- The editor contains React 19.3.1 instead of 18.3.1.
+
+### Build and tests
+- Updates of the build tools, the test tools and the GitHub actions.
+- Tests for all of the above, with roles and through the pages and web services of Moodle.
 
 ## 1.1.0, build 2026122800
 

@@ -48,6 +48,9 @@ class value {
     /** @var int Maximum accepted length of a stable id. */
     public const MAX_STABLEID = 64;
 
+    /** @var int Maximum accepted length of an element type. */
+    private const MAX_TYPE = 64;
+
     /**
      * Whether a stable id is acceptable in a stored map value.
      *
@@ -197,7 +200,7 @@ class value {
         $errors = [];
         $relationids = [];
         foreach ($relations as $relation) {
-            if (!is_array($relation)) {
+            if (!is_array($relation) || !self::has_plain($relation, ['stableid', 'sourceid', 'targetid'])) {
                 $errors[] = 'badrelation';
                 continue;
             }
@@ -231,11 +234,10 @@ class value {
      * @return array The error identifiers.
      */
     private static function check_node_content(array $node, string $profile, array $allowedshapes): array {
-        $errors = [];
-        if (\core_text::strlen((string) ($node['label'] ?? '')) > limits::MAX_LABEL) {
-            $errors[] = 'labeltoolong';
-        }
-        if (\core_text::strlen((string) ($node['content'] ?? '')) > limits::MAX_CONTENT) {
+        $errors = self::check_texts($node);
+        if (!is_scalar($node['content'] ?? '')) {
+            $errors[] = 'badtext';
+        } else if (\core_text::strlen((string) ($node['content'] ?? '')) > limits::MAX_CONTENT) {
             $errors[] = 'contenttoolong';
         }
 
@@ -304,14 +306,50 @@ class value {
         if ($source === '' || $target === '' || !isset($nodeids[$source]) || !isset($nodeids[$target])) {
             $errors[] = 'danglingrelation';
         }
-        if (\core_text::strlen((string) ($relation['label'] ?? '')) > limits::MAX_LABEL) {
+        return array_merge($errors, self::check_texts($relation));
+    }
+
+    /**
+     * Whether the given fields of an element, as far as they are there, are single values.
+     *
+     * @param array $element The element.
+     * @param string[] $fields The names of the fields.
+     * @return bool
+     */
+    private static function has_plain(array $element, array $fields): bool {
+        foreach ($fields as $field) {
+            if (!is_scalar($element[$field] ?? '')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Check the label and the type of an element.
+     *
+     * A label may be any text; whoever shows it has to treat it as text. For the type only
+     * the length matters here, because older values may contain types of other forms.
+     *
+     * @param array $element The node, relation or container.
+     * @return array The error identifiers.
+     */
+    private static function check_texts(array $element): array {
+        if (!self::has_plain($element, ['label', 'type'])) {
+            return ['badtext'];
+        }
+        $errors = [];
+        if (\core_text::strlen((string) ($element['label'] ?? '')) > limits::MAX_LABEL) {
             $errors[] = 'labeltoolong';
+        }
+        if (\core_text::strlen((string) ($element['type'] ?? '')) > self::MAX_TYPE) {
+            $errors[] = 'typetoolong';
         }
         return $errors;
     }
 
     /**
-     * Check the containers: usable, unique ids.
+     * Check the containers: usable, unique ids and bounded texts.
      *
      * @param array $containers The container definitions.
      * @return array [error identifiers, set of container ids]
@@ -333,6 +371,7 @@ class value {
                 $errors[] = 'duplicateid';
             }
             $containerids[$stableid] = true;
+            $errors = array_merge($errors, self::check_texts($container));
         }
         return [$errors, $containerids];
     }
@@ -354,7 +393,7 @@ class value {
     ): array {
         $errors = [];
         foreach ($memberships as $membership) {
-            if (!is_array($membership)) {
+            if (!is_array($membership) || !self::has_plain($membership, ['containerstableid', 'itemtype', 'itemstableid'])) {
                 $errors[] = 'badmembership';
                 continue;
             }
