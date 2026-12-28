@@ -471,7 +471,8 @@ final class lifecycle_test extends \advanced_testcase {
         $good = [
             'channelurl' => '', 'defaultprofile' => 'conceptmap', 'collaborationmode' => 0, 'matchmode' => 0,
             'grade' => 0, 'aienabled' => 1, 'peerreviewcount' => 0, 'referencemapjson' => null,
-            'requiredconcepts' => 'Rainalert(1)', 'allowcrossgroupview' => 0, 'duedate' => 1000000,
+            // Concepts are text. They are escaped where they are shown.
+            'requiredconcepts' => 'Rain<script>alert(1)</script>', 'allowcrossgroupview' => 0, 'duedate' => 1000000,
         ];
         $cm = get_coursemodule_from_id('vimipad', $this->instance->cmid);
         foreach (

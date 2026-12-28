@@ -243,10 +243,108 @@ final class free_text_test extends \advanced_testcase {
         }
         $this->change('node_update', ['stableid' => $node, 'type' => str_repeat('x', 64)]);
         $this->views($this->users[2]);
+    }
 
-        // A null byte is no text either: not every database can store one.
-        $this->expectException(\invalid_parameter_exception::class);
-        $this->change('node_update', ['stableid' => $node, 'label' => "a\0b"]);
+    /**
+     * What Moodle takes for no text is refused on every way into a map. Where it is in one from
+     * before, the map can be read without it.
+     */
+    public function test_characters_that_are_no_text(): void {
+        global $DB;
+        $this->prepare(2);
+        $node = $this->change('node_create', ['type' => 'concept', 'label' => 'A', 'content' => 'B']);
+        $relation = $this->change('relation_create', ['type' => 'related', 'sourceid' => $node, 'targetid' => $node]);
+        $container = $this->change('container_create', ['type' => 'group', 'label' => 'C']);
+        $revision = $this->revision();
+        foreach (["\0", "\u{FFFE}", "\u{FFFF}"] as $character) {
+            $text = 'a' . $character . 'b';
+            $attempts = [
+                ['node_create', ['type' => 'concept', 'label' => $text]],
+                ['node_update', ['stableid' => $node, 'label' => $text]],
+                ['node_update', ['stableid' => $node, 'content' => $text]],
+                ['relation_update', ['stableid' => $relation, 'label' => $text]],
+                ['container_update', ['stableid' => $container, 'label' => $text]],
+                ['container_update', ['stableid' => $container, 'metadatajson' => $text]],
+            ];
+            foreach ($attempts as [$operation, $payload]) {
+                try {
+                    $this->change($operation, $payload);
+                    $this->fail("$operation took " . json_encode($payload));
+                } catch (\invalid_parameter_exception $refused) {
+                    $this->assertSame($revision, $this->revision());
+                }
+            }
+            $document = ['generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
+                'nodes' => [['stableid' => 'n', 'label' => 'Good'], ['stableid' => 'm', 'label' => $text]],
+            ]];
+            try {
+                $this->ask(
+                    external\import_map::class,
+                    (int) $this->instance->cmid,
+                    (int) $this->workspace->id,
+                    json_encode($document)
+                );
+                $this->fail('The import took ' . json_encode($text));
+            } catch (\invalid_parameter_exception $refused) {
+                $this->assertSame($revision, $this->revision());
+            }
+        }
+
+        $DB->set_field('vimipad_node', 'label', "a\u{FFFF}<b", ['stableid' => $node]);
+        $DB->set_field('vimipad_container', 'label', "a\u{FFFE}", ['stableid' => $container]);
+        foreach ($this->users as $user) {
+            $views = $this->views($user);
+            foreach (['whole', 'pages'] as $way) {
+                $this->assertSame('a<b', $views[$way]['nodes'][0]['label']);
+                $this->assertSame('a', $views[$way]['containers'][0]['label']);
+            }
+        }
+    }
+
+    /**
+     * A document with references that cannot be any is refused as such, not with an error of PHP.
+     */
+    public function test_references_in_an_import(): void {
+        $this->prepare(2);
+        $good = [
+            'nodes' => [['stableid' => 'n'], ['stableid' => 'm']],
+            'relations' => [['stableid' => 'r', 'sourceid' => 'n', 'targetid' => 'm']],
+            'containers' => [['stableid' => 'c']],
+            'memberships' => [['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'n', 'role' => 'member']],
+        ];
+        $import = fn(array $data): array => $this->ask(
+            external\import_map::class,
+            (int) $this->instance->cmid,
+            (int) $this->workspace->id,
+            json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => $data])
+        );
+        $places = [
+            'relations' => ['sourceid', 'targetid'], 'memberships' => ['containerstableid', 'itemstableid', 'itemtype'],
+        ];
+        foreach ($places as $kind => $names) {
+            foreach ($names as $name) {
+                foreach ([['n'], ['a' => 1], 1.5, true] as $value) {
+                    $bad = $good;
+                    $bad[$kind][0][$name] = $value;
+                    try {
+                        $import($bad);
+                        $this->fail("Took $name " . json_encode($value));
+                    } catch (\moodle_exception $refused) {
+                        $this->assertSame('error:importformat', $refused->errorcode, $name);
+                    }
+                }
+            }
+        }
+        $bad = $good;
+        $bad['memberships'][0]['role'] = str_repeat('x', 65);
+        try {
+            $import($bad);
+            $this->fail('Took a role that is too long');
+        } catch (\invalid_parameter_exception $refused) {
+            $this->assertSame(0, $this->revision());
+        }
+        $bad['memberships'][0]['role'] = str_repeat('x', 64);
+        $this->assertSame(1, $import($bad)['memberships']);
     }
 
     /**

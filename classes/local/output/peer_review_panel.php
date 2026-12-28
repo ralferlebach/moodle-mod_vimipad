@@ -86,7 +86,7 @@ class peer_review_panel {
         $back = new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id, 'tab' => 'peer']);
         $points = points_input::read('peerscore', 100.0, $back);
         $score = $points === null ? null : $points / 100.0;
-        $comment = optional_param('peercomment', '', PARAM_TEXT);
+        $comment = optional_param('peercomment', '', PARAM_RAW);
 
         $service->save_review((int) $review->snapshotid, $userid, $score, $comment);
         redirect($back, get_string('peerreviewsaved', 'mod_vimipad'));
@@ -254,7 +254,7 @@ class peer_review_panel {
         foreach ($guidance as $entry) {
             $result = $entry['result'];
             $line = $entry['name'];
-            if (empty($result->informational)) {
+            if (empty($result->informational) && $result->score !== null) {
                 $line .= ': ' . round($result->score * 100) . '%';
             }
             echo html_writer::div(s($line), 'small');

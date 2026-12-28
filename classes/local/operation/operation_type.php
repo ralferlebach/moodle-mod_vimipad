@@ -223,6 +223,9 @@ class operation_type {
                 self::require_string($payload, 'itemstableid');
                 self::validate_itemtype($payload);
                 self::optional_string($payload, 'role');
+                if (\core_text::strlen($payload['role'] ?? '') > 64) {
+                    throw new \invalid_parameter_exception('Invalid field: role');
+                }
                 self::validate_sortorder($payload);
                 self::assert_allowed(
                     $payload,
@@ -376,8 +379,9 @@ class operation_type {
         if (!array_key_exists($key, $payload)) {
             return;
         }
-        // Text is stored as it was entered. Only a null byte is refused, which not every database can hold.
-        if (!is_string($payload[$key]) || str_contains($payload[$key], "\0")) {
+        // Text is stored as it was entered. Only what Moodle takes for no text is refused, such as a
+        // null byte: a web service that returns it fails, and nobody could open the map any more.
+        if (!is_string($payload[$key]) || fix_utf8($payload[$key]) !== $payload[$key]) {
             throw new \invalid_parameter_exception('Invalid field type: ' . $key);
         }
     }

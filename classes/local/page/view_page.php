@@ -37,6 +37,7 @@ use mod_vimipad\local\service\journal_service;
 use mod_vimipad\local\service\peer_review_service;
 use mod_vimipad\local\service\snapshot_service;
 use mod_vimipad\local\service\workspace_service;
+use mod_vimipad\local\snapshot_phase;
 use mod_vimipad\local\submission_cohort;
 use mod_vimipad\profile\profiles;
 use moodle_url;
@@ -303,7 +304,7 @@ class view_page {
                     optional_param('statetoken', '', PARAM_ALPHANUM)
                 );
         } catch (\moodle_exception $e) {
-            redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
+            redirect($this->journal_url(), s($e->getMessage()), null, notification::NOTIFY_ERROR);
         }
         if ($result['snapshot'] === null) {
             redirect($this->journal_url(), get_string('submitpendingcount', 'mod_vimipad', $result['pending']));
@@ -345,7 +346,7 @@ class view_page {
                 $result = $service->$action(...$step);
             }
         } catch (\moodle_exception $e) {
-            redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
+            redirect($this->journal_url(), s($e->getMessage()), null, notification::NOTIFY_ERROR);
         }
         if ($result !== null && (int) $result['state'] === consensus_service::STATE_SUBMITTED) {
             $this->announce_submission((int) $result['snapshotid'], $workspace);
@@ -682,7 +683,7 @@ class view_page {
             $table->data[] = [
                 s($who),
                 $sizes[(int) $sub->snapshotid],
-                get_string('snapshotstatus_' . (int) $sub->status, 'mod_vimipad'),
+                s(snapshot_phase::label((int) $sub->status)),
                 html_writer::link(
                     $gradeurl,
                     get_string('viewandgrade', 'mod_vimipad'),

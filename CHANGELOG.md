@@ -8,7 +8,7 @@
 
 
 
-## 1.1.1, build 2026122900
+## 1.1.1, build 2026122901
 
 A maintenance release after an external review. Nothing has to be done after the update.
 
@@ -16,6 +16,8 @@ A maintenance release after an external review. Nothing has to be done after the
 - A label with characters such as `<` made a map unreadable for everybody who opened it,
   because the web service refused to hand it out. Labels are text and arrive as they were
   written, in all three collaboration modes. (#42)
+- Two characters that are no text (U+FFFE and U+FFFF) had the same effect. They are refused now, and
+  a map that contains them already can be opened.
 - The type of a concept, relation or container is an identifier. Anything else is refused on
   every way into a map: editing, import and restore. Maps with other types from before can
   still be read, edited and restored.
@@ -29,6 +31,15 @@ A maintenance release after an external review. Nothing has to be done after the
   checkbox for the minimum number of concepts keeps its value when the settings are saved.
 - The grading page shows the name of the diagram form in the language of the reader.
 - The list of all activities in a course is logged like that of other activities.
+- Feedback, annotations, reviews and notes are kept as they were typed. From "If a<b, then c>d"
+  only "If ad" was stored. A label like that can be a required or forbidden concept as well.
+- A damaged import file is refused with a message, not with an error of PHP or the database.
+- The list of submissions names the state of one that was opened again. It showed the technical
+  name of a missing text.
+- When a group hands in together through the web services, the submission is logged and the
+  others get the same messages as from the page.
+- Points for parts of a map that a scorer from somebody else gives are shown with their name.
+  Reviewers no longer see "0%" where such a scorer gives no score.
 
 ### Changed
 - The editor contains React 19.3.1 instead of 18.3.1.

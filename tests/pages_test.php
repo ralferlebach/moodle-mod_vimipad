@@ -583,6 +583,17 @@ final class pages_test extends \advanced_testcase {
         }
         $this->assertStringContainsString('snapshotid=' . $workspace->snapshotid, $page);
 
+        // Every state a submission can be in has a name.
+        foreach (['Reopened', 'Draft', 'Submitted', 'In review', 'Graded', 'Returned'] as $number => $name) {
+            $DB->set_field('vimipad_snapshot', 'status', $number - 1, ['id' => $workspace->snapshotid]);
+            $this->assertStringContainsString($name, $this->view(['tab' => 'grade']));
+        }
+        $DB->set_field('vimipad_snapshot', 'status', 1, ['id' => $workspace->snapshotid]);
+        $this->act(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid, 'reopen' => 1]);
+        $page = $this->view(['tab' => 'grade']);
+        $this->assertStringContainsString(get_string('phase_reopened', 'mod_vimipad'), $page);
+        $this->assertStringNotContainsString('[[', $page);
+
         // The details, with the way the map came about.
         $page = $this->view(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid]);
         $this->assertStringContainsString(get_string('gradetitle', 'mod_vimipad'), $page);
@@ -615,6 +626,23 @@ final class pages_test extends \advanced_testcase {
         foreach ([0 => 50, 1 => 3, 7 => 50] as $number => $count) {
             $page = $this->view(['tab' => 'grade', 'subspage' => $number]);
             $this->assertSame($count, substr_count($page, get_string('viewandgrade', 'mod_vimipad')));
+        }
+    }
+
+    /**
+     * A concept with any label can be asked for or forbidden.
+     */
+    public function test_required_label(): void {
+        global $DB;
+        $label = 'a<b <b>x</b>';
+        $this->prepare(['requiredconcepts' => $label, 'forbiddenconcepts' => '<3']);
+        $this->assertSame('<3', $DB->get_field('vimipad', 'forbiddenconcepts', ['id' => $this->instance->id]));
+        $workspace = $this->map('Ada');
+        $this->setUser($this->people['Ada']);
+        foreach (['Concept' => 0, '<3' => 0, $label => 1] as $have => $count) {
+            $DB->set_field('vimipad_node', 'label', $have, ['workspaceid' => $workspace->id]);
+            $this->act(['tab' => 'journal', 'dosubmit' => 1]);
+            $this->assertSame($count, $DB->count_records('vimipad_snapshot'), $have);
         }
     }
 

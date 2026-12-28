@@ -309,6 +309,60 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertStringContainsString(get_string('breakdown_missing', 'mod_vimipad'), $html);
         $this->assertStringContainsString('Sea &lt;i&gt;', $html);
         $this->assertStringNotContainsString('Sea <i>', $html);
+        $this->assertStringContainsString(get_string('scorepart:concepts', 'mod_vimipad') . ' ', $html);
+
+        // A scorer that somebody has added can have dimensions of its own.
+        $scorer = $this->createStub(\mod_vimipad\local\assess\scorer::class);
+        $scorer->method('supports_profile')->willReturn(true);
+        $scorer->method('get_name')->willReturn('New');
+        $scorer->method('score')->willReturn(
+            new \mod_vimipad\local\assess\result(0.5, ['<i>depth</i>' => 0.25], ['matched' => ['River']], [])
+        );
+        $known = new \ReflectionProperty(\mod_vimipad\local\assess\registry::class, 'cache');
+        $known->setValue(null, ['new' => $scorer]);
+        try {
+            $html = $this->page();
+        } finally {
+            \mod_vimipad\local\assess\registry::reset_cache();
+        }
+        $this->assertStringContainsString('&lt;i&gt;depth&lt;/i&gt; 25%', $html);
+        $this->assertStringNotContainsString('[[', $html);
+    }
+
+    /**
+     * What a teacher writes is kept as it is, and is only text wherever it is shown.
+     */
+    public function test_texts_are_kept(): void {
+        global $DB;
+        $this->prepare();
+        $text = 'If a<b, then c>d. I <3 it & <script>alert(1)</script>';
+        $this->send(['addannotation' => 1, 'commenttext' => $text]);
+        $this->assertSame($text, $DB->get_field('vimipad_annotation', 'commenttext', []));
+        $this->send(['savegrade' => 1, 'grade' => '40', 'feedback' => $text]);
+        $this->assertSame($text, $DB->get_field('vimipad_grade', 'feedback', []));
+        $this->assertSame(
+            [$text, (string) FORMAT_PLAIN],
+            array_values((array) $DB->get_record(
+                'grade_grades',
+                ['userid' => $this->student->id, 'rawgrade' => 40],
+                'feedback, feedbackformat'
+            ))
+        );
+        $sent = $this->ai($text);
+        $this->send(['genai' => 1, 'ainotes' => $text]);
+        $this->assertStringContainsString($text, $sent->prompts[0]);
+        $draftid = $DB->get_field('vimipad_aifeedback', 'id', []);
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => $text]);
+        $this->assertSame($text, $DB->get_field('vimipad_aifeedback', 'acceptedtext', []));
+
+        $page = $this->page();
+        $this->assertSame(3, substr_count($page, s($text)));
+        $instance = $DB->get_record('vimipad', ['id' => $this->instance->id]);
+        $feedback = \mod_vimipad\local\output\feedback_panel::render($this->context, $instance, (int) $this->student->id);
+        $this->assertStringContainsString('If a&lt;b, then c&gt;d. I &lt;3 it &amp; &lt;script', $feedback);
+        foreach ([$page, $feedback] as $html) {
+            $this->assertStringNotContainsString('<script>alert', $html);
+        }
     }
 
     /**

@@ -144,8 +144,9 @@ class snapshot_service {
      * @param int $userid The acting user id.
      * @param string $statetoken What the member of a group that agrees has seen, see
      *     consensus_service::state_token(). Not used otherwise.
-     * @return array{snapshot: ?stdClass, pending: int} The snapshot (null while
-     *     consensus is pending) and the number of members still to submit.
+     * @return array{snapshot: ?stdClass, pending: int, news: string} The snapshot (null while
+     *     consensus is pending), the number of members still to submit, and what the group should
+     *     hear of, see consensus_notifier::notify(), or ''.
      * @throws \moodle_exception If submission is closed or already submitted.
      */
     public function create_submission(
@@ -166,6 +167,7 @@ class snapshot_service {
                     ? null
                     : $DB->get_record('vimipad_snapshot', ['id' => $result['snapshotid']], '*', MUST_EXIST),
                 'pending' => $result['pending'],
+                'news' => $result['news'],
             ];
         }
 
@@ -178,7 +180,7 @@ class snapshot_service {
             }
             access::recheck_edit((int) $fresh->id, $userid);
 
-            return ['snapshot' => $this->finalize($instance, $fresh, $userid), 'pending' => 0];
+            return ['snapshot' => $this->finalize($instance, $fresh, $userid), 'pending' => 0, 'news' => ''];
         } finally {
             $lock->release();
         }

@@ -23,6 +23,7 @@ use core_external\external_single_structure;
 use core_external\external_value;
 use stdClass;
 use mod_vimipad\local\access;
+use mod_vimipad\local\consensus_notifier;
 use mod_vimipad\local\service\consensus_service;
 use mod_vimipad\local\service\push_service;
 use mod_vimipad\local\service\workspace_service;
@@ -209,6 +210,42 @@ class helper extends external_api {
             throw new \moodle_exception('error:noconsensus', 'mod_vimipad');
         }
         return [$instance, $context, (int) $params['groupid']];
+    }
+
+    /**
+     * Tell the group, and the log, about a step towards handing in together.
+     *
+     * The page does the same, so it makes no difference which way somebody takes.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $workspace The group workspace.
+     * @param \context $context The module context.
+     * @param string $news What has happened, see {@see consensus_notifier::notify()}, or '' for nothing to tell.
+     * @param int $snapshotid The submission, if the map was handed in just now, else 0.
+     * @param int[] $members Who had to agree before this step.
+     * @return void
+     */
+    public static function announce_consensus(
+        stdClass $instance,
+        stdClass $workspace,
+        \context $context,
+        string $news,
+        int $snapshotid,
+        array $members
+    ): void {
+        global $USER;
+
+        if ($snapshotid > 0) {
+            \mod_vimipad\event\snapshot_submitted::create([
+                'context' => $context,
+                'objectid' => $snapshotid,
+                'other' => ['workspaceid' => (int) $workspace->id],
+            ])->trigger();
+        }
+        if ($news !== '') {
+            $cm = get_coursemodule_from_id('vimipad', $context->instanceid, (int) $instance->course, false, MUST_EXIST);
+            consensus_notifier::notify($cm, $instance, $news, (int) $USER->id, $members);
+        }
     }
 
     /**

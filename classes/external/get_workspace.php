@@ -223,14 +223,15 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_node(\stdClass $node): array {
-        return [
+        // An older map can hold characters that Moodle takes for no text. Without them it can be opened.
+        return fix_utf8([
             'stableid' => $node->stableid,
             'type' => $node->type,
             'label' => (string) $node->label,
             'content' => (string) ($node->content ?? ''),
             'contentformat' => (int) ($node->contentformat ?? 0),
             'metadatajson' => (string) ($node->metadatajson ?? ''),
-        ];
+        ]);
     }
 
     /**
@@ -240,7 +241,7 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_relation(\stdClass $relation): array {
-        return [
+        return fix_utf8([
             'stableid' => $relation->stableid,
             'sourceid' => $relation->sourceid,
             'targetid' => $relation->targetid,
@@ -248,7 +249,7 @@ class get_workspace extends external_api {
             'label' => (string) $relation->label,
             'direction' => (int) $relation->direction,
             'metadatajson' => (string) ($relation->metadatajson ?? ''),
-        ];
+        ]);
     }
 
     /**
@@ -258,13 +259,13 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_container(\stdClass $container): array {
-        return [
+        return fix_utf8([
             'stableid' => $container->stableid,
             'type' => $container->type,
             'label' => (string) ($container->label ?? ''),
             'geometryjson' => (string) ($container->geometryjson ?? ''),
             'metadatajson' => (string) ($container->metadatajson ?? ''),
-        ];
+        ]);
     }
 
     /**

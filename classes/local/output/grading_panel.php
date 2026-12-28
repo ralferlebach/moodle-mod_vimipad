@@ -113,7 +113,9 @@ class grading_panel {
                     $targetstableid = clean_param($tid, PARAM_ALPHANUMEXT);
                 }
             }
-            $commenttext = required_param('commenttext', PARAM_TEXT);
+            // Free text here is kept as it was typed and escaped where it is shown. Cleaning it would cut
+            // "a<b" without a word.
+            $commenttext = required_param('commenttext', PARAM_RAW);
             \mod_vimipad\local\policy\limits::check_text(
                 $commenttext,
                 \mod_vimipad\local\policy\limits::MAX_TEXT,
@@ -155,7 +157,7 @@ class grading_panel {
 
         if (optional_param('genai', 0, PARAM_BOOL) && confirm_sesskey()) {
             require_capability('mod/vimipad:useai', $context);
-            $notes = optional_param('ainotes', '', PARAM_TEXT);
+            $notes = optional_param('ainotes', '', PARAM_RAW);
             $points = points_input::read('aipoints', (float) $instance->grade, $pageurl);
 
             if (!ai_feedback_service::is_available($context, $instance)) {
@@ -185,14 +187,14 @@ class grading_panel {
                 );
                 redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
             } catch (\moodle_exception $e) {
-                redirect($pageurl, $e->getMessage(), null, \core\output\notification::NOTIFY_ERROR);
+                redirect($pageurl, s($e->getMessage()), null, \core\output\notification::NOTIFY_ERROR);
             }
         }
 
         if (optional_param('acceptai', 0, PARAM_BOOL) && confirm_sesskey()) {
             require_capability('mod/vimipad:useai', $context);
             $aifeedbackid = required_param('aifeedbackid', PARAM_INT);
-            $acceptedtext = required_param('acceptedtext', PARAM_TEXT);
+            $acceptedtext = required_param('acceptedtext', PARAM_RAW);
             (new ai_feedback_service())->accept_draft($aifeedbackid, $snapshotid, $acceptedtext);
             redirect($pageurl, get_string('ai:draftaccepted', 'mod_vimipad'));
         }
@@ -221,7 +223,7 @@ class grading_panel {
         } else if (optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
             // Without points the form has no field for them.
             $rawgrade = points_input::read('grade', (float) $instance->grade, $pageurl);
-            $feedback = optional_param('feedback', '', PARAM_TEXT);
+            $feedback = optional_param('feedback', '', PARAM_RAW);
             (new grading_service())->save_grade(
                 $instance,
                 $workspace,
@@ -511,7 +513,7 @@ class grading_panel {
         try {
             $result = (new assess_service())->score_ai($context, $instance, (int) $snapshot->id, (int) $USER->id);
         } catch (\moodle_exception $e) {
-            echo $OUTPUT->notification($e->getMessage(), 'error');
+            echo $OUTPUT->notification(s($e->getMessage()), 'error');
             return;
         }
         if ($result === null) {
@@ -581,7 +583,10 @@ class grading_panel {
         if ($hasbreakdown) {
             $partlines = [];
             foreach ($result->partscores as $dimension => $value) {
-                $partlines[] = get_string('scorepart:' . $dimension, 'mod_vimipad') . ' ' . round($value * 100) . '%';
+                // A scorer that somebody has added can have dimensions of its own.
+                $name = get_string_manager()->string_exists('scorepart:' . $dimension, 'mod_vimipad')
+                    ? get_string('scorepart:' . $dimension, 'mod_vimipad') : s($dimension);
+                $partlines[] = $name . ' ' . round($value * 100) . '%';
             }
             if (!empty($partlines)) {
                 echo html_writer::tag('p', implode(', ', $partlines) . '.', ['class' => 'small']);

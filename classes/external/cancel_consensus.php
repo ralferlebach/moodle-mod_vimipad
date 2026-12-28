@@ -20,6 +20,7 @@ use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use mod_vimipad\local\service\consensus_service;
+use mod_vimipad\local\service\snapshot_service;
 
 /**
  * External function: cancel the group-consensus submission process.
@@ -54,7 +55,9 @@ class cancel_consensus extends external_api {
             ['cmid' => $cmid, 'groupid' => $groupid, 'statetoken' => $statetoken]
         );
         [$instance, $workspace, $context] = helper::consensus_context($cmid, $groupid, 'mod/vimipad:submit');
+        $members = (new snapshot_service())->consensus_required_userids($workspace, $context);
         (new consensus_service())->cancel($instance, $workspace, $context, (int) $USER->id, $statetoken);
+        helper::announce_consensus($instance, $workspace, $context, 'cancelled', 0, $members);
         return helper::consensus_result($instance, $workspace, $context, 0);
     }
 

@@ -579,17 +579,25 @@ class import_service {
     }
 
     /**
-     * Refuse a document with an element type no export contains, before anything is touched.
+     * Refuse a document with types or references no export contains, before anything is touched.
      *
      * @param array $data The normalized data.
      * @return void
-     * @throws \moodle_exception If a type is unusable.
+     * @throws \moodle_exception If a type or a reference is unusable.
      */
     private static function assert_types(array $data): void {
-        foreach (['nodes', 'relations', 'containers'] as $kind) {
+        $references = ['sourceid', 'targetid', 'containerstableid', 'itemstableid', 'itemtype'];
+        foreach (['nodes', 'relations', 'containers', 'memberships'] as $kind) {
             foreach (is_array($data[$kind] ?? null) ? $data[$kind] : [] as $element) {
-                $type = is_array($element) ? $element['type'] ?? null : null;
-                if ($type !== null && !(is_string($type) && operation_type::is_element_type($type))) {
+                if (!is_array($element)) {
+                    continue;
+                }
+                $type = $element['type'] ?? null;
+                $usable = $type === null || (is_string($type) && operation_type::is_element_type($type));
+                foreach ($references as $name) {
+                    $usable = $usable && (!isset($element[$name]) || is_string($element[$name]) || is_int($element[$name]));
+                }
+                if (!$usable) {
                     throw new \moodle_exception('error:importformat', 'mod_vimipad');
                 }
             }

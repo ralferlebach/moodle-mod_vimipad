@@ -170,6 +170,14 @@ final class peer_review_panel_test extends \advanced_testcase {
         $this->assertSame('Good', $stored()->reviewcomment);
         $this->assertStringContainsString(get_string('peerreviewdone', 'mod_vimipad'), $this->page('Reviewer'));
 
+        // The comment is kept as it is, and is only text.
+        $text = 'a<b & <script>alert(1)</script>';
+        $this->assertTrue($this->send('Reviewer', ['peercomment' => $text]));
+        $this->assertSame($text, $stored()->reviewcomment);
+        $page = $this->page('Reviewer', (int) $this->review->id);
+        $this->assertStringContainsString(s($text), $page);
+        $this->assertStringNotContainsString($text, $page);
+
         // What is no number from 0 to 100 changes nothing, and none at all is not zero.
         $before = $stored();
         foreach (['250', '100.01', '-5', 'abc', '7 of 10', '1e999', 'NAN', '0b1'] as $sent) {
@@ -196,5 +204,20 @@ final class peer_review_panel_test extends \advanced_testcase {
         $html = $this->page('Reviewer', (int) $this->review->id);
         $this->assertStringContainsString(get_string('peerreviewguidance', 'mod_vimipad'), $html);
         $this->assertMatchesRegularExpression('~: 100%~', $html);
+
+        // No score is not a score of 0.
+        $scorer = $this->createStub(\mod_vimipad\local\assess\scorer::class);
+        $scorer->method('supports_profile')->willReturn(true);
+        $scorer->method('get_name')->willReturn('New <scorer>');
+        $scorer->method('score')->willReturn(\mod_vimipad\local\assess\result::without_score('Broken'));
+        $known = new \ReflectionProperty(\mod_vimipad\local\assess\registry::class, 'cache');
+        $known->setValue(null, ['new' => $scorer]);
+        try {
+            $html = $this->page('Reviewer', (int) $this->review->id);
+        } finally {
+            \mod_vimipad\local\assess\registry::reset_cache();
+        }
+        $this->assertStringContainsString('New &lt;scorer&gt;', $html);
+        $this->assertStringNotContainsString('%', $html);
     }
 }

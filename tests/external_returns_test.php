@@ -19,6 +19,7 @@ namespace mod_vimipad;
 use core_external\external_api;
 use mod_vimipad\external\cancel_consensus;
 use mod_vimipad\external\confirm_consensus;
+use mod_vimipad\external\create_snapshot;
 use mod_vimipad\external\get_consensus_status;
 use mod_vimipad\external\get_journal_entries;
 use mod_vimipad\external\get_layout_history;
@@ -50,6 +51,8 @@ require_once($CFG->dirroot . '/mod/vimipad/lib.php');
  * @covers     \mod_vimipad\external\get_journal_entries
  * @covers     \mod_vimipad\external\get_layout_history
  * @covers     \mod_vimipad\external\import_map
+ * @covers     \mod_vimipad\external\create_snapshot
+ * @covers     \mod_vimipad\external\helper
  */
 final class external_returns_test extends \advanced_testcase {
     /** @var \stdClass The activity instance. */
@@ -129,6 +132,69 @@ final class external_returns_test extends \advanced_testcase {
         $cancelled = cancel_consensus::execute($cmid, $groupid, $status['statetoken']);
         $cancelled = external_api::clean_returnvalue(cancel_consensus::execute_returns(), $cancelled);
         $this->assertIsArray($cancelled);
+    }
+
+    /**
+     * Handing in together by web service is logged, and the others hear of it, as on the page.
+     *
+     * @return void
+     */
+    public function test_consensus_is_announced(): void {
+        global $DB;
+        $cmid = (int) $this->instance->cmid;
+        $wsid = (int) $this->workspace->id;
+        $messages = $this->redirectMessages();
+        $events = $this->redirectEvents();
+        $token = fn(): string => get_consensus_status::execute($cmid, 0)['statetoken'];
+        $news = function () use ($messages, $events): array {
+            $sent = array_map(static fn(\stdClass $one): array => [
+                (int) $one->useridfrom, (int) $one->useridto, $one->subject,
+            ], $messages->get_messages());
+            $logged = array_filter(
+                $events->get_events(),
+                static fn(\core\event\base $one): bool => $one instanceof \mod_vimipad\event\snapshot_submitted
+            );
+            $messages->clear();
+            $events->clear();
+            return [$sent, array_map(static fn($one): array => [(int) $one->objectid, $one->other], array_values($logged))];
+        };
+        $names = [];
+        foreach ([$this->u1, $this->u2] as $id) {
+            $names[$id] = (object) [
+                'activity' => format_string($this->instance->name), 'user' => fullname(\core_user::get_user($id)),
+            ];
+        }
+        $tells = fn(int $from, int $to, string $what): array => [[
+            $from, $to, get_string("message:consensus:$what:subject", 'mod_vimipad', $names[$from]),
+        ]];
+
+        $this->setUser($this->u1);
+        $news();
+        start_consensus::execute($cmid, 0, $token());
+        $this->assertSame([$tells($this->u1, $this->u2, 'started'), []], $news());
+        // Once more says nothing new.
+        $seen = $token();
+        confirm_consensus::execute($cmid, 0, $seen);
+        $this->assertSame([[], []], $news());
+
+        $this->setUser($this->u2);
+        cancel_consensus::execute($cmid, 0, $token());
+        $this->assertSame([$tells($this->u2, $this->u1, 'cancelled'), []], $news());
+        // A step that is refused is none.
+        try {
+            confirm_consensus::execute($cmid, 0, $seen);
+            $this->fail('An old state was accepted');
+        } catch (\moodle_exception $refused) {
+            $this->assertSame([[], []], $news());
+        }
+
+        // The function for a single person takes part in the same way.
+        create_snapshot::execute($cmid, $wsid, $token());
+        $this->assertSame([$tells($this->u2, $this->u1, 'started'), []], $news());
+        $this->setUser($this->u1);
+        confirm_consensus::execute($cmid, 0, $token());
+        $snapshotid = (int) $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $wsid], MUST_EXIST);
+        $this->assertSame([$tells($this->u1, $this->u2, 'submitted'), [[$snapshotid, ['workspaceid' => $wsid]]]], $news());
     }
 
     /**

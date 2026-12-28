@@ -242,7 +242,7 @@ class mod_vimipad_mod_form extends moodleform_mod {
             get_string('requiredconcepts', 'mod_vimipad'),
             ['rows' => 3, 'cols' => 40]
         );
-        $mform->setType('requiredconcepts', PARAM_TEXT);
+        $mform->setType('requiredconcepts', PARAM_RAW);
         $mform->addHelpButton('requiredconcepts', 'requiredconcepts', 'mod_vimipad');
 
         $mform->addElement(
@@ -251,7 +251,7 @@ class mod_vimipad_mod_form extends moodleform_mod {
             get_string('forbiddenconcepts', 'mod_vimipad'),
             ['rows' => 3, 'cols' => 40]
         );
-        $mform->setType('forbiddenconcepts', PARAM_TEXT);
+        $mform->setType('forbiddenconcepts', PARAM_RAW);
         $mform->addHelpButton('forbiddenconcepts', 'forbiddenconcepts', 'mod_vimipad');
 
         $mform->addElement(
