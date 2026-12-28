@@ -17,11 +17,9 @@
  * Arrange keeps every node on the canvas when nothing has been stored yet.
  *
  * A map built through the form - the usual case in a database field - can have
- * no stored positions; the canvas shows positions it computes itself. Arrange
- * used to start from the stored layout alone, so every such node began at the
- * canvas origin and was spread into negative coordinates. The read-only view
- * keeps its frame on the canvas, so the whole map vanished and could not be
- * reached again.
+ * no stored positions; the canvas shows positions it computes itself. If Arrange
+ * started from the stored layout alone, such nodes would end up in negative
+ * coordinates, where the read-only view does not show them.
  *
  * @module mod_vimipad/tests/arrange_without_layout
  */

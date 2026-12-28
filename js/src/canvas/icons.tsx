@@ -160,11 +160,7 @@ export function SvgLockBadge(
     );
 }
 export function ShapeGlyph({shape, size = 20}: {shape: NodeShape; size?: number}): React.ReactElement {
-    // Draw the real node geometry rather than a second, simplified set of
-    // glyphs. A picker that falls back to a plain box for every shape it does
-    // not know leaves the author guessing which button is a decision and which
-    // is a stock — and a separate glyph set would drift from the canvas as soon
-    // as a shape is added.
+    // The geometry of the canvas, so that a new shape looks the same in the picker.
     // Draw at a realistic node size and scale down, rather than drawing tiny.
     // Shapes with a fixed corner radius (roundrect uses 10) would otherwise be
     // clamped to half the height and come out as a capsule, making a rounded

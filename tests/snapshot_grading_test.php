@@ -332,14 +332,16 @@ final class snapshot_grading_test extends \advanced_testcase {
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $wsid], '*', MUST_EXIST);
         $service = new snapshot_service();
 
+        $seen = fn(): string => \mod_vimipad\local\service\consensus_service::state_token($instance, $workspace);
+
         // First member submits: pending, no snapshot, still unlocked.
-        $first = $service->create_submission($instance, $workspace, $context, (int) $u1->id);
+        $first = $service->create_submission($instance, $workspace, $context, (int) $u1->id, $seen());
         $this->assertNull($first['snapshot']);
         $this->assertSame(1, $first['pending']);
         $this->assertSame(0, (int) $DB->get_field('vimipad_workspace', 'locked', ['id' => $wsid]));
 
         // Second member submits: the map is submitted, locked and intents cleared.
-        $second = $service->create_submission($instance, $workspace, $context, (int) $u2->id);
+        $second = $service->create_submission($instance, $workspace, $context, (int) $u2->id, $seen());
         $this->assertNotNull($second['snapshot']);
         $this->assertSame(0, $second['pending']);
         $this->assertSame(1, (int) $DB->get_field('vimipad_workspace', 'locked', ['id' => $wsid]));

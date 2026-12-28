@@ -1,0 +1,25 @@
+{
+  "workflows": {
+    "moodle-release.yml": [
+      "Bundle reproducibility",
+      "CI / MOODLE_405_STABLE / PHP 8.2 / mariadb",
+      "CI / MOODLE_405_STABLE / PHP 8.3 / pgsql",
+      "CI / MOODLE_500_STABLE / PHP 8.2 / pgsql",
+      "CI / MOODLE_500_STABLE / PHP 8.3 / mariadb",
+      "CI / MOODLE_501_STABLE / PHP 8.3 / pgsql",
+      "CI / MOODLE_501_STABLE / PHP 8.3 / mariadb",
+      "CI / MOODLE_502_STABLE / PHP 8.3 / pgsql",
+      "CI / MOODLE_503_STABLE / PHP 8.3 / pgsql",
+      "CI complete"
+    ],
+    "playwright.yml": [
+      "Browser stories / MOODLE_405_STABLE",
+      "Browser stories / MOODLE_503_STABLE"
+    ],
+    "security.yml": [
+      "npm audit",
+      "Workflow lint",
+      "Static rules"
+    ]
+  }
+}

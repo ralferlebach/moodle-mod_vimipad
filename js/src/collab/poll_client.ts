@@ -43,6 +43,10 @@ export interface PollClientOptions {
     /** Called each poll with workspace-level state (lock status, active profile). */
     onWorkspaceState?: (state: {locked: number; profile: string}) => void;
     onError?: (error: Error) => void;
+    /** Tells whether a layout of our own was saved meanwhile, see ApiClient.layoutMark(). */
+    layoutMark?: () => number | null;
+    /** Whether nobody is looking, so that there is no need to ask. */
+    paused?: () => boolean;
     /** Clock, injectable for tests. Defaults to Date.now. */
     now?: () => number;
     /** Timer scheduler, injectable for tests. Defaults to setTimeout. */
@@ -129,6 +133,7 @@ export class PollClient {
     public async pollOnce(): Promise<void> {
         const clock = this.opts.now ?? Date.now;
         const started = clock();
+        const mark = this.opts.layoutMark?.() ?? null;
         try {
             const raw = await this.opts.transport('mod_vimipad_poll_changes', {
                 cmid: this.opts.cmid,
@@ -148,12 +153,16 @@ export class PollClient {
             }
             // Forward the layout (positions + sizes) only when it changed since
             // the last poll; the server sends an empty string when unchanged, so
-            // an unchanged layout is not re-applied every tick.
-            if (poll.layoutjson && this.opts.onLayout) {
-                this.opts.onLayout(poll.layoutjson);
-            }
-            if (typeof poll.layouttime === 'number' && poll.layouttime > this.layoutTime) {
-                this.layoutTime = poll.layouttime;
+            // an unchanged layout is not re-applied every tick. An answer that crossed
+            // with a layout of our own is left out: it would undo on the screen what the
+            // person has just moved. The next poll brings the layout as it is then.
+            if (!this.opts.layoutMark || (mark !== null && this.opts.layoutMark() === mark)) {
+                if (poll.layoutjson && this.opts.onLayout) {
+                    this.opts.onLayout(poll.layoutjson);
+                }
+                if (typeof poll.layouttime === 'number' && poll.layouttime > this.layoutTime) {
+                    this.layoutTime = poll.layouttime;
+                }
             }
             // Forward workspace-level state (lock/profile) so a submission lock or
             // a display-type change reaches collaborators without a reload.
@@ -213,20 +222,43 @@ export class PollClient {
     }
 
     /**
+     * Ask now instead of waiting for the interval, unless a request is under way anyway.
+     *
+     * @returns void
+     */
+    public wake(): void {
+        if (this.handle !== null) {
+            (this.opts.cancel ?? clearTimeout)(this.handle);
+            this.interval = this.opts.adaptive.base;
+            this.loop();
+        }
+    }
+
+    /**
      * Internal loop step: poll, then schedule the next poll after the interval.
      *
      * @returns void
      */
     private loop(): void {
+        this.handle = null;
+        if (this.opts.paused?.()) {
+            this.interval = this.opts.adaptive.max;
+            this.next();
+            return;
+        }
+        void this.pollOnce().then(() => this.next());
+    }
+
+    /**
+     * Schedule the next step, unless the client was stopped meanwhile.
+     *
+     * @returns void
+     */
+    private next(): void {
         if (!this.running) {
             return;
         }
-        void this.pollOnce().then(() => {
-            if (!this.running) {
-                return;
-            }
-            const schedule = this.opts.schedule ?? ((fn, ms) => window.setTimeout(fn, ms));
-            this.handle = schedule(() => this.loop(), this.interval);
-        });
+        const schedule = this.opts.schedule ?? ((fn, ms) => window.setTimeout(fn, ms));
+        this.handle = schedule(() => this.loop(), this.interval);
     }
 }

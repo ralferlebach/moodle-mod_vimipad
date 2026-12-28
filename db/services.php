@@ -72,7 +72,7 @@ $functions = [
         'description' => 'Poll for operations since a revision, the current layout and active element leases.',
         'type' => 'read',
         'ajax' => true,
-        'capabilities' => 'mod/vimipad:editown, mod/vimipad:editgroup',
+        'capabilities' => 'mod/vimipad:view',
     ],
 
     'mod_vimipad_acquire_lock' => [
@@ -188,5 +188,13 @@ $functions = [
         'type' => 'write',
         'ajax' => true,
         'capabilities' => 'mod/vimipad:editown, mod/vimipad:editgroup',
+    ],
+    'mod_vimipad_import_map_all_groups' => [
+        'classname' => 'mod_vimipad\external\import_map_all_groups',
+        'methodname' => 'execute',
+        'description' => 'Import a JSON or XML export into the maps of all groups of an activity.',
+        'type' => 'write',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:editgroup, mod/vimipad:editallgroups',
     ],
 ];

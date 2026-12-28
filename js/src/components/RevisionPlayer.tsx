@@ -29,7 +29,7 @@ import {ApiClient} from '../api/service';
 import {CanvasView} from './CanvasView';
 import {computeLayout} from '../graph/autolayout';
 import {decodeLayout} from '../canvas/layout_codec';
-import {LayoutMap} from '../types';
+import {decodeHistory, HistoricalLayout, layoutAt} from '../graph/layout_history';
 import {ReplayEngine, Operation} from '../graph/reconstruct';
 import {PLAYBACK_SPEEDS, PlaybackSpeed, stepDelayMs} from '../graph/player_timing';
 import {EditorState} from '../store/reducer';
@@ -115,6 +115,10 @@ export function RevisionPlayer(props: Props): React.ReactElement {
     const {api, workspaceid, maxRevision, t} = props;
     const total = Math.max(1, maxRevision);
     const [current, setCurrent] = useState(total);
+    // The step chosen last, for the loading code: it starts with the player and
+    // finishes later, when the viewer may already have moved the scrubber.
+    const currentRef = useRef(current);
+    currentRef.current = current;
     const [state, setState] = useState<EditorState>(EMPTY);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -131,9 +135,9 @@ export function RevisionPlayer(props: Props): React.ReactElement {
     const [effectiveMax, setEffectiveMax] = useState(total);
     // True when the op-log was only partially loaded (history truncated).
     const [truncated, setTruncated] = useState(false);
-    // The node-layout history ({revision, positions}), ascending by revision.
+    // The node-layout history (positions and sizes), ascending by revision.
     // A frame at revision r uses the newest entry with revision <= r.
-    const [layoutHistory, setLayoutHistory] = useState<{revision: number; positions: LayoutMap}[]>([]);
+    const [layoutHistory, setLayoutHistory] = useState<HistoricalLayout[]>([]);
     const liveState = useRef<EditorState | null>(null);
     // Held across the on-demand frame construction so shown states carry the
     // right profile/form config without re-reading the live state each time.
@@ -188,10 +192,7 @@ export function RevisionPlayer(props: Props): React.ReactElement {
                         return;
                     }
                     if (Array.isArray(rawHistory)) {
-                        setLayoutHistory(rawHistory.map(h => ({
-                            revision: h.revision,
-                            positions: decodeLayout(h.layoutjson).positions,
-                        })));
+                        setLayoutHistory(decodeHistory(rawHistory));
                     }
                 } catch {
                     // Ignore: fall back to auto-layout for historical frames.
@@ -254,7 +255,7 @@ export function RevisionPlayer(props: Props): React.ReactElement {
                         setHistoryIncomplete(true);
                     }
                 }
-                showAt(Math.min(current, cap));
+                showAt(Math.min(currentRef.current, cap));
                 setError(null);
             } catch (e) {
                 if (!cancelled) {
@@ -267,10 +268,9 @@ export function RevisionPlayer(props: Props): React.ReactElement {
         return () => {
             cancelled = true;
         };
-        // Build once for the given workspace/bound; `current` is intentionally
-        // excluded so refetching does not happen on every scrub.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [api, workspaceid, total]);
+        // Built once for the given workspace/bound; the current step is read
+        // through a ref, so scrubbing does not fetch everything again.
+    }, [api, workspaceid, total, showAt]);
 
     // Playback timer: advance one revision per tick, stop at the end.
     useEffect(() => {
@@ -291,23 +291,19 @@ export function RevisionPlayer(props: Props): React.ReactElement {
     // When the history is incomplete, show the live current map (a faithful
     // static view) instead of an unfaithful partial animation.
     const shownState = historyIncomplete && liveState.current ? liveState.current : state;
+    const showsLive = shownState === liveState.current;
+    // The live fallback uses the live layout; a frame uses the newest recorded
+    // layout at or before its revision. Either way positions and sizes come from
+    // the same record.
+    const recorded = useMemo(
+        () => showsLive
+            ? decodeLayout(shownState.layoutjson ?? '')
+            : layoutAt(layoutHistory, shownState.revision),
+        [showsLive, shownState.layoutjson, shownState.revision, layoutHistory]
+    );
     const shownLayout = useMemo(
-        () => {
-            // Pick the newest recorded layout at or before the shown revision, so
-            // moves and re-placements from the past are visible. Nodes with no
-            // recorded position fall back to the deterministic auto-layout.
-            const rev = shownState.revision;
-            let stored: LayoutMap = {};
-            for (const entry of layoutHistory) {
-                if (entry.revision <= rev) {
-                    stored = entry.positions;
-                } else {
-                    break;
-                }
-            }
-            return computeLayout(shownState.nodes, stored, shownState.relations, shownState.profile);
-        },
-        [shownState.nodes, shownState.relations, shownState.profile, shownState.revision, layoutHistory]
+        () => computeLayout(shownState.nodes, recorded.positions, shownState.relations, shownState.profile),
+        [shownState.nodes, shownState.relations, shownState.profile, recorded]
     );
 
     const togglePlay = useCallback(() => {
@@ -383,7 +379,7 @@ export function RevisionPlayer(props: Props): React.ReactElement {
                     layout={shownLayout}
                     profile={shownState.profile}
                     formconfig={shownState.formconfig}
-                    sizes={{}}
+                    sizes={recorded.sizes}
                     disabled={true}
                     onNodeMoved={noop}
                     t={t}

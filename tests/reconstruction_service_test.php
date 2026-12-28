@@ -178,4 +178,39 @@ final class reconstruction_service_test extends \advanced_testcase {
         }
         return $keyed;
     }
+
+    /**
+     * A log with gaps - unreadable, without an id, about something unknown - is replayed
+     * as far as it goes.
+     *
+     * @return void
+     */
+    public function test_a_log_with_gaps(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $log = [
+            ['node_create', '{"stableid":"node_a"}'], ['node_create', 'unreadable'], ['node_create', '{"label":"no id"}'],
+            ['node_update', '{"stableid":"gone","label":"x"}'], ['node_delete', '{"stableid":"gone"}'],
+            ['relation_create', '{"stableid":"rel_a"}'], ['relation_update', '{"stableid":"gone"}'],
+            ['relation_delete', '{"stableid":"gone"}'], ['relation_retarget', '{"stableid":"gone","newsource":"node_a"}'],
+            ['relation_create', '{"stableid":"rel_b","sourceid":"node_a","targetid":"node_a"}'],
+            ['relation_retarget', '{"stableid":"rel_b"}'],
+            ['container_create', '{"stableid":"cont_a"}'], ['container_update', '{"stableid":"gone"}'],
+            ['container_delete', '{"stableid":"gone"}'], ['membership_add', '{"stableid":"x"}'],
+        ];
+        foreach ($log as $i => [$type, $payload]) {
+            $DB->insert_record('vimipad_operation', (object) [
+                'workspaceid' => 5, 'revision' => $i + 1, 'operationtype' => $type, 'payloadjson' => $payload,
+                'userid' => 2, 'timecreated' => 1,
+            ]);
+        }
+        $state = (new reconstruction_service())->reconstruct(5, 99);
+        $this->assertSame(['concept'], array_column($state['nodes'], 'type'));
+        // The relation without ends is none.
+        $this->assertSame(['rel_b'], array_column($state['relations'], 'stableid'));
+        $this->assertSame(['link', 1], [$state['relations'][0]->type, $state['relations'][0]->direction]);
+        $this->assertSame(['group'], array_column($state['containers'], 'type'));
+        $nothing = ['nodes' => [], 'relations' => [], 'containers' => []];
+        $this->assertSame($nothing, (new reconstruction_service())->reconstruct(5, 0));
+    }
 }

@@ -16,7 +16,7 @@
 /**
  * Template lock panel for authors: lists nodes and relations with a per-element
  * lock toggle and an "allow renaming" sub-toggle. Setting a lock writes the
- * lock metadata (server-enforced since 0.6.4) via the host's update handler.
+ * lock metadata (enforced by the server) via the host's update handler.
  *
  * Shown only to users who may manage the template (canmanage). A locked element
  * cannot be restructured or deleted by learners; enabling "allow renaming" keeps
@@ -91,7 +91,7 @@ function LockRow(props: RowProps): React.ReactElement {
                 <span className="vimipad-lock-label">{label || t(`editor:${kind}`)}</span>
             </label>
             {state.locked && (
-                <label className="vimipad-lock-suboption ml-3">
+                <label className="vimipad-lock-suboption ms-3">
                     <input
                         type="checkbox"
                         checked={allowLabel}

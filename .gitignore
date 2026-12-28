@@ -67,3 +67,9 @@ tests/playwright/playwright-report/
 tests/playwright/.env
 tests/playwright/.env.sh
 tests/playwright/blob-report/
+
+# No run writes a log that belongs in the repository.
+*.log
+
+# Python byte code of the workflow scripts.
+__pycache__/

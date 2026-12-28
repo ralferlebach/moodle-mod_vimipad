@@ -37,6 +37,9 @@ namespace mod_vimipad\local\service;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class lock_service {
+    /** @var string[] The kinds of element a lease can be taken on. */
+    private const TARGET_TYPES = ['node', 'relation', 'container'];
+
     /**
      * Try to acquire a lease on an element.
      *
@@ -45,15 +48,19 @@ class lock_service {
      * the current holder so the caller can show presence ("edited by …").
      *
      * @param int $workspaceid The workspace id.
-     * @param string $targettype 'node' or 'relation'.
+     * @param string $targettype One of TARGET_TYPES.
      * @param string $stableid The element stable id.
      * @param int $userid The requesting user id.
      * @param int $ttl Lease lifetime in seconds.
      * @return \stdClass {acquired: bool, userid: int, timeexpires: int}
+     * @throws \invalid_parameter_exception If a map has no elements of this type.
      */
     public function acquire(int $workspaceid, string $targettype, string $stableid, int $userid, int $ttl): \stdClass {
         global $DB;
 
+        if (!in_array($targettype, self::TARGET_TYPES, true)) {
+            throw new \invalid_parameter_exception('Unknown element type: ' . $targettype);
+        }
         $now = time();
         $expires = $now + max(1, $ttl);
 
@@ -152,7 +159,7 @@ class lock_service {
      * Renew (heartbeat) a lease the caller holds.
      *
      * @param int $workspaceid The workspace id.
-     * @param string $targettype 'node' or 'relation'.
+     * @param string $targettype One of TARGET_TYPES.
      * @param string $stableid The element stable id.
      * @param int $userid The requesting user id.
      * @param int $ttl Lease lifetime in seconds.
@@ -206,7 +213,7 @@ class lock_service {
      * Release a lease the caller holds. No-op if not held by the caller.
      *
      * @param int $workspaceid The workspace id.
-     * @param string $targettype 'node' or 'relation'.
+     * @param string $targettype One of TARGET_TYPES.
      * @param string $stableid The element stable id.
      * @param int $userid The requesting user id.
      * @return void

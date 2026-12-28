@@ -16,10 +16,9 @@
 /**
  * The editor application shell.
  *
- * M3 scope: a graphical canvas (draggable nodes, auto-layout, persisted
- * positions) and an equal-rights relation list view with retarget-by-dropdown
- * and drag-and-drop. Both views share one optimistic state reconciled against
- * the server revision; layout is persisted separately (non-revisioned).
+ * A canvas and a list with the same rights. Both share one optimistic state that is
+ * reconciled against the server revision; the layout is saved separately and has
+ * no revision.
  *
  * @module     mod_vimipad/components/EditorApp
  * @copyright  2026 Ralf Erlebach
@@ -35,16 +34,17 @@ import {
     ContainerBox, parseGeometry, serializeGeometry, isNodePinnedForRearrange,
 } from '../canvas/container_geometry';
 import {computeContentBounds, downloadCanvasPdf, downloadCanvasPng, downloadCanvasSvg, extractMapData} from '../canvas/svg_export';
-import {EditorState, reduce} from '../store/reducer';
+import {EditorState, labelFor, reduce} from '../store/reducer';
 import {History, HistoryEntry, OpSpec} from '../store/history';
 import {CanvasView} from './CanvasView';
 import {JournalPanel} from './JournalPanel';
 import {RelationListView} from './RelationListView';
 import {FA, Icon} from '../canvas/icons';
-import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiNode, VimiRelation} from '../types';
+import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
 import {decodeLayout, encodeLayout} from '../canvas/layout_codec';
-import {isGroupLocked} from '../canvas/element_lock';
+import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
+import {useKeepFocus} from '../hooks/use_keep_focus';
 import {useConstraintHints} from '../hooks/use_constraint_hints';
 import {ConstraintBanner} from './ConstraintBanner';
 import {LockKind} from './LockPanel';
@@ -76,13 +76,34 @@ function nodeCreateSpec(node: VimiNode): OpSpec {
  * @returns The relation_create op spec.
  */
 function relationCreateSpec(rel: VimiRelation): OpSpec {
-    return {
-        type: 'relation_create',
-        payload: {
-            stableid: rel.stableid, sourceid: rel.sourceid, targetid: rel.targetid,
-            type: rel.type, label: rel.label, direction: rel.direction,
-        },
+    const payload: Record<string, unknown> = {
+        stableid: rel.stableid, sourceid: rel.sourceid, targetid: rel.targetid,
+        type: rel.type, label: rel.label, direction: rel.direction,
     };
+    if (rel.metadatajson) {
+        payload.metadatajson = rel.metadatajson;
+    }
+    return {type: 'relation_create', payload};
+}
+
+/**
+ * Operation that recreates a container (used to undo a deletion).
+ *
+ * Everything the container carried has to come back: without its label and its
+ * metadata the restored box lost its name, its style and its template locks.
+ *
+ * @param container The container to reconstruct.
+ * @returns The container_create op spec.
+ */
+function containerCreateSpec(container: VimiContainer): OpSpec {
+    const payload: Record<string, unknown> = {
+        stableid: container.stableid, type: container.type, label: container.label,
+        geometryjson: container.geometryjson ?? '',
+    };
+    if (container.metadatajson) {
+        payload.metadatajson = container.metadatajson;
+    }
+    return {type: 'container_create', payload};
 }
 
 interface Props {
@@ -102,6 +123,8 @@ interface Props {
     embedded?: boolean;
     /** Show an in-editor Map/List toggle (read-only embeds). */
     showViewToggle?: boolean;
+    /** How many groups an import into all groups would reach; 0 if not allowed. */
+    importGroups?: number;
 }
 
 type ViewMode = 'canvas' | 'list' | 'tools';
@@ -120,7 +143,8 @@ const EMPTY: EditorState = {
  */
 export function EditorApp(props: Props): React.ReactElement {
     const {api, t, groupid = 0, initialView = 'canvas', targetUserid = 0, arrangeIterations,
-        arrangeShrink = true, embedded = false, showViewToggle = false} = props;
+        arrangeShrink = true, embedded = false, showViewToggle = false,
+        importGroups = 0} = props;
     const [state, dispatch] = useReducer(reduce, EMPTY);
     const [view, setView] = useState<ViewMode>(initialView);
     const [stored, setStored] = useState<LayoutMap>({});
@@ -157,10 +181,8 @@ export function EditorApp(props: Props): React.ReactElement {
     // Polite screen-reader announcements for actions with little visual feedback.
     const [status, setStatus] = useState('');
     const statusTick = useRef(false);
-    // Guards Arrange against re-entry: the action persists a layout save and a
-    // sequence of container_update operations against the current revision, so a
-    // second press while the first is still awaiting would interleave op-batches
-    // on a stale revision and corrupt container membership. One press at a time.
+    // One Arrange at a time: a second one while the first still waits would mix its
+    // operations into the same revision and corrupt the container membership.
     const arrangingRef = useRef(false);
     const [arranging, setArranging] = useState(false);
     const announce = useCallback((text: string) => {
@@ -169,6 +191,10 @@ export function EditorApp(props: Props): React.ReactElement {
         statusTick.current = !statusTick.current;
         setStatus(statusTick.current ? text : `${text}\u00a0`);
     }, []);
+    // What an edit has done, with the words of the element: "Added: Water becomes Steam".
+    const tell = useCallback((what: 'added' | 'changed' | 'deleted', ...words: string[]) => {
+        announce(t(`editor:${what}`).replace('{$a}', () => words.filter(word => word !== '').join(' ')));
+    }, [announce, t]);
     const syncHistory = useCallback(() => {
         setCanUndo(historyRef.current.canUndo());
         setCanRedo(historyRef.current.canRedo());
@@ -202,6 +228,25 @@ export function EditorApp(props: Props): React.ReactElement {
 
     const importInputRef = useRef<HTMLInputElement>(null);
     const [importReplace, setImportReplace] = useState(false);
+    const [importAll, setImportAll] = useState(false);
+    // A document waiting for the confirmation that it may replace every group's
+    // map, and the note about the last import into all groups.
+    const [pendingImport, setPendingImport] = useState<string | null>(null);
+    const [importNote, setImportNote] = useState('');
+
+    const importIntoAll = useCallback(async (text: string): Promise<void> => {
+        setPendingImport(null);
+        setBusy(true);
+        try {
+            const result = await api.importMapAllGroups(text, importReplace ? 'replace' : 'append');
+            await load();
+            setImportNote(t('editor:importalldone').replace('{$a}', String(result.groups)));
+        } catch (e) {
+            setError((e as Error).message);
+        } finally {
+            setBusy(false);
+        }
+    }, [api, importReplace, load, t]);
 
     const onImportFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -220,12 +265,21 @@ export function EditorApp(props: Props): React.ReactElement {
                 }
                 text = embedded;
             }
+            setImportNote('');
+            if (importAll && importGroups > 0) {
+                if (importReplace) {
+                    setPendingImport(text);
+                } else {
+                    await importIntoAll(text);
+                }
+                return;
+            }
             await api.importMap(stateRef.current.workspaceid, text, importReplace ? 'replace' : 'append');
             await load();
         } catch (e) {
             setError((e as Error).message);
         }
-    }, [api, load, importReplace, t]);
+    }, [api, load, importReplace, importAll, importGroups, importIntoAll, t]);
 
     // Feed operations polled from collaborators into the local state. Layout
     // changes travel on the separate layout channel and are reconciled below.
@@ -284,6 +338,7 @@ export function EditorApp(props: Props): React.ReactElement {
     );
     const readonly = api.isReadonly();
     const disabled = busy || loading || state.locked === 1 || readonly;
+    useKeepFocus(rootRef, disabled, '.vimipad-listview-heading');
 
     // Soft, non-blocking constraint hints, refreshed (debounced) as the map
     // changes. Only for the editing owner of an open map.
@@ -308,12 +363,8 @@ export function EditorApp(props: Props): React.ReactElement {
     ): Promise<{revision: number; stableid: string} | null> => {
         setBusy(true);
         try {
-            // Read the revision from the ref, not the render-time closure: two
-            // edits fired in quick succession (e.g. a container select-drag
-            // immediately followed by a shape pick) would otherwise send the
-            // pre-first-edit revision on the second call, get rejected on a
-            // revision mismatch, and trigger a full reload that drops the
-            // selection. The ref always holds the latest acknowledged revision.
+            // The ref holds the latest acknowledged revision, the closure only that of the
+            // last render: the second of two quick edits would be refused as outdated.
             const res = await api.applyOperation(
                 stateRef.current.workspaceid, revisionRef.current, type, payload);
             optimistic();
@@ -322,17 +373,17 @@ export function EditorApp(props: Props): React.ReactElement {
             setError(null);
             return res;
         } catch (e) {
-            setError((e as Error).message);
+            // Loading takes back an old message, so the reason comes after it.
             await load();
+            setError((e as Error).message);
             return null;
         } finally {
             setBusy(false);
         }
     }, [api, load]);
 
-    // Apply a sequence of operations to the server and locally (used by undo and
-    // redo). Not recorded in history; the stack is managed by undo()/redo().
-    const runOps = useCallback(async (specs: OpSpec[]): Promise<void> => {
+    // Apply the operations of one undo or redo. Tells whether all of them were done.
+    const runOps = useCallback(async (specs: OpSpec[]): Promise<boolean> => {
         setBusy(true);
         let revision = revisionRef.current;
         try {
@@ -364,19 +415,24 @@ export function EditorApp(props: Props): React.ReactElement {
             revisionRef.current = revision;
             dispatch({kind: 'setRevision', revision});
             setError(null);
+            return true;
         } catch (e) {
-            setError((e as Error).message);
+            // Some of the operations may be done already, so no entry fits any more,
+            // even if loading fails as well.
+            historyRef.current.clear();
+            syncHistory();
             await load();
+            setError((e as Error).message);
+            return false;
         } finally {
             setBusy(false);
         }
-    }, [api, currentUserId, load]);
+    }, [api, currentUserId, load, syncHistory]);
 
     const undo = useCallback(async () => {
         const entry = historyRef.current.takeUndo();
         syncHistory();
-        if (entry) {
-            await runOps(entry.undo);
+        if (entry && await runOps(entry.undo)) {
             announce(t('editor:undo'));
         }
     }, [runOps, syncHistory, announce, t]);
@@ -384,8 +440,7 @@ export function EditorApp(props: Props): React.ReactElement {
     const redo = useCallback(async () => {
         const entry = historyRef.current.takeRedo();
         syncHistory();
-        if (entry) {
-            await runOps(entry.redo);
+        if (entry && await runOps(entry.redo)) {
             announce(t('editor:redo'));
         }
     }, [runOps, syncHistory, announce, t]);
@@ -468,6 +523,10 @@ export function EditorApp(props: Props): React.ReactElement {
         downloadCanvasPdf(svg, bounds, `vimipad-${state.profile}.pdf`);
     }, [state.nodes, state.profile, state.containers, stored, sizes]);
 
+    // A relation as a sentence: subject, relation, object.
+    const inWords = useCallback((rel: {sourceid: string; targetid: string; label: string}): string[] =>
+        [labelFor(stateRef.current, rel.sourceid), rel.label, labelFor(stateRef.current, rel.targetid)], []);
+
     const addNode = useCallback(async () => {
         const label = nodeLabel.trim();
         if (!label) {
@@ -481,8 +540,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 redo: [{type: 'node_create', payload: {stableid: res.stableid, type: 'concept', label}}],
             });
             setNodeLabel('');
+            tell('added', label);
         }
-    }, [runOperation, nodeLabel, pushHistory]);
+    }, [runOperation, nodeLabel, pushHistory, tell]);
 
     const addRelation = useCallback(async () => {
         if (!relSource || !relTarget || relSource === relTarget) {
@@ -507,8 +567,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 })],
             });
             setRelLabel('');
+            tell('added', ...inWords({sourceid: relSource, targetid: relTarget, label}));
         }
-    }, [runOperation, relSource, relTarget, relLabel, pushHistory]);
+    }, [runOperation, relSource, relTarget, relLabel, pushHistory, tell, inWords]);
 
     const createRelation = useCallback(async (sourceid: string, targetid: string) => {
         if (sourceid === targetid) {
@@ -529,11 +590,13 @@ export function EditorApp(props: Props): React.ReactElement {
                     stableid: res.stableid, sourceid, targetid, type: 'related', label: '', direction: 1,
                 })],
             });
+            tell('added', ...inWords({sourceid, targetid, label: ''}));
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, inWords]);
 
     const deleteRelation = useCallback(async (stableid: string) => {
         const rel = stateRef.current.relations.find(r => r.stableid === stableid);
+        const words = rel ? inWords(rel) : [];
         const res = await runOperation('relation_delete', {stableid},
             () => dispatch({kind: 'deleteRelation', stableid}));
         if (res && rel) {
@@ -541,8 +604,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [relationCreateSpec(rel)],
                 redo: [{type: 'relation_delete', payload: {stableid}}],
             });
+            tell('deleted', ...words);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, inWords]);
 
     const deleteNode = useCallback(async (stableid: string) => {
         const node = stateRef.current.nodes.find(n => n.stableid === stableid);
@@ -558,8 +622,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [nodeCreateSpec(node), ...attached.map(relationCreateSpec)],
                 redo: [{type: 'node_delete', payload: {stableid}}],
             });
+            tell('deleted', node.label);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell]);
 
     const createContainer = useCallback(async (geometryjson: string) => {
         const label = t('editor:newcontainer');
@@ -582,9 +647,7 @@ export function EditorApp(props: Props): React.ReactElement {
             () => dispatch({kind: 'deleteContainer', stableid}));
         if (res && existing) {
             pushHistory({
-                undo: [{type: 'container_create', payload: {
-                    stableid, type: existing.type, geometryjson: existing.geometryjson ?? '',
-                }}],
+                undo: [containerCreateSpec(existing)],
                 redo: [{type: 'container_delete', payload: {stableid}}],
             });
         }
@@ -677,8 +740,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'node_update', payload: {stableid, label: prev}}],
                 redo: [{type: 'node_update', payload: {stableid, label: trimmed}}],
             });
+            tell('changed', trimmed);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell]);
 
     const changeNodeStyle = useCallback(async (stableid: string, metadatajson: string) => {
         const prev = stateRef.current.nodes.find(n => n.stableid === stableid)?.metadatajson ?? '';
@@ -702,8 +766,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'relation_update', payload: {stableid, label: prev}}],
                 redo: [{type: 'relation_update', payload: {stableid, label: trimmed}}],
             });
+            tell('changed', trimmed);
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell]);
 
     const changeType = useCallback(async (stableid: string, type: string) => {
         const prev = stateRef.current.relations.find(r => r.stableid === stableid)?.type ?? 'link';
@@ -717,8 +782,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'relation_update', payload: {stableid, type: prev}}],
                 redo: [{type: 'relation_update', payload: {stableid, type}}],
             });
+            tell('changed', t(`editor:reltype_${type}`));
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, t]);
 
     const changeDirection = useCallback(async (stableid: string, direction: number) => {
         const prev = stateRef.current.relations.find(r => r.stableid === stableid)?.direction ?? 1;
@@ -755,8 +821,9 @@ export function EditorApp(props: Props): React.ReactElement {
                 undo: [{type: 'relation_retarget', payload: undoPayload}],
                 redo: [{type: 'relation_retarget', payload}],
             });
+            tell('changed', ...inWords({...prev, ...change}));
         }
-    }, [runOperation, pushHistory]);
+    }, [runOperation, pushHistory, tell, inWords]);
 
     const onNodeMoved = useCallback(async (stableid: string, point: Point) => {
         const prevPos = stored;
@@ -819,22 +886,13 @@ export function EditorApp(props: Props): React.ReactElement {
             );
         const pinned = new Set(state.nodes.filter(isPinned).map(n => n.stableid));
 
-        // Preservation-first refinement: gently improve the existing (human)
-        // layout in place instead of re-seeding it. Container membership is read
-        // from the current geometry and kept by the interior/exterior potentials.
-        // Boxes may grow to keep their members enclosed (never shrink, so the
-        // human's chosen size is preserved); move-locked boxes are left untouched.
-        // A fishbone has explicit combinatorial geometry (spine, stations,
-        // alternating ribs) that a force solver cannot discover, so Arrange
-        // builds the canonical Ishikawa placement first and then lets the
-        // refiner do bounded collision correction on top of it. Pinned nodes
-        // keep their authored position either way.
-        // Start from what is on screen, not from what happens to be stored. A
-        // map built through the form - the usual case in a database field - can
-        // have no stored positions at all; the canvas then shows positions it
-        // computed itself. Seeding from the stored layout alone started every
-        // such node at the canvas origin, and Arrange spread them around (0, 0),
-        // outside the canvas, where no view could reach them.
+        // Improve the layout somebody made instead of replacing it. Boxes may grow to
+        // keep their members inside, but never shrink; move-locked boxes stay as they are.
+        // Start from what is on screen, not from what is stored: a map built through the
+        // form can have no stored positions, and its nodes would end up around (0, 0),
+        // outside the canvas.
+        // A force solver cannot find the geometry of a fishbone, so its placement is
+        // built first and only corrected for collisions. Pinned nodes stay either way.
         let seed: LayoutMap = {...layout};
         if (state.profile === 'fishbone') {
             const canonical = fishboneLayout(state.nodes, state.relations, layout);
@@ -913,8 +971,9 @@ export function EditorApp(props: Props): React.ReactElement {
             });
             announce(t('editor:rearrange'));
         } catch (e) {
-            setError((e as Error).message);
+            // Loading takes back an old message, so the reason comes after it.
             await load();
+            setError((e as Error).message);
         } finally {
             arrangingRef.current = false;
             setArranging(false);
@@ -943,15 +1002,20 @@ export function EditorApp(props: Props): React.ReactElement {
         if (!src) {
             return;
         }
+        // A lock belongs to the template, not to a copy of it: who may not lift it
+        // could never delete the copy again.
+        const mayLock = state.canmanage === true || state.lockmodeforlearners === true;
+        const metadatajson = mayLock || !src.metadatajson
+            ? src.metadatajson ?? ''
+            : writeGroupLocks(src.metadatajson, {move: false, color: false, text: false});
         const res = await runOperation('node_create',
-            {type: src.type, label: src.label, metadatajson: src.metadatajson ?? ''},
+            {type: src.type, label: src.label, metadatajson},
             () => undefined);
         if (!res) {
             return;
         }
-        dispatch({kind: 'addNode', node: {
-            stableid: res.stableid, type: src.type, label: src.label, metadatajson: src.metadatajson,
-        }});
+        const copy = {stableid: res.stableid, type: src.type, label: src.label, metadatajson};
+        dispatch({kind: 'addNode', node: copy});
         // Offset the copy so it does not sit exactly on the original.
         const base = layout[stableid] ?? {x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2};
         const pos = clampToCanvas({x: base.x + 40, y: base.y + 40});
@@ -962,12 +1026,20 @@ export function EditorApp(props: Props): React.ReactElement {
         if (srcSize) {
             setSizes(nextSizes);
         }
+        pushHistory({
+            undo: [
+                {type: 'node_delete', payload: {stableid: res.stableid}},
+                {type: '__layout', payload: {positions: stored, sizes}},
+            ],
+            redo: [nodeCreateSpec(copy), {type: '__layout', payload: {positions: next, sizes: nextSizes}}],
+        });
         try {
             await api.saveLayout(state.workspaceid, encodeLayout(next, nextSizes));
         } catch (e) {
             setError((e as Error).message);
         }
-    }, [runOperation, state.nodes, state.workspaceid, api, layout, stored, sizes]);
+    }, [runOperation, state.nodes, state.workspaceid, state.canmanage, state.lockmodeforlearners, api, layout,
+        stored, sizes, pushHistory]);
 
     if (loading) {
         return <div className="vimipad-editor-loading">{t('editor:loading')}</div>;
@@ -977,7 +1049,7 @@ export function EditorApp(props: Props): React.ReactElement {
         <fieldset disabled={disabled} className="vimipad-control">
             <legend className="h6">{t('editor:addnode')}</legend>
             <div className="vimipad-control-line">
-                <label className="sr-only" htmlFor="vimipad-node-label">{t('editor:nodelabel')}</label>
+                <label className="vimipad-sr-only" htmlFor="vimipad-node-label">{t('editor:nodelabel')}</label>
                 <input
                     id="vimipad-node-label"
                     type="text"
@@ -997,7 +1069,7 @@ export function EditorApp(props: Props): React.ReactElement {
         <fieldset disabled={disabled || state.nodes.length < 2} className="vimipad-control">
             <legend className="h6">{t('editor:addrelation')}</legend>
             <div className="vimipad-control-line">
-                <label className="sr-only" htmlFor="vimipad-rel-source">{t('editor:subject')}</label>
+                <label className="vimipad-sr-only" htmlFor="vimipad-rel-source">{t('editor:subject')}</label>
                 <select
                     id="vimipad-rel-source"
                     className="form-control"
@@ -1014,7 +1086,7 @@ export function EditorApp(props: Props): React.ReactElement {
                     placeholder={t('editor:relation')}
                     onChange={e => setRelLabel(e.target.value)}
                 />
-                <label className="sr-only" htmlFor="vimipad-rel-target">{t('editor:object')}</label>
+                <label className="vimipad-sr-only" htmlFor="vimipad-rel-target">{t('editor:object')}</label>
                 <select
                     id="vimipad-rel-target"
                     className="form-control"
@@ -1153,6 +1225,8 @@ export function EditorApp(props: Props): React.ReactElement {
                         onDeleteRelation={deleteRelation}
                         onRetarget={retarget}
                         onRenameRelation={renameRelation}
+                        onRenameNode={readonly ? undefined : renameNode}
+                        onDeleteNode={readonly ? undefined : deleteNode}
                         relationTypes={state.formconfig?.relationtypes}
                         onChangeType={changeType}
                         t={t}
@@ -1204,7 +1278,7 @@ export function EditorApp(props: Props): React.ReactElement {
                                 type="button"
                                 className="btn btn-outline-secondary btn-sm"
                                 onClick={() => importInputRef.current?.click()}
-                                disabled={state.locked === 1 || readonly}
+                                disabled={busy || readonly || (state.locked === 1 && !importAll)}
                             >
                                 {t('editor:import')}
                             </button>
@@ -1212,12 +1286,46 @@ export function EditorApp(props: Props): React.ReactElement {
                                 <input
                                     type="checkbox"
                                     checked={importReplace}
-                                    onChange={(e) => setImportReplace(e.target.checked)}
-                                    disabled={state.locked === 1 || readonly}
+                                    onChange={(e) => {
+                                        setImportReplace(e.target.checked);
+                                        setPendingImport(null);
+                                    }}
+                                    disabled={readonly || (state.locked === 1 && !importAll)}
                                 />{' '}
                                 {t('editor:importreplace')}
                             </label>
+                            {importGroups > 0 && !readonly && (
+                                <label className="vimipad-import-allgroups">
+                                    <input
+                                        type="checkbox"
+                                        checked={importAll}
+                                        onChange={(e) => {
+                                            setImportAll(e.target.checked);
+                                            setPendingImport(null);
+                                        }}
+                                    />{' '}
+                                    {t('editor:importallgroups')}
+                                </label>
+                            )}
                         </div>
+                        {pendingImport !== null && (
+                            <div className="alert alert-warning vimipad-import-confirm mt-2" role="alert">
+                                <p>{t('editor:importallreplaceconfirm').replace('{$a}', String(importGroups))}</p>
+                                <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => void importIntoAll(pendingImport)}
+                                >{t('editor:confirm')}</button>{' '}
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => setPendingImport(null)}
+                                >{t('editor:cancel')}</button>
+                            </div>
+                        )}
+                        {importNote !== '' && (
+                            <div className="alert alert-success vimipad-import-done mt-2" role="status">{importNote}</div>
+                        )}
                         <p className="text-muted small mt-1">{t('editor:importhint')}</p>
                     </fieldset>
                 </div>

@@ -108,6 +108,22 @@ class element_lock {
     }
 
     /**
+     * Whether two states of an element's metadata lock different things.
+     *
+     * @param array|null $oldmeta The current decoded metadata.
+     * @param array|null $newmeta The incoming decoded metadata.
+     * @return bool
+     */
+    public static function locks_differ(?array $oldmeta, ?array $newmeta): bool {
+        foreach (self::GROUPS as $group) {
+            if (self::is_group_locked($oldmeta, $group) !== self::is_group_locked($newmeta, $group)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The group a database field belongs to, or null if the field is not
      * gated by any group (e.g. 'type', 'direction').
      *
@@ -142,7 +158,7 @@ class element_lock {
     /**
      * Compare old and new metadata and return the set of lock groups whose
      * content changed. Lock bookkeeping keys (locked, locks, editable) are
-     * ignored so that (un)locking itself is never treated as a styling change.
+     * ignored: (un)locking is no styling change, see {@see locks_differ()}.
      *
      * @param array $oldmeta The current decoded metadata.
      * @param array $newmeta The incoming decoded metadata.

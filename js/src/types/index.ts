@@ -218,7 +218,7 @@ export interface MountConfig {
     /** Active group id for group collaboration mode (0 = auto-select). */
     groupid?: number;
     /** Which view opens first, driven by the surrounding Moodle tab. */
-    initialView?: 'canvas' | 'list';
+    initialView?: 'canvas' | 'list' | 'tools';
     /** If true, the map is foreign: view live but block all edits. */
     readonly?: boolean;
     /** Owner user to view read-only (0 = self), for teacher inspection. */
@@ -227,6 +227,8 @@ export interface MountConfig {
     arrangeIterations?: number;
     /** Site setting: may the Arrange action shrink oversized containers. Default true. */
     arrangeShrink?: boolean;
+    /** How many groups an import into all groups would reach; 0 if not allowed. */
+    importGroups?: number;
     /** Optional injected transport; if absent, the built-in fetch client is used. */
     callService?: ServiceTransport;
     /** Optional string getter for i18n; if absent, keys are echoed. */

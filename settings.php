@@ -120,22 +120,28 @@ if ($ADMIN->fulltree) {
         0
     ));
 
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \mod_vimipad\local\push_url_setting(
         'mod_vimipad/pushendpoint',
         get_string('setting:pushendpoint', 'mod_vimipad'),
         get_string('setting:pushendpoint_desc', 'mod_vimipad'),
-        '',
-        PARAM_URL
+        [\mod_vimipad\local\service\push_service::class, 'is_safe_endpoint']
+    ));
+
+    // Stands before the address it is about, so that it is saved first.
+    $settings->add(new admin_setting_configcheckbox(
+        'mod_vimipad/pushpublishinsecure',
+        get_string('setting:pushpublishinsecure', 'mod_vimipad'),
+        get_string('setting:pushpublishinsecure_desc', 'mod_vimipad'),
+        '0'
     ));
 
     // Optional distinct URL the SERVER publishes to (e.g. an internal address of
     // the same hub). Empty falls back to the subscribe endpoint above.
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \mod_vimipad\local\push_url_setting(
         'mod_vimipad/pushpublishurl',
         get_string('setting:pushpublishurl', 'mod_vimipad'),
         get_string('setting:pushpublishurl_desc', 'mod_vimipad'),
-        '',
-        PARAM_URL
+        [\mod_vimipad\local\service\push_service::class, 'is_safe_publish_url']
     ));
 
     // Shared HMAC secret used to sign the publisher and subscriber JWTs; must

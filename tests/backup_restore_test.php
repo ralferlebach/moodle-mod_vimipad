@@ -163,6 +163,8 @@ final class backup_restore_test extends \advanced_testcase {
             'minnodes' => 4,
             'minrelations' => 2,
             'lockmodeforlearners' => 1,
+            'allowcrossgroupview' => 0,
+            'allowcrossgroupedit' => 0,
         ]);
         // A grade (referencing the snapshot) and a journal entry.
         $DB->insert_record('vimipad_grade', (object) [
@@ -226,6 +228,9 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame(1, (int) $newinstance->matchmode);
         $this->assertSame('reference,structure', $newinstance->activescorers);
         $this->assertSame(1, (int) $newinstance->lockmodeforlearners);
+        // Both default to 1, so a 0 can only come from the backup.
+        $this->assertSame(0, (int) $newinstance->allowcrossgroupview);
+        $this->assertSame(0, (int) $newinstance->allowcrossgroupedit);
         $this->assertSame(1, (int) $newinstance->peerreviewmode);
         $this->assertSame(3, (int) $newinstance->peerreviewcount);
         $this->assertSame(1, (int) $newinstance->journalallowprivate);
@@ -292,5 +297,213 @@ final class backup_restore_test extends \advanced_testcase {
         $newinstance = reset($newinstances);
 
         $this->assertSame(0, $DB->count_records('vimipad_workspace', ['vimipadid' => $newinstance->id]));
+    }
+
+    /**
+     * Take care that no database happens to hand the elements of a map out as they were made.
+     *
+     * The stable ids are given so that sorting by them, which is what MariaDB does with the
+     * index on them, puts the elements the other way round. Every row is written again, the
+     * first one last, and so PostgreSQL finds them the other way round as well.
+     *
+     * @param int $workspaceid The map.
+     * @param bool $rename Whether to give new stable ids, too.
+     * @return void
+     */
+    private function shuffle_rows(int $workspaceid, bool $rename): void {
+        global $DB;
+        $new = [];
+        foreach (['node', 'relation', 'container'] as $kind) {
+            $ids = $DB->get_records_menu("vimipad_$kind", ['workspaceid' => $workspaceid], 'id DESC', 'id, stableid');
+            foreach (array_keys($ids) as $place => $id) {
+                if ($rename) {
+                    $new[$ids[$id]] = $kind . '_' . str_repeat(chr(ord('a') + $place), 12);
+                    $DB->set_field("vimipad_$kind", 'stableid', $new[$ids[$id]], ['id' => $id]);
+                }
+                $DB->set_field("vimipad_$kind", 'deleted', 0, ['id' => $id]);
+            }
+        }
+        if (!$rename) {
+            return;
+        }
+        foreach ($DB->get_records('vimipad_relation', ['workspaceid' => $workspaceid]) as $relation) {
+            $relation->sourceid = $new[$relation->sourceid];
+            $relation->targetid = $new[$relation->targetid];
+            $DB->update_record('vimipad_relation', $relation);
+        }
+        foreach ($DB->get_records('vimipad_layout', ['workspaceid' => $workspaceid]) as $layout) {
+            $layout->layoutjson = strtr($layout->layoutjson, $new);
+            $DB->update_record('vimipad_layout', $layout);
+        }
+    }
+
+    /**
+     * The submission of a group comes back with its group, its members and its grade.
+     */
+    public function test_group_submission_survives(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $instance = $gen->create_module('vimipad', [
+            'course' => $course->id, 'collaborationmode' => 1, 'groupmode' => SEPARATEGROUPS, 'grade' => 100,
+        ]);
+        $context = \context_module::instance($instance->cmid);
+        $group = $gen->create_group(['courseid' => $course->id, 'name' => 'Otters']);
+        $members = [];
+        foreach ([1, 2] as $number) {
+            $members[$number] = (int) $gen->create_and_enrol($course, 'student')->id;
+            $gen->create_group_member(['groupid' => $group->id, 'userid' => $members[$number]]);
+        }
+        $service = new \mod_vimipad\local\service\workspace_service();
+        $workspace = $service->get_or_create_for_group($instance, (int) $group->id);
+        (new \mod_vimipad\local\service\import_service())->import_json(json_encode([
+            'generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
+                'nodes' => [
+                    ['stableid' => 'a', 'label' => 'A', 'metadatajson' => '{"shape":"ellipse"}'],
+                    ['stableid' => 'b', 'label' => 'B'], ['stableid' => 'd', 'label' => 'D'],
+                ],
+                'relations' => [
+                    ['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to', 'direction' => 1],
+                    ['stableid' => 's', 'sourceid' => 'b', 'targetid' => 'd', 'label' => 'from', 'direction' => 2],
+                ],
+                'containers' => [
+                    ['stableid' => 'c', 'label' => 'Box', 'geometryjson' => '{"x":0,"y":0,"w":300,"h":200}'],
+                    ['stableid' => 'e', 'label' => 'Far', 'geometryjson' => '{"x":900,"y":0,"w":300,"h":200}'],
+                ],
+                'memberships' => [['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'a']],
+                'layout' => ['v' => 1, 'pos' => ['a' => ['x' => 10, 'y' => 20]], 'size' => ['a' => ['w' => 90, 'h' => 40]]],
+            ],
+        ]), $workspace, $members[1]);
+        $this->shuffle_rows((int) $workspace->id, true);
+        $snapshot = (new \mod_vimipad\local\service\snapshot_service())
+            ->create_submission(
+                $instance,
+                $service->find_for_group($instance, (int) $group->id),
+                $context,
+                $members[1]
+            )['snapshot'];
+        (new \mod_vimipad\local\service\grading_service())->save_grade(
+            $instance,
+            $service->find_for_group($instance, (int) $group->id),
+            (int) $snapshot->id,
+            70.0,
+            'Well done',
+            FORMAT_PLAIN,
+            2
+        );
+
+        $newcourseid = $this->backup_and_restore($course, true);
+        $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
+        $newgroup = $DB->get_record('groups', ['courseid' => $newcourseid, 'name' => 'Otters'], '*', MUST_EXIST);
+        $newworkspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $restored->id], '*', MUST_EXIST);
+        $this->assertEquals($newgroup->id, $newworkspace->groupid);
+        $this->assertNull($newworkspace->userid);
+        $newsnapshot = $DB->get_record('vimipad_snapshot', ['workspaceid' => $newworkspace->id], '*', MUST_EXIST);
+        $this->assertEquals($newsnapshot->id, $newworkspace->submittedsnapshotid);
+        $this->assertEqualsCanonicalizing($members, array_map('intval', json_decode($newsnapshot->cohortjson, true)));
+        $grades = $DB->get_records('vimipad_grade', ['vimipadid' => $restored->id]);
+        $this->assertEqualsCanonicalizing($members, array_map('intval', array_column($grades, 'userid')));
+        foreach ($grades as $grade) {
+            $this->assertEquals([70, 'Well done', $newsnapshot->id], [$grade->grade, $grade->feedback, $grade->snapshotid]);
+        }
+        // The map itself is the same, positions, sizes and memberships included.
+        $value = function (int $id): array {
+            $map = \mod_vimipad\api\map::current_value($id, 'conceptmap');
+            unset($map['metadata']);
+            return json_decode(json_encode($map), true);
+        };
+        $id = (int) $newworkspace->id;
+        $map = $value((int) $workspace->id);
+        $this->shuffle_rows($id, false);
+        $this->assertSame($map, $value($id));
+        // The elements stand as they were made, here, there, in what was handed in, and for the editor.
+        $state = $service->get_state($id);
+        $frozen = json_decode($newsnapshot->snapshotjson, true);
+        foreach (['nodes' => ['A', 'B', 'D'], 'relations' => ['to', 'from'], 'containers' => ['Box', 'Far']] as $kind => $labels) {
+            $this->assertSame($labels, array_column($map[$kind], 'label'));
+            $this->assertSame($labels, array_column($frozen[$kind], 'label'));
+            $this->assertSame($labels, array_column($state[$kind], 'label'));
+        }
+        $this->assertSame($snapshot->snapshotjson, $newsnapshot->snapshotjson);
+        $this->assertSame([8, 8], [(int) $newsnapshot->revision, $map['revision']]);
+        $this->assertSame([['container_bbbbbbbbbbbb', 'node_cccccccccccc']], array_map(
+            fn(array $member): array => [$member['containerstableid'], $member['itemstableid']],
+            $map['memberships']
+        ));
+
+        // The comparison sees every real difference.
+        $changes = [
+            ['vimipad_node', 'label', 'X', 'label'],
+            ['vimipad_node', 'metadatajson', '{"shape":"diamond"}', 'metadatajson'],
+            ['vimipad_node', 'stableid', 'node_eeeeeeeeeeee', 'stableid'],
+            ['vimipad_relation', 'targetid', 'node_cccccccccccc', 'targetid'],
+            ['vimipad_relation', 'direction', 0, 'direction'],
+            ['vimipad_container', 'geometryjson', '{"x":500,"y":500,"w":9,"h":9}', 'geometryjson'],
+            ['vimipad_layout', 'layoutjson', '{"v":1,"pos":{},"size":{}}', 'layoutjson'],
+        ];
+        foreach ($changes as [$table, $field, $new, $name]) {
+            $row = $DB->get_records($table, ['workspaceid' => $id], 'id ASC', '*', 0, 1);
+            $row = reset($row);
+            $DB->set_field($table, $field, $new, ['id' => $row->id]);
+            $this->assertNotEquals($map, $value($id), "$table: $name");
+            $DB->set_field($table, $field, $row->$field, ['id' => $row->id]);
+            $this->assertSame($map, $value($id), "$table: $name");
+        }
+        // Another order of the elements is another map, too: it is what is drawn on top.
+        [$first, $second] = array_values($DB->get_records('vimipad_node', ['workspaceid' => $id], 'id ASC', '*', 0, 2));
+        $DB->delete_records('vimipad_node', ['id' => $first->id]);
+        $DB->insert_record('vimipad_node', $first);
+        $this->assertNotEquals($map, $value($id));
+    }
+
+    /**
+     * Whatever belongs to a submission comes along: annotations, reviews, drafts, the
+     * journal and the lock on submitting. A filled in rubric that is not part of the backup
+     * leaves no loose end, and persons who are not either become nobody.
+     *
+     * @return void
+     */
+    public function test_everything_around_a_submission(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $student = (int) $generator->create_and_enrol($course, 'student')->id;
+        $instance = $generator->create_module('vimipad', ['course' => $course->id]);
+        $maps = $generator->get_plugin_generator('mod_vimipad');
+        $workspace = $maps->create_workspace($instance, $student, [['stableid' => 'node_aaaaaaaaaaaa', 'label' => 'A']], true);
+        $snapshot = (int) $workspace->snapshotid;
+        $DB->set_field('vimipad', 'referencesnapshotid', $snapshot, ['id' => $instance->id]);
+        $maps->create_grade($instance, $student, ['grade' => 5, 'snapshotid' => $snapshot, 'grader' => 2]);
+        $rows = [
+            'vimipad_annotation' => ['snapshotid' => $snapshot, 'userid' => 2, 'targettype' => 'map', 'targetstableid' => '',
+                'commenttext' => 'Look here', 'commentformat' => FORMAT_PLAIN, 'timecreated' => 1, 'timemodified' => 1],
+            'vimipad_aifeedback' => ['snapshotid' => $snapshot, 'graderid' => 2, 'drafttext' => 'Draft', 'timecreated' => 1,
+                'timemodified' => 1],
+            'vimipad_peerreview' => ['snapshotid' => $snapshot, 'reviewerid' => 2, 'status' => 1, 'score' => 3,
+                'reviewcomment' => 'Nice', 'timeallocated' => 1, 'timemodified' => 1],
+            'vimipad_gradeinstance' => ['snapshotid' => $snapshot, 'raterid' => 2, 'instanceid' => 999999, 'timemodified' => 1],
+            'vimipad_journalentry' => ['workspaceid' => $workspace->id, 'userid' => $student, 'entrytext' => 'Today',
+                'entryformat' => FORMAT_PLAIN, 'visibility' => 1, 'revision' => 1, 'timecreated' => 1, 'timemodified' => 1],
+        ];
+        foreach ($rows as $table => $row) {
+            $DB->insert_record($table, (object) $row);
+        }
+
+        $newcourseid = $this->backup_and_restore($course, true);
+        $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
+        $newworkspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $restored->id], '*', MUST_EXIST);
+        $newsnapshot = (int) $DB->get_field('vimipad_snapshot', 'id', ['workspaceid' => $newworkspace->id], MUST_EXIST);
+        $this->assertNotSame($snapshot, $newsnapshot);
+        $this->assertEquals($newsnapshot, $restored->referencesnapshotid);
+        $this->assertEquals($newsnapshot, $DB->get_field('vimipad_grade', 'snapshotid', ['vimipadid' => $restored->id]));
+        $this->assertSame('Look here', $DB->get_field('vimipad_annotation', 'commenttext', ['snapshotid' => $newsnapshot]));
+        $this->assertSame('Draft', $DB->get_field('vimipad_aifeedback', 'drafttext', ['snapshotid' => $newsnapshot]));
+        $this->assertSame('Nice', $DB->get_field('vimipad_peerreview', 'reviewcomment', ['snapshotid' => $newsnapshot]));
+        $this->assertSame('Today', $DB->get_field('vimipad_journalentry', 'entrytext', ['workspaceid' => $newworkspace->id]));
+        $this->assertFalse($DB->record_exists('vimipad_gradeinstance', ['snapshotid' => $newsnapshot]));
     }
 }

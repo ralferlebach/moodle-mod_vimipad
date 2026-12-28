@@ -69,10 +69,12 @@ class feedback_panel {
 
         $out = html_writer::start_div('vimipad-feedback');
 
-        // Grade.
-        $gradetext = format_float($feedback->grade, 2) . ' / ' . format_float($feedback->grademax, 2);
-        $out .= html_writer::tag('h3', get_string('feedback:gradeheading', 'mod_vimipad'), ['class' => 'h5']);
-        $out .= html_writer::div($gradetext, 'vimipad-feedback-grade lead');
+        // Grade, unless there is only what the teacher wrote.
+        if ($feedback->grade !== null) {
+            $gradetext = format_float($feedback->grade, 2) . ' / ' . format_float($feedback->grademax, 2);
+            $out .= html_writer::tag('h3', get_string('feedback:gradeheading', 'mod_vimipad'), ['class' => 'h5']);
+            $out .= html_writer::div($gradetext, 'vimipad-feedback-grade lead');
+        }
 
         // Written feedback.
         if (trim($feedback->feedback) !== '') {

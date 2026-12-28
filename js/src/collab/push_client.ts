@@ -105,8 +105,9 @@ export class PushClient {
         if (!pushAvailable(this.config)) {
             return;
         }
-        // Mercure reads the subscriber JWT from the `mercureAuthorization` cookie.
-        // Same-origin (reverse-proxied) or a same-site subdomain hub receives it.
+        // Mercure reads the subscriber JWT from the `mercureAuthorization` cookie. The
+        // browser sends it to this host name only, whatever the port, so the hub has to be
+        // there as well; a subdomain does not get it.
         try {
             const secure = (globalThis as unknown as {location?: {protocol: string}})
                 .location?.protocol === 'https:' ? '; secure' : '';

@@ -49,6 +49,12 @@ class behat_mod_vimipad_generator extends behat_generator_base {
                 'required' => ['vimipad', 'user'],
                 'switchids' => ['vimipad' => 'instanceid', 'user' => 'userid'],
             ],
+            'group edits' => [
+                'singular' => 'group edit',
+                'datagenerator' => 'group_edit',
+                'required' => ['vimipad', 'user', 'group', 'label'],
+                'switchids' => ['vimipad' => 'instanceid', 'user' => 'userid', 'group' => 'groupid'],
+            ],
         ];
     }
 
@@ -105,5 +111,27 @@ class behat_mod_vimipad_generator extends behat_generator_base {
         /** @var mod_vimipad_generator $generator */
         $generator = $this->componentdatagenerator;
         $generator->create_map_profile($instance, (int) $data['userid'], $size);
+    }
+
+    /**
+     * Let somebody add a concept to the map of their group, as if they did it in the editor
+     * while the person in the scenario has a page open.
+     *
+     * @param array $data Requires instanceid, userid, groupid and label.
+     * @return void
+     */
+    protected function process_group_edit(array $data): void {
+        global $DB;
+
+        $instance = $DB->get_record('vimipad', ['id' => $data['instanceid']], '*', MUST_EXIST);
+        $workspace = (new \mod_vimipad\local\service\workspace_service())
+            ->get_or_create_for_group($instance, (int) $data['groupid']);
+        (new \mod_vimipad\local\service\operation_service())->apply(
+            (int) $workspace->id,
+            (int) $workspace->currentrevision,
+            'node_create',
+            ['type' => 'concept', 'label' => $data['label']],
+            (int) $data['userid']
+        );
     }
 }

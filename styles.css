@@ -31,6 +31,28 @@
     font-size: 0.85rem;
 }
 
+/* A question stands on a coloured ground, on which the grey of these buttons is hard to read. */
+.vimipad-view-toggle .btn:not(.active, :hover) {
+    background-color: var(--bs-body-bg, #fff);
+}
+
+/* Large enough to be hit, and dark enough on the grey of a concept. */
+.vimipad-node-chips .vimipad-concept-action {
+    min-width: 24px;
+    min-height: 24px;
+    margin-left: 0.25rem;
+    padding: 0;
+    color: inherit;
+    font-size: inherit;
+    line-height: 1;
+}
+
+.vimipad-node-chips .vimipad-concept-rename {
+    display: inline-block;
+    width: 12rem;
+    max-width: 100%;
+}
+
 .vimipad-relation-list td[draggable],
 .vimipad-relation-list td {
     vertical-align: middle;
@@ -498,6 +520,11 @@
         align-items: stretch;
     }
 
+    /* The basis is a width. In a column it would be the height, and leave gaps. */
+    .vimipad-controls-row > * {
+        flex-basis: auto;
+    }
+
     /* On phones the single-row controls may wrap so fields stay tappable. */
     .vimipad-control-line {
         flex-flow: row wrap;
@@ -537,6 +564,18 @@
 .vimipad-canvas-actions--right {
     left: auto;
     right: 0.5rem;
+}
+
+/* On narrow screens the two do not fit side by side and would cover each other's buttons. */
+@media (max-width: 480px) {
+    .vimipad-canvas-actions {
+        max-width: calc(100% - 1rem);
+    }
+
+    .vimipad-canvas-actions--right {
+        top: auto;
+        bottom: 0.5rem;
+    }
 }
 
 /* Position the full-view button within the right-hand overlay group. */

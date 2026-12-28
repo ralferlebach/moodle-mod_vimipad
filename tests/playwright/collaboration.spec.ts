@@ -88,7 +88,7 @@ test.describe('mod_vimipad real-time collaboration', () => {
 
         // Poll-based sync converges edits; it does not promise conflict-free
         // MERGING of truly simultaneous edits (the design uses polling, not a
-        // CRDT — see the Lastenheft). So each edit is made and allowed to
+        // CRDT). So each edit is made and allowed to
         // converge on both canvases before the next, which is the guarantee the
         // architecture actually makes: every user can contribute and all clients
         // end up consistent.

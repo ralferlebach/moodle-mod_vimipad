@@ -32,6 +32,24 @@ use stdClass;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class import_service {
+    /** @var layout_service Stores the imported positions and sizes. */
+    private layout_service $layouts;
+
+    /** @var bool Whether replacing a map may remove elements a template lock protects. */
+    private bool $bypasslocks;
+
+    /**
+     * Constructor.
+     *
+     * @param layout_service|null $layouts The layout store, or null for the usual one.
+     * @param bool $bypasslocks True for users who manage the template: they replace a map
+     *     together with its locks. Learners, for whom the locks are, cannot.
+     */
+    public function __construct(?layout_service $layouts = null, bool $bypasslocks = false) {
+        $this->layouts = $layouts ?? new layout_service();
+        $this->bypasslocks = $bypasslocks;
+    }
+
     /**
      * Import a JSON export envelope into a workspace.
      *
@@ -43,6 +61,191 @@ class import_service {
      * @throws \moodle_exception If the document is not a valid ViMi Pad export.
      */
     public function import_json(string $json, stdClass $workspace, int $userid, string $mode = 'append'): array {
+        return $this->write_maps($this->parse_json($json), [(int) $workspace->id], $userid, $mode);
+    }
+
+    /**
+     * Import one document into the maps of several groups, all or nothing.
+     *
+     * The document is parsed before anything is touched. The locks of all target
+     * maps are held for the whole run, and every change, positions and sizes
+     * included, happens in one transaction. A failure in the last group therefore
+     * also undoes the first, and the import can simply be repeated.
+     *
+     * A group without a map gets one in the same transaction. If the import fails,
+     * it still has none afterwards.
+     *
+     * The caller must have checked that the user may change the maps of these groups.
+     *
+     * @param string $document The JSON or XML export document.
+     * @param stdClass $instance The vimipad instance record.
+     * @param int[] $groupids The target groups.
+     * @param int $userid The acting user id.
+     * @param string $mode 'append' or 'replace'.
+     * @return array{nodes: int, relations: int, containers: int, memberships: int} Totals over all maps.
+     * @throws \moodle_exception If the document is invalid or a map cannot be written.
+     */
+    public function import_into_groups(
+        string $document,
+        stdClass $instance,
+        array $groupids,
+        int $userid,
+        string $mode
+    ): array {
+        $data = self::is_xml($document) ? $this->parse_xml($document) : $this->parse_json($document);
+        $service = new workspace_service();
+        // A fixed order here as well, see write_maps().
+        sort($groupids);
+        $locks = [];
+        try {
+            $ids = [];
+            $missing = [];
+            foreach ($groupids as $groupid) {
+                $workspace = $service->find_for_group($instance, $groupid);
+                if ($workspace === null) {
+                    // Held until after the commit: until then nobody else can see the
+                    // new map, and would create a second one.
+                    $lock = $service->lock_creation((int) $instance->id, null, $groupid);
+                    if ($lock === null) {
+                        throw new \moodle_exception('error:workspacelocked', 'mod_vimipad');
+                    }
+                    $locks[] = $lock;
+                    $workspace = $service->find_for_group($instance, $groupid);
+                }
+                if ($workspace === null) {
+                    $missing[] = $groupid;
+                } else {
+                    $ids[] = (int) $workspace->id;
+                }
+            }
+            return $this->write_maps($data, $ids, $userid, $mode, static fn(): array => array_map(
+                static fn(int $groupid): int => (int) $service->create_for_group($instance, $groupid)->id,
+                $missing
+            ));
+        } finally {
+            foreach (array_reverse($locks) as $lock) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * Write a parsed document into maps: elements and layout of all of them, or
+     * nothing at all.
+     *
+     * @param array $data The normalized data.
+     * @param int[] $ids The target workspace ids.
+     * @param int $userid The acting user id.
+     * @param string $mode 'append' or 'replace'.
+     * @param callable|null $create Creates further target maps inside the transaction and returns
+     *     their ids. Nobody else can see these yet, so they need no write lock.
+     * @return array{nodes: int, relations: int, containers: int, memberships: int} Totals over all maps.
+     * @throws \moodle_exception If a map or its layout is busy or cannot be written.
+     */
+    private function write_maps(
+        array $data,
+        array $ids,
+        int $userid,
+        string $mode,
+        ?callable $create = null
+    ): array {
+        global $DB;
+
+        // A fixed order, so two of these running at once cannot each hold a lock
+        // the other is waiting for.
+        sort($ids);
+
+        $totals = ['nodes' => 0, 'relations' => 0, 'containers' => 0, 'memberships' => 0];
+        $revisions = [];
+        $locks = [];
+        try {
+            foreach ($ids as $id) {
+                $locks[] = \mod_vimipad\local\lock\workspace_writelock::acquire($id);
+                \mod_vimipad\local\access::recheck_edit($id, $userid);
+            }
+            foreach ($ids as $id) {
+                // Held until after the commit: a position saved from an open editor
+                // in between would otherwise be merged into the old layout.
+                $locks[] = layout_service::acquire_lock($id, self::default_profile($id));
+            }
+
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                foreach ([...$ids, ...($create === null ? [] : $create())] as $id) {
+                    // Read under the lock: the revision may have moved meanwhile.
+                    $workspace = $DB->get_record('vimipad_workspace', ['id' => $id], '*', MUST_EXIST);
+                    [$counts, $idmap, $revision] = $this->write_elements($data, $workspace, $userid, $mode);
+                    if ($revision !== (int) $workspace->currentrevision) {
+                        $revisions[$id] = $revision;
+                    }
+                    $this->write_layout($data, $id, self::default_profile($id), $idmap, $userid, $mode);
+                    foreach ($counts as $kind => $count) {
+                        $totals[$kind] += $count;
+                    }
+                }
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                if ($transaction->is_disposed()) {
+                    // The commit itself was refused: nothing left to undo here.
+                    throw $e;
+                }
+                $transaction->rollback($e);
+            }
+        } finally {
+            foreach (array_reverse($locks) as $lock) {
+                $lock->release();
+            }
+        }
+
+        // Only now does everything really exist. One message per map with its final
+        // revision, and none for an import that was undone. If the hub does not answer,
+        // the other maps are left to polling instead of waiting for every one of them.
+        foreach ($revisions as $id => $revision) {
+            if (!push_service::publish($id, $revision)) {
+                break;
+            }
+        }
+
+        return $totals;
+    }
+
+    /**
+     * The diagram form a map is stored under.
+     *
+     * @param int $workspaceid The workspace id.
+     * @return string The profile key.
+     */
+    private static function default_profile(int $workspaceid): string {
+        global $DB;
+
+        return (string) $DB->get_field_sql(
+            "SELECT v.defaultprofile
+               FROM {vimipad} v
+               JOIN {vimipad_workspace} w ON w.vimipadid = v.id
+              WHERE w.id = ?",
+            [$workspaceid],
+            MUST_EXIST
+        );
+    }
+
+    /**
+     * Whether an import document is XML rather than JSON.
+     *
+     * @param string $document The document.
+     * @return bool
+     */
+    public static function is_xml(string $document): bool {
+        return str_starts_with(ltrim($document), '<');
+    }
+
+    /**
+     * Parse a ViMi Pad JSON export into the normalized map structure.
+     *
+     * @param string $json The JSON document.
+     * @return array The normalized data.
+     * @throws \moodle_exception If the document is not a valid ViMi Pad export.
+     */
+    private function parse_json(string $json): array {
         if (strlen($json) > \mod_vimipad\local\policy\limits::MAX_IMPORT_BYTES) {
             throw new \moodle_exception('error:importtoolarge', 'mod_vimipad');
         }
@@ -55,8 +258,9 @@ class import_service {
         if (!is_array($data)) {
             throw new \moodle_exception('error:importformat', 'mod_vimipad');
         }
+        $data['layout'] = self::normalise_layout($data['layout'] ?? null);
 
-        return $this->apply_data($data, $workspace, $userid, $mode);
+        return $data;
     }
 
     /**
@@ -70,7 +274,7 @@ class import_service {
      * @throws \moodle_exception If the document is not a valid ViMi Pad export.
      */
     public function import_xml(string $xml, stdClass $workspace, int $userid, string $mode = 'append'): array {
-        return $this->apply_data($this->parse_xml($xml), $workspace, $userid, $mode);
+        return $this->write_maps($this->parse_xml($xml), [(int) $workspace->id], $userid, $mode);
     }
 
     /**
@@ -127,11 +331,12 @@ class import_service {
             }
         }
 
+        $layoutjson = trim((string) ($doc->layout ?? ''));
         $layout = null;
-        if (isset($doc->layout)) {
-            $decoded = json_decode((string) $doc->layout, true);
-            if (is_array($decoded)) {
-                $layout = $decoded;
+        if ($layoutjson !== '') {
+            $layout = json_decode($layoutjson, true);
+            if ($layout === null && $layoutjson !== 'null') {
+                throw new \moodle_exception('error:importformat', 'mod_vimipad');
             }
         }
 
@@ -140,7 +345,7 @@ class import_service {
             'relations' => $relations,
             'containers' => $containers,
             'memberships' => $memberships,
-            'layout' => $layout,
+            'layout' => self::normalise_layout($layout),
         ];
     }
 
@@ -159,33 +364,7 @@ class import_service {
     }
 
     /**
-     * Import a normalized data structure into a workspace under the shared
-     * workspace write lock, so the whole import runs as one serialized unit
-     * against concurrent edits and submissions.
-     *
-     * Atomicity contract: the semantic import (nodes + relations) is atomic —
-     * it commits or rolls back as a whole. The layout is then applied on a
-     * best-effort basis after commit; a layout failure does not undo the
-     * imported elements (positions are non-critical).
-     *
-     * @param array $data The normalized data (with 'nodes' and 'relations').
-     * @param stdClass $workspace The target workspace record.
-     * @param int $userid The acting user id.
-     * @param string $mode 'append' (default) or 'replace'.
-     * @return array{nodes: int, relations: int, containers: int, memberships: int} Counts of imported elements.
-     * @throws \moodle_exception On concurrency (lock contention).
-     */
-    private function apply_data(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
-        $lock = \mod_vimipad\local\lock\workspace_writelock::acquire((int) $workspace->id);
-        try {
-            return $this->apply_data_locked($data, $workspace, $userid, $mode);
-        } finally {
-            $lock->release();
-        }
-    }
-
-    /**
-     * Import body, assuming the caller holds the workspace write lock. Uses
+     * Import body, running inside the caller's lock and transaction. Uses
      * operation_service::apply_locked() because this method already owns the
      * lock (a re-entrant acquire could deadlock).
      *
@@ -193,9 +372,10 @@ class import_service {
      * @param stdClass $workspace The target workspace record.
      * @param int $userid The acting user id.
      * @param string $mode 'append' (default) or 'replace'.
-     * @return array{nodes: int, relations: int, containers: int, memberships: int} Counts of imported elements.
+     * @return array [array $counts, array $idmap, int $revision] The counts of imported elements by
+     *     kind, the map from exported to new stable ids, and the revision reached.
      */
-    private function apply_data_locked(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
+    private function write_elements(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
         global $DB;
 
         $nodes = is_array($data['nodes'] ?? null) ? $data['nodes'] : [];
@@ -206,14 +386,12 @@ class import_service {
             throw new \invalid_parameter_exception('Unknown import mode: ' . $mode);
         }
 
-        $operationservice = new operation_service();
+        $operationservice = new operation_service($this->bypasslocks);
         $revision = (int) $workspace->currentrevision;
         $wsid = (int) $workspace->id;
         $idmap = [];
         $nodecount = 0;
         $relationcount = 0;
-
-        $transaction = $DB->start_delegated_transaction();
 
         if ($mode === 'replace') {
             // Remove the entire existing map first, so the import starts from a
@@ -365,19 +543,12 @@ class import_service {
             $membershipcount++;
         }
 
-        $transaction->allow_commit();
-
-        // Apply the imported layout after commit (remapped to the new stable
-        // ids), so the imported arrangement is preserved. Positions are
-        // non-critical: a failure here does not undo the imported elements.
-        $this->apply_layout($data, $workspace, $idmap, $userid, $mode);
-
-        return [
+        return [[
             'nodes' => $nodecount,
             'relations' => $relationcount,
             'containers' => $containercount,
             'memberships' => $membershipcount,
-        ];
+        ], $idmap, $revision];
     }
 
     /**
@@ -402,58 +573,73 @@ class import_service {
     }
 
     /**
-     * Persist the imported layout, remapped from the exported stable ids to the
+     * Bring the layout of a document into one form, and refuse a broken one.
+     *
+     * A layout that cannot be read is an error like any other unreadable part of
+     * the document. Importing the elements without it would look like success.
+     *
+     * @param mixed $layout The layout as found in the document.
+     * @return array The layout with 'v', 'pos' and 'size'.
+     * @throws \moodle_exception If the layout is malformed.
+     */
+    private static function normalise_layout(mixed $layout): array {
+        if ($layout === null || $layout === []) {
+            return ['v' => 1, 'pos' => [], 'size' => []];
+        }
+        if (!is_array($layout)) {
+            throw new \moodle_exception('error:invalidlayout', 'mod_vimipad');
+        }
+        layout_service::assert_valid(json_encode($layout));
+        if (!array_intersect_key($layout, ['v' => 1, 'pos' => 1, 'size' => 1])) {
+            // The oldest exports hold the bare positions.
+            $layout = ['pos' => $layout];
+        }
+        return ['v' => $layout['v'] ?? 1, 'pos' => $layout['pos'] ?? [], 'size' => $layout['size'] ?? []];
+    }
+
+    /**
+     * Store the imported layout, remapped from the exported stable ids to the
      * freshly assigned ones. In append mode the layout is merged so existing
      * positions are preserved; in replace mode it replaces the stored layout
      * entirely (an import without layout clears it), matching the replace
      * semantics of the map itself.
      *
-     * @param array $data The normalized data (may contain 'layout').
-     * @param stdClass $workspace The target workspace record.
+     * The caller holds the layout lock and the transaction.
+     *
+     * @param array $data The normalized data.
+     * @param int $workspaceid The target workspace id.
+     * @param string $profile The diagram profile.
      * @param array $idmap Old stable id => new stable id.
      * @param int $userid The acting user id.
      * @param string $mode 'append' or 'replace'.
      * @return void
      */
-    private function apply_layout(array $data, stdClass $workspace, array $idmap, int $userid, string $mode): void {
-        global $DB;
-
-        $layout = $data['layout'] ?? null;
-        $layout = is_array($layout) ? $layout : [];
-        $pos = self::remap_layout_map(is_array($layout['pos'] ?? null) ? $layout['pos'] : [], $idmap);
-        $size = self::remap_layout_map(is_array($layout['size'] ?? null) ? $layout['size'] : [], $idmap);
+    private function write_layout(
+        array $data,
+        int $workspaceid,
+        string $profile,
+        array $idmap,
+        int $userid,
+        string $mode
+    ): void {
+        $pos = self::remap_layout_map($data['layout']['pos'], $idmap);
+        $size = self::remap_layout_map($data['layout']['size'], $idmap);
         if ($mode !== 'replace' && empty($pos) && empty($size)) {
             return;
         }
-
-        $profile = (string) $DB->get_field(
-            'vimipad',
-            'defaultprofile',
-            ['id' => $workspace->vimipadid],
-            MUST_EXIST
+        $this->layouts->save_locked(
+            $workspaceid,
+            $profile,
+            json_encode(['v' => $data['layout']['v'], 'pos' => $pos, 'size' => $size]),
+            '',
+            $userid,
+            $mode === 'replace' ? 'replace' : 'merge'
         );
-        $layoutjson = json_encode(['v' => $layout['v'] ?? 1, 'pos' => $pos, 'size' => $size]);
-
-        try {
-            (new layout_service())->save(
-                (int) $workspace->id,
-                $profile,
-                $layoutjson,
-                '',
-                $userid,
-                $mode === 'replace' ? 'replace' : 'merge'
-            );
-        } catch (\moodle_exception $e) {
-            // Positions are non-critical presentation state: the semantic
-            // import has committed, so a layout lock timeout must not fail the
-            // import (a retry would duplicate content in append mode).
-            debugging('vimipad import: layout not applied (' . $e->getMessage() . ')', DEBUG_DEVELOPER);
-        }
     }
 
     /**
      * Remap a layout map (stable id => value) onto the imported stable ids,
-     * dropping entries whose node was not imported.
+     * dropping entries whose node is not part of the document.
      *
      * @param array $map The stable-id-keyed map.
      * @param array $idmap Old stable id => new stable id.

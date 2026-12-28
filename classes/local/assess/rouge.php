@@ -52,10 +52,14 @@ class rouge {
         if (empty($cand) || empty($ref)) {
             return 0.0;
         }
-        $score = self::WEIGHT_R1 * self::rouge_n($cand, $ref, 1)
-            + self::WEIGHT_R2 * self::rouge_n($cand, $ref, 2)
-            + self::WEIGHT_RL * self::rouge_l($cand, $ref);
-        return max(0.0, min(1.0, $score));
+        $score = self::WEIGHT_R1 * self::rouge_n($cand, $ref, 1) + self::WEIGHT_RL * self::rouge_l($cand, $ref);
+        $weights = self::WEIGHT_R1 + self::WEIGHT_RL;
+        if (count($ref) > 1) {
+            // A reference of a single word has no pairs of words to look for.
+            $score += self::WEIGHT_R2 * self::rouge_n($cand, $ref, 2);
+            $weights += self::WEIGHT_R2;
+        }
+        return max(0.0, min(1.0, $score / $weights));
     }
 
     /**

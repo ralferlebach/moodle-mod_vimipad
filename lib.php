@@ -89,6 +89,7 @@ function vimipad_add_instance(stdClass $data, ?mod_vimipad_mod_form $mform = nul
     $data->timemodified = $data->timecreated;
     vimipad_prepare_completion_fields($data);
     vimipad_prepare_scorer_fields($data);
+    \mod_vimipad\local\activity_settings::clean($data);
     vimipad_enforce_group_consistency($data);
     vimipad_normalise_profile($data);
 
@@ -96,6 +97,7 @@ function vimipad_add_instance(stdClass $data, ?mod_vimipad_mod_form $mform = nul
 
     $data->id = $id;
     vimipad_grade_item_update($data);
+    vimipad_update_dates($data);
 
     return $id;
 }
@@ -114,14 +116,141 @@ function vimipad_update_instance(stdClass $data, ?mod_vimipad_mod_form $mform = 
     $data->timemodified = time();
     vimipad_prepare_completion_fields($data);
     vimipad_prepare_scorer_fields($data);
+    \mod_vimipad\local\activity_settings::clean($data);
     vimipad_enforce_group_consistency($data);
     vimipad_normalise_profile($data);
 
+    $profile = $DB->get_field('vimipad', 'defaultprofile', ['id' => $data->id]);
     $result = $DB->update_record('vimipad', $data);
+    if ($profile !== $data->defaultprofile) {
+        // Each form has a layout of its own, and so other elements in its containers. Who
+        // agreed to hand the map in agreed to what it was in the old form.
+        \mod_vimipad\local\service\consensus_service::withdraw_all((int) $data->id);
+    }
 
     vimipad_grade_item_update($data);
+    vimipad_update_dates($data);
 
     return $result;
+}
+
+/**
+ * Bring the calendar in line with the dates of an activity that has just been saved.
+ *
+ * @param stdClass $data The saved form data.
+ * @return void
+ */
+function vimipad_update_dates(stdClass $data): void {
+    global $DB;
+
+    if (empty($data->coursemodule)) {
+        return;
+    }
+    $instance = $DB->get_record('vimipad', ['id' => $data->id], '*', MUST_EXIST);
+    \mod_vimipad\local\deadlines::update($instance, (int) $data->coursemodule);
+    \core_completion\api::update_completion_date_event(
+        (int) $data->coursemodule,
+        'vimipad',
+        $instance,
+        empty($data->completionexpected) ? null : $data->completionexpected
+    );
+}
+
+/**
+ * Bring the calendar in line with the dates of the activities. Moodle calls this.
+ *
+ * @param int $courseid Only the activities of this course, or 0 for all.
+ * @param int|stdClass|null $instance Only this activity.
+ * @param int|stdClass|null $cm Its course module.
+ * @return bool True if there was something to do.
+ */
+function vimipad_refresh_events($courseid = 0, $instance = null, $cm = null): bool {
+    global $DB;
+
+    $conditions = $courseid ? ['course' => $courseid] : [];
+    if ($instance !== null) {
+        $conditions = ['id' => is_object($instance) ? $instance->id : $instance];
+    }
+    $activities = $DB->get_records('vimipad', $conditions);
+    foreach ($activities as $activity) {
+        $module = get_coursemodule_from_instance('vimipad', $activity->id, $activity->course);
+        if ($module) {
+            \mod_vimipad\local\deadlines::update($activity, (int) $module->id);
+        }
+    }
+    return $activities !== [];
+}
+
+/**
+ * What somebody can do about a date on their dashboard: hand in the map.
+ *
+ * @param calendar_event $event The date.
+ * @param \core_calendar\action_factory $factory Makes the action.
+ * @param int $userid The user, or 0 for the current one.
+ * @return \core_calendar\local\event\entities\action_interface|null Null if there is nothing left to do.
+ */
+function mod_vimipad_core_calendar_provide_event_action(
+    calendar_event $event,
+    \core_calendar\action_factory $factory,
+    int $userid = 0
+) {
+    global $USER;
+
+    $userid = $userid ?: (int) $USER->id;
+    $cm = get_fast_modinfo($event->courseid, $userid)->instances['vimipad'][$event->instance] ?? null;
+    if (!$cm || !$cm->uservisible || !\mod_vimipad\local\deadlines::is_open($cm, $userid)) {
+        return null;
+    }
+    return $factory->create_instance(
+        get_string('calendar:action', 'mod_vimipad'),
+        new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id]),
+        1,
+        true
+    );
+}
+
+/**
+ * What can be emptied when a course is reset.
+ *
+ * @param MoodleQuickForm $mform The reset form.
+ * @return void
+ */
+function vimipad_reset_course_form_definition($mform): void {
+    $mform->addElement('header', 'vimipadheader', get_string('modulenameplural', 'mod_vimipad'));
+    foreach (['maps', 'submissions', 'grades', 'peerreviews'] as $what) {
+        $mform->addElement('advcheckbox', "reset_vimipad_$what", get_string("reset:$what", 'mod_vimipad'));
+    }
+    // Whoever deletes the maps deletes the rest with them.
+    $mform->disabledIf('reset_vimipad_submissions', 'reset_vimipad_maps', 'checked');
+    foreach (['grades', 'peerreviews'] as $what) {
+        $mform->disabledIf("reset_vimipad_$what", 'reset_vimipad_maps', 'checked');
+        $mform->disabledIf("reset_vimipad_$what", 'reset_vimipad_submissions', 'checked');
+    }
+}
+
+/**
+ * What is ticked in the reset form at first.
+ *
+ * @param stdClass $course The course.
+ * @return int[]
+ */
+function vimipad_reset_course_form_defaults($course): array {
+    return [
+        'reset_vimipad_maps' => 1,
+        'reset_vimipad_submissions' => 0,
+        'reset_vimipad_grades' => 0,
+        'reset_vimipad_peerreviews' => 0,
+    ];
+}
+
+/**
+ * Empty the activities of a course.
+ *
+ * @param stdClass $data What the reset form asks for.
+ * @return array[] What was done.
+ */
+function vimipad_reset_userdata($data): array {
+    return \mod_vimipad\local\course_reset::run($data);
 }
 
 /**
@@ -151,9 +280,8 @@ function vimipad_normalise_profile(stdClass $data): void {
  * Enforce the group-map / group-mode invariant server-side, non-breaking.
  *
  * The activity form validates this bidirectionally and blocks saving, but
- * instances are also created by backup/restore, course import and web
- * services, which never run the form. Here we therefore repair rather than
- * reject, so a restore cannot abort:
+ * instances are also created by web services and generators, which never run
+ * the form. Here we therefore repair rather than reject:
  *
  * - A group map without a course group mode gets separate groups.
  * - A non-group map that carries a group mode has the group mode cleared,
@@ -170,7 +298,7 @@ function vimipad_normalise_profile(stdClass $data): void {
  * @return void
  */
 function vimipad_enforce_group_consistency(stdClass $data): void {
-    global $DB, $COURSE;
+    global $CFG, $DB, $COURSE;
 
     if (!property_exists($data, 'coursemodule') || empty($data->coursemodule)) {
         // No course module in scope (e.g. certain low-level test inserts):
@@ -198,7 +326,15 @@ function vimipad_enforce_group_consistency(stdClass $data): void {
 
     // Persist the reconciled group mode onto the course module and mirror it
     // onto $data for any later hook in the same request.
-    $DB->set_field('course_modules', 'groupmode', $groupmode, ['id' => $cmid]);
+    require_once($CFG->dirroot . '/course/lib.php');
+    $courseid = (int) $DB->get_field('course_modules', 'course', ['id' => $cmid], MUST_EXIST);
+    $actions = \core_courseformat\formatactions::cm($courseid);
+    if (is_callable([$actions, 'set_groupmode'])) {
+        $actions->set_groupmode($cmid, $groupmode);
+    } else {
+        // Before Moodle 5.2.
+        set_coursemodule_groupmode($cmid, $groupmode);
+    }
     $data->groupmode = $groupmode;
 }
 
@@ -288,7 +424,7 @@ function vimipad_delete_instance(int $id): bool {
  * Create, update or delete the gradebook item for a vimipad instance.
  *
  * @param stdClass $instance The vimipad instance record (must include id, course, name, grade).
- * @param array|null $grades Optional grades to push, keyed by user id, or 'reset'.
+ * @param array|string|null $grades Optional grades to push, keyed by user id, or 'reset'.
  * @return int GRADE_UPDATE_OK or a failure constant.
  */
 function vimipad_grade_item_update(stdClass $instance, $grades = null): int {

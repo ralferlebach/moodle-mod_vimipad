@@ -162,7 +162,11 @@ export function useCollaboration(
             };
         }
 
+        // Behind another tab nobody sees the changes. Whoever holds an element keeps
+        // asking, because that is what keeps the element.
+        const paused = (): boolean => document.visibilityState === 'hidden' && !lock.holdsAny();
         const poll = api.createPollClient(workspaceid, adaptive, {
+            paused,
             onOperations: (ops) => opsHandler.current(ops),
             onLayout: (layoutjson: string) => {
                 if (layoutjson !== lastLayout.current) {
@@ -197,17 +201,28 @@ export function useCollaboration(
         // returns only newer operations, not the entire op-log replayed.
         poll.setRevision(baseRevisionRef.current);
         poll.start();
+        const onVisibility = (): void => {
+            if (!paused()) {
+                poll.wake();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
 
         // Optional real-time accelerator: if an admin configured a hub, wake an
         // immediate poll on each push event. Purely additive — the poll loop
         // above stays the transport and the fallback.
         let push: PushClient | null = null;
         if (pushAvailable(pushCfg)) {
-            push = new PushClient(pushCfg, () => { void poll.pollOnce(); });
+            push = new PushClient(pushCfg, () => {
+                if (!paused()) {
+                    void poll.pollOnce();
+                }
+            });
             push.start();
         }
 
         return () => {
+            document.removeEventListener('visibilitychange', onVisibility);
             push?.stop();
             poll.stop();
             pollRef.current = null;

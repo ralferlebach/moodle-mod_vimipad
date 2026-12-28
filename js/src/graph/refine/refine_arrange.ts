@@ -411,10 +411,8 @@ export function refineArrangement(input: ArrangeInput): ArrangeResult {
         // an unconnected node off the canvas, and the whole map could drift
         // off-centre. Gravity reels both back without touching the interior.
         gravity: 0.1,
-        // With gravity providing the anti-drift, the start-anchor no longer has
-        // to carry it, so it drops to light damping. A strong anchor made every
-        // press move only part-way toward the target, so the map only settled
-        // after ~10 clicks; light damping lets a single press converge.
+        // Gravity prevents the drift, so the start anchor only damps lightly. With a
+        // strong anchor the map would settle only after about ten presses.
         stabilityScale: 0.08,
         containerShrinkRate: shrinkContainers ? 0.35 : 0,
         ...(input.maxIterations ? {maxIterations: input.maxIterations} : {}),

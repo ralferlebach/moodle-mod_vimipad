@@ -18,6 +18,7 @@ namespace mod_vimipad\local\service;
 
 use stdClass;
 use mod_vimipad\api\score;
+use mod_vimipad\local\access;
 
 /**
  * Peer review: allocating submissions to reviewers, collecting and aggregating reviews.
@@ -49,6 +50,10 @@ class peer_review_service {
      * Idempotent: existing allocations are kept and only missing ones are added,
      * so it is safe to call whenever new submissions arrive.
      *
+     * With separate groups people review only those they share a group with. Whoever
+     * is in no group reviews nobody and is reviewed by nobody. Allocations between
+     * groups that nobody has answered yet are taken back.
+     *
      * @param stdClass $instance The activity instance.
      * @return int The number of allocations created.
      */
@@ -75,6 +80,8 @@ class peer_review_service {
 
         $created = 0;
         $now = time();
+        $groups = $this->groups_of($instance, $reviewers);
+        $this->take_back($instance);
 
         // Load all existing (snapshotid, reviewerid) pairs for these snapshots
         // once into a lookup set, instead of a record_exists() per candidate
@@ -101,7 +108,10 @@ class peer_review_service {
             while ($assigned < $perreview && $offset <= $limit) {
                 $reviewerid = (int) $reviewers[($index + $offset) % $limit];
                 $offset++;
-                if ($reviewerid === $ownerid) {
+                if (
+                    $reviewerid === $ownerid
+                    || ($groups !== null && !array_intersect($groups[$ownerid] ?? [], $groups[$reviewerid] ?? []))
+                ) {
                     continue;
                 }
                 $key = (int) $snapshotid . ':' . $reviewerid;
@@ -138,15 +148,91 @@ class peer_review_service {
     public function for_reviewer(stdClass $instance, int $reviewerid): array {
         global $DB;
 
+        [$shared, $params] = $this->shares_group($instance);
         return $DB->get_records_sql(
             "SELECT pr.*
                FROM {vimipad_peerreview} pr
                JOIN {vimipad_snapshot} s ON s.id = pr.snapshotid
                JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-              WHERE ws.vimipadid = :vid AND pr.reviewerid = :reviewerid
+              WHERE ws.vimipadid = :vid AND pr.reviewerid = :reviewerid AND $shared
            ORDER BY pr.timeallocated ASC, pr.id ASC",
-            ['vid' => (int) $instance->id, 'reviewerid' => $reviewerid]
+            $params + ['vid' => (int) $instance->id, 'reviewerid' => $reviewerid]
         );
+    }
+
+    /**
+     * The groups in which people may review each other.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param int[] $userids The people.
+     * @return array<int,int[]>|null The groups by person, or null if groups are not separate.
+     */
+    private function groups_of(stdClass $instance, array $userids): ?array {
+        global $DB;
+
+        $separate = access::separate_groups($this->context($instance));
+        if ($separate === null) {
+            return null;
+        }
+        [$groupsql, $params] = $DB->get_in_or_equal($separate, SQL_PARAMS_NAMED, 'grp', true, 0);
+        [$usersql, $more] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED, 'usr');
+        $groups = [];
+        $members = $DB->get_records_select('groups_members', "groupid $groupsql AND userid $usersql", $params + $more);
+        foreach ($members as $member) {
+            $groups[(int) $member->userid][] = (int) $member->groupid;
+        }
+        return $groups;
+    }
+
+    /**
+     * The condition that reviewer and owner share a group, where groups are separate.
+     *
+     * @param stdClass $instance The activity instance.
+     * @return array{0: string, 1: array} SQL about the reviews (pr) and the maps (ws), and its parameters.
+     */
+    private function shares_group(stdClass $instance): array {
+        global $DB;
+
+        $separate = access::separate_groups($this->context($instance));
+        if ($separate === null) {
+            return ['1 = 1', []];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($separate, SQL_PARAMS_NAMED, 'shared', true, 0);
+        return ["EXISTS (SELECT 1
+                           FROM {groups_members} gmo
+                           JOIN {groups_members} gmr ON gmr.groupid = gmo.groupid
+                          WHERE gmo.userid = ws.userid AND gmr.userid = pr.reviewerid AND gmo.groupid $insql)", $params];
+    }
+
+    /**
+     * Take back the allocations between separate groups that nobody has answered yet.
+     *
+     * @param stdClass $instance The activity instance.
+     */
+    private function take_back(stdClass $instance): void {
+        global $DB;
+
+        [$shared, $params] = $this->shares_group($instance);
+        $ids = $DB->get_fieldset_sql(
+            "SELECT pr.id
+               FROM {vimipad_peerreview} pr
+               JOIN {vimipad_snapshot} s ON s.id = pr.snapshotid
+               JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
+              WHERE ws.vimipadid = :vid AND pr.status = :allocated AND NOT ($shared)",
+            $params + ['vid' => (int) $instance->id, 'allocated' => self::STATUS_ALLOCATED]
+        );
+        $DB->delete_records_list('vimipad_peerreview', 'id', $ids);
+    }
+
+    /**
+     * The module context of an activity.
+     *
+     * @param stdClass $instance The activity instance.
+     * @return \context_module
+     */
+    private function context(stdClass $instance): \context_module {
+        $cm = get_coursemodule_from_instance('vimipad', (int) $instance->id, (int) $instance->course, false, MUST_EXIST);
+        return \context_module::instance($cm->id);
     }
 
     /**

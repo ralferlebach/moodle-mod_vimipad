@@ -148,4 +148,23 @@ class export_service {
     public function filename(stdClass $instance, string $profile, string $extension): string {
         return clean_filename($instance->name . '-' . $profile) . '.' . $extension;
     }
+
+    /**
+     * A map as a file to download.
+     *
+     * @param stdClass $instance The activity instance.
+     * @param stdClass $workspace The workspace record.
+     * @param string $format Either json or xml.
+     * @return array{content: string, name: string, type: string}
+     * @throws \moodle_exception If there is no such format.
+     */
+    public function file(stdClass $instance, stdClass $workspace, string $format): array {
+        $profile = $instance->defaultprofile;
+        $content = match ($format) {
+            'json' => $this->export_json($instance, $workspace, $profile),
+            'xml' => $this->export_xml($instance, $workspace, $profile),
+            default => throw new \moodle_exception('error:unknownexportformat', 'mod_vimipad', '', $format),
+        };
+        return ['content' => $content, 'name' => $this->filename($instance, $profile, $format), 'type' => "application/$format"];
+    }
 }

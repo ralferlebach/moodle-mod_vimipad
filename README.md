@@ -1,7 +1,12 @@
 moodle-mod_vimipad
 ==================
 
-[![Moodle Plugin CI](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-ci.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions?query=workflow%3A%22Moodle+Plugin+CI%22+branch%3Amain) [![ViMi Pad: Project site](https://img.shields.io/badge/ViMi%20Pad-Project%20site-0f6cbf)](https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/)
+[![Moodle Plugin CI](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-mod_vimipad/actions/workflows/moodle-release.yml?query=branch%3Amain)
+[![MDL Shield](https://img.shields.io/endpoint?url=https%3A%2F%2Fmdlshield.com%2Fapi%2Fbadge%2Fmod_vimipad)](https://mdlshield.com/plugins/mod_vimipad)
+[![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-mod_vimipad/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-mod_vimipad?branch=main)
+[![OpenSSF Baseline](https://www.bestpractices.dev/projects/18892/baseline)](https://www.bestpractices.dev/projects/18892)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18892/badge)](https://www.bestpractices.dev/projects/18892)
+[![ViMi Pad: Project site](https://img.shields.io/badge/ViMi%20Pad-Project%20site-0f6cbf)](https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/)
 
 The ViMi Pad activity lets learners build knowledge maps - concept maps, mind maps, trees, semantic networks, flowcharts and more - alone or together, and lets teachers grade a frozen snapshot of that work.
 
@@ -25,7 +30,19 @@ API and get back either a validated map or a reason why it was refused.
 Requirements
 ------------
 
-This plugin requires Moodle 4.5+
+This plugin requires Moodle 4.5 and supports Moodle 4.5 to 5.3, the range declared as `$plugin->supported` in version.php.
+
+These combinations are tested automatically for every release:
+
+| Moodle | PHP | Database |
+|---|---|---|
+| 4.5 | 8.2, 8.3 | MariaDB, PostgreSQL |
+| 5.0 | 8.2, 8.3 | PostgreSQL, MariaDB |
+| 5.1 | 8.3 | PostgreSQL, MariaDB |
+| 5.2 | 8.3 | PostgreSQL |
+| 5.3 | 8.3 | PostgreSQL |
+
+Other PHP versions that your Moodle release accepts may work, but are not tested here.
 
 It has no dependencies on other plugins. The three satellites depend on it, not the other way round,
 so this activity can be installed on its own:
@@ -70,6 +87,11 @@ The activity settings decide how the work is done: whether learners work alone, 
 shared course map, which diagram form applies, what a map must contain before it can be submitted,
 and how it is graded.
 
+With group maps, two activity settings decide whether people who look after several groups may view or
+edit the maps of groups they do not belong to. Which roles that applies to is decided by the
+capabilities below, so a tutor role can help every group without being able to grade. A map file can
+also be imported into all groups at once.
+
 To configure the site-wide defaults, please visit:
 Site administration -> Plugins -> Activity modules -> ViMi Pad
 
@@ -90,6 +112,8 @@ This plugin also introduces these additional capabilities:
 * **mod/vimipad:view** - View a ViMi Pad activity. By default, this is assigned to all participating roles.
 * **mod/vimipad:editown** - Edit one's own map. By default, this is assigned to students and teachers.
 * **mod/vimipad:editgroup** - Edit the shared map of one's own group. By default, this is assigned to students and teachers.
+* **mod/vimipad:viewallgroups** - View the maps of all groups, without being a member. By default, this is assigned to teachers and managers.
+* **mod/vimipad:editallgroups** - Edit the maps of all groups; includes viewing them. By default, this is assigned to editing teachers and managers.
 * **mod/vimipad:comment** - Annotate nodes, relations and whole maps. By default, this is assigned to students and teachers.
 * **mod/vimipad:submit** - Submit a snapshot for grading. By default, this is assigned to students.
 * **mod/vimipad:peerreview** - Review maps submitted by other learners. By default, this is assigned to students.
@@ -134,6 +158,40 @@ misconception. The grade is always the teacher's.
 works; it falls back to polling, which is the default.
 
 
+**Pitfall:** both addresses of the push service have to start with https://, with a certificate that
+the Moodle server trusts. Otherwise push stays off and the editor polls. To publish within your own
+network without encryption, switch that on in the settings. A service on the Moodle server itself needs no https.
+
+
+Data and privacy
+----------------
+
+* The plugin stores the maps, every change to them with its author and time, submissions, annotations, peer reviews, grades and feedback in the Moodle database. It sends nothing to other services by itself.
+* If push is switched on, the hub learns that a map has changed and its revision number, not what is in it.
+* If AI feedback is switched on, the content of a submitted map and the teacher's notes go to the AI provider that is set up in Moodle, when a teacher asks for a draft. Names are not sent by the plugin, but a map can contain some.
+* The plugin supports Moodle's privacy tools. When the data of one person is deleted, a map that others worked on stays, without that person's name.
+
+
+Backup, reset and removal
+-------------------------
+
+* A backup of a course with user data contains the maps with their history, submissions, grades and reviews. Without user data it contains the settings and the reference map.
+* Resetting a course offers to delete the maps, or only the submissions, or only the grades and the feedback, or only the peer reviews.
+* Uninstalling the plugin deletes all maps. The satellites have to be uninstalled first, and their folders removed from the server.
+* An upgrade cannot be undone. Back up the database before. If it is interrupted, start it again.
+
+
+Known limits
+------------
+
+* A map holds up to 1000 elements, 2000 relations and 200 containers. A file to import may have up to 5 MB.
+* The editor needs a current browser with JavaScript. The list view is the way to work with a keyboard or a screen reader. It has been checked once with the screen reader Orca and Chrome, not with NVDA, JAWS or VoiceOver. No external accessibility audit has been made.
+* One map is meant for a group, not for a lecture. In a load test ten people changed the same map without a pause and all changes got through. With 25 people some changes were refused again and again, though nothing was lost.
+* Text from right to left is not supported.
+* Apart from English, the texts of the interface are machine translations that no native speaker has checked. German was revised.
+* The push service has been checked with Mercure 1.1.10 only.
+
+
 Theme support
 -------------
 
@@ -151,6 +209,12 @@ https://github.com/ralferlebach/moodle-mod_vimipad
 
 An overview of the whole plugin family is published at:
 https://ralferlebach.github.io/Moodle-ViMiPad-Plugins/
+
+
+Security reports and contributions
+----------------------------------
+
+Please do not report a security problem in a public issue; see SECURITY.md. How to contribute a change, and which checks it has to pass, is described in CONTRIBUTING.md.
 
 
 Bug and problem reports / Support requests
@@ -193,7 +257,7 @@ This plugin is designed to be compatible with all currently supported versions o
 Translating this plugin
 -----------------------
 
-This Moodle plugin is provided with English and German language packs only. Translations into other languages must be managed through AMOS (https://lang.moodle.org), where they will become part of Moodle's official language pack.
+The released package of this plugin contains English only. The repository also keeps translations into 15 languages, for testing and as a starting point. Translations into other languages must be managed through AMOS (https://lang.moodle.org), where they will become part of Moodle's official language pack.
 
 As the plugin creator, we continue to maintain the German translation. For all other languages, we kindly ask you to contribute your translations directly in AMOS. These contributions will be reviewed by Moodle's official language pack maintainers before being included in the official repository.
 

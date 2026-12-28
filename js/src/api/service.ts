@@ -37,12 +37,16 @@ export interface ApplyResult {
     stableid: string;
 }
 
+/** The longest wait for an answer, in milliseconds. The same as in amd/src/init.js. */
+const REQUEST_TIMEOUT = 60000;
+
 /** Web-service methods that mutate state; blocked in read-only mode. */
 const WRITE_METHODS = new Set<string>([
     'mod_vimipad_apply_operation',
     'mod_vimipad_save_layout',
     'mod_vimipad_create_snapshot',
     'mod_vimipad_import_map',
+    'mod_vimipad_import_map_all_groups',
     'mod_vimipad_add_journal_entry',
     'mod_vimipad_acquire_lock',
     'mod_vimipad_renew_lock',
@@ -77,6 +81,9 @@ export class ApiClient {
      * Only ever tightens enforcement server-side.
      */
     private enforceLocks = false;
+
+    /** Our own layouts: those on their way, and all so far. */
+    private readonly layoutSaves = {running: 0, started: 0};
 
     /**
      * @param transport The call transport.
@@ -121,7 +128,7 @@ export class ApiClient {
         // Fetch workspace metadata plus element counts first (a small, fast
         // response), then page the nodes/relations/containers separately. This
         // keeps any single request bounded in size, memory and return-validation
-        // cost — a large map no longer arrives as one multi-thousand-row payload.
+        // cost, however large the map is.
         const meta = await this.transport('mod_vimipad_get_workspace', {
             cmid: this.cmid,
             groupid,
@@ -311,26 +318,46 @@ export class ApiClient {
         viewportjson = '',
         mode: 'replace' | 'merge' = 'replace'
     ): Promise<void> {
-        await this.transport('mod_vimipad_save_layout', {
-            cmid: this.cmid,
-            workspaceid,
-            layoutjson,
-            viewportjson,
-            mode,
-            enforcelocks: this.enforceLocks,
-        });
+        this.layoutSaves.running++;
+        this.layoutSaves.started++;
+        try {
+            await this.transport('mod_vimipad_save_layout', {
+                cmid: this.cmid,
+                workspaceid,
+                layoutjson,
+                viewportjson,
+                mode,
+                enforcelocks: this.enforceLocks,
+            });
+        } finally {
+            this.layoutSaves.running--;
+        }
+    }
+
+    /**
+     * How many of our own layouts have been saved, or null while one is on its way.
+     *
+     * A layout from the server is only news if this was the same number before and after
+     * asking for it. Otherwise it can be older than what the person has just done.
+     *
+     * @returns The number, or null.
+     */
+    layoutMark(): number | null {
+        return this.layoutSaves.running > 0 ? null : this.layoutSaves.started;
     }
 
     /**
      * Submit the workspace as an immutable snapshot for grading.
      *
      * @param workspaceid The workspace id.
+     * @param statetoken What the user has seen, where all members of a group have to agree.
      * @returns The created snapshot id and its status.
      */
-    async createSnapshot(workspaceid: number): Promise<{snapshotid: number; status: number; pending: number}> {
+    async createSnapshot(workspaceid: number, statetoken = ''): Promise<{snapshotid: number; status: number; pending: number}> {
         const result = await this.transport('mod_vimipad_create_snapshot', {
             cmid: this.cmid,
             workspaceid,
+            statetoken,
         });
         return result as {snapshotid: number; status: number; pending: number};
     }
@@ -354,6 +381,21 @@ export class ApiClient {
             mode,
         });
         return result as {nodes: number; relations: number; revision: number};
+    }
+
+    /**
+     * Import an export document into the maps of all groups of the activity.
+     *
+     * @param json The JSON or XML export document.
+     * @param mode Whether to add to the maps or replace them.
+     * @returns The number of groups reached and the total node count.
+     */
+    async importMapAllGroups(
+        json: string,
+        mode: 'append' | 'replace' = 'append'
+    ): Promise<{groups: number; nodes: number}> {
+        const result = await this.transport('mod_vimipad_import_map_all_groups', {cmid: this.cmid, json, mode});
+        return result as {groups: number; nodes: number};
     }
 
     /**
@@ -418,6 +460,7 @@ export class ApiClient {
             onLayout?: (layoutjson: string) => void;
             onWorkspaceState?: (state: {locked: number; profile: string}) => void;
             onError?: (error: Error) => void;
+            paused?: () => boolean;
         }
     ): PollClient {
         return new PollClient({
@@ -425,6 +468,7 @@ export class ApiClient {
             workspaceid,
             transport: this.transport,
             adaptive,
+            layoutMark: () => this.layoutMark(),
             ...handlers,
         });
     }
@@ -462,11 +506,14 @@ export function createFetchTransport(): ServiceTransport {
         }
         const url = `${cfg.wwwroot}/lib/ajax/service.php?sesskey=${encodeURIComponent(cfg.sesskey)}`
             + `&info=${encodeURIComponent(methodname)}`;
+        const limit = new AbortController();
+        const timer = window.setTimeout(() => limit.abort(), REQUEST_TIMEOUT);
         const response = await fetch(url, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify([{index: 0, methodname, args}]),
-        });
+            signal: limit.signal,
+        }).finally(() => window.clearTimeout(timer));
         const payload = await response.json();
         const first = Array.isArray(payload) ? payload[0] : payload;
         if (!first || first.error) {

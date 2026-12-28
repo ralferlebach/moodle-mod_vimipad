@@ -22,7 +22,8 @@ namespace mod_vimipad;
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
- * @covers     \mod_vimipad
+ * @covers     ::vimipad_add_instance
+ * @covers     ::vimipad_delete_instance
  */
 final class mvp_integration_test extends \advanced_testcase {
     /**

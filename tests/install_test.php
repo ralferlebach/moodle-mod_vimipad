@@ -45,4 +45,36 @@ final class install_test extends \advanced_testcase {
         $this->assertSame(get_admin()->email, $messages[0]->to);
         $this->assertStringContainsString('ViMi Pad', $messages[0]->subject);
     }
+
+    /**
+     * The installation goes through while the site itself is being installed, without
+     * an administrator, and when the mail cannot be sent.
+     *
+     * @return void
+     */
+    public function test_install_does_not_depend_on_the_mail(): void {
+        global $CFG;
+        require_once($CFG->dirroot . '/mod/vimipad/db/install.php');
+        $this->resetAfterTest();
+        $sink = $this->redirectEmails();
+
+        $rolesactive = $CFG->rolesactive;
+        $CFG->rolesactive = 0;
+        $during = xmldb_vimipad_install();
+        $CFG->rolesactive = $rolesactive;
+        $this->assertTrue($during);
+
+        $admins = $CFG->siteadmins;
+        $CFG->siteadmins = '';
+        $without = xmldb_vimipad_install();
+        $CFG->siteadmins = $admins;
+        $this->assertTrue($without);
+        $this->assertCount(0, $sink->get_messages());
+        $sink->close();
+
+        $CFG->smtphosts = 'nowhere.invalid';
+        $CFG->noreplyaddress = 'not an address';
+        $this->assertTrue(@xmldb_vimipad_install());
+        $this->resetDebugging();
+    }
 }

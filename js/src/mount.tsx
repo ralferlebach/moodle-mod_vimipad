@@ -83,6 +83,7 @@ export function mount(element: HTMLElement, config: MountConfig): void {
         arrangeShrink={config.arrangeShrink}
         embedded={config.embedded ?? false}
         showViewToggle={config.showViewToggle ?? false}
+        importGroups={config.importGroups ?? 0}
     />);
 }
 

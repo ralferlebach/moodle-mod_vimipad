@@ -16,6 +16,7 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\submission_cohort;
 use stdClass;
 
 /**
@@ -63,11 +64,13 @@ class grading_service {
 
         // Server-side grade domain: 0 <= grade <= activity maximum (points
         // grading only). UI limits are not a contract.
-        if ($grade !== null) {
-            $max = (float) $instance->grade;
-            if ($max <= 0 || $grade < 0 || $grade > $max) {
-                throw new \moodle_exception('error:gradeoutofrange', 'mod_vimipad', '', format_float($max, 2));
-            }
+        if ($grade !== null && !\mod_vimipad\local\policy\points_input::in_range($grade, (float) $instance->grade)) {
+            throw new \moodle_exception(
+                'error:gradeoutofrange',
+                'mod_vimipad',
+                '',
+                format_float((float) $instance->grade, 2)
+            );
         }
 
         $cm = get_coursemodule_from_instance('vimipad', $instance->id, 0, false, MUST_EXIST);
@@ -76,17 +79,10 @@ class grading_service {
         // The grade goes to the cohort frozen at submission time; membership
         // changes after submitting do not shift it. Legacy snapshots without a
         // stored cohort fall back to resolving the current membership.
-        $recipients = null;
-        $cohortjson = $DB->get_field('vimipad_snapshot', 'cohortjson', ['id' => $snapshotid]);
-        if ($cohortjson !== false && $cohortjson !== null && $cohortjson !== '') {
-            $decoded = json_decode($cohortjson, true);
-            if (is_array($decoded) && $decoded !== []) {
-                $recipients = array_map('intval', array_values($decoded));
-            }
-        }
-        if ($recipients === null) {
-            $recipients = $this->resolve_recipients($workspace, $context);
-        }
+        $cohort = submission_cohort::members(
+            (string) $DB->get_field('vimipad_snapshot', 'cohortjson', ['id' => $snapshotid])
+        );
+        $recipients = $this->existing_users($cohort ?? $this->resolve_recipients($workspace, $context));
         $now = time();
 
         // Load existing plugin-grades for all recipients once, instead of a
@@ -145,6 +141,24 @@ class grading_service {
             $eventdata['relateduserid'] = (int) $workspace->userid;
         }
         \mod_vimipad\event\snapshot_graded::create($eventdata)->trigger();
+
+        \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $recipients);
+    }
+
+    /**
+     * Those of some users whose accounts have not been deleted.
+     *
+     * @param int[] $userids The users.
+     * @return int[]
+     */
+    private function existing_users(array $userids): array {
+        global $DB;
+
+        if ($userids === []) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
+        return array_map('intval', $DB->get_fieldset_select('user', 'id', "id $insql AND deleted = 0", $params));
     }
 
     /**
@@ -158,13 +172,9 @@ class grading_service {
         if (!empty($workspace->userid)) {
             return [(int) $workspace->userid];
         }
-        if (!empty($workspace->groupid)) {
-            $members = groups_get_members((int) $workspace->groupid, 'u.id');
-            return array_map('intval', array_keys($members));
-        }
-        // Course-wide shared workspace: the grade applies to every participant
-        // who may submit to the activity.
-        $users = get_enrolled_users($context, 'mod/vimipad:submit', 0, 'u.id');
+        // The map of a group, or the shared one of the course: the grade applies to everybody in
+        // it who may submit. A teacher who looks after the group is a member as well, but not that.
+        $users = get_enrolled_users($context, 'mod/vimipad:submit', (int) ($workspace->groupid ?? 0), 'u.id');
         return array_map('intval', array_keys($users));
     }
 
@@ -186,12 +196,13 @@ class grading_service {
 
         $grades = [];
         foreach ($rows as $row) {
-            if ($row->grade === null) {
+            // What the teacher wrote reaches the learner without points as well.
+            if ($row->grade === null && trim((string) $row->feedback) === '') {
                 continue;
             }
             $grades[(int) $row->userid] = (object) [
                 'userid' => (int) $row->userid,
-                'rawgrade' => (float) $row->grade,
+                'rawgrade' => $row->grade === null ? null : (float) $row->grade,
                 'feedback' => $row->feedback,
                 'feedbackformat' => (int) $row->feedbackformat,
                 'dategraded' => (int) $row->timemodified,
@@ -206,7 +217,7 @@ class grading_service {
      * Returns the learner's grade row (grade, feedback text, the graded
      * snapshot id — with its revision and workspace so the assessed map can be
      * shown — and when it was graded), or null when the learner has no graded
-     * submission yet. In group mode the grade is stored per member, so the
+     * submission yet. Feedback without points counts. In group mode the grade is stored per member, so the
      * member's own row is returned.
      *
      * @param stdClass $instance The activity instance.
@@ -217,7 +228,7 @@ class grading_service {
         global $DB;
 
         $row = $DB->get_record('vimipad_grade', ['vimipadid' => $instance->id, 'userid' => $userid]);
-        if (!$row || $row->grade === null) {
+        if (!$row || ($row->grade === null && trim((string) $row->feedback) === '')) {
             return null;
         }
         // If the graded snapshot is known, resolve its revision and workspace so
@@ -237,7 +248,7 @@ class grading_service {
             }
         }
         return (object) [
-            'grade' => (float) $row->grade,
+            'grade' => $row->grade === null ? null : (float) $row->grade,
             'grademax' => (float) $instance->grade,
             'feedback' => (string) $row->feedback,
             'feedbackformat' => (int) $row->feedbackformat,

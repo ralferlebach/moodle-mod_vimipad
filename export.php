@@ -22,7 +22,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-require(__DIR__ . '/../../config.php');
+require_once(__DIR__ . '/../../config.php');
 
 $cmid = required_param('cmid', PARAM_INT);
 $workspaceid = required_param('workspaceid', PARAM_INT);
@@ -41,24 +41,8 @@ $workspace = $DB->get_record(
     MUST_EXIST
 );
 
-// Graders may export any workspace; everyone else only one they may edit.
-if (!has_capability('mod/vimipad:grade', $context)) {
-    \mod_vimipad\local\access::require_edit($instance, $context, $workspace, (int) $USER->id);
-}
+// Whoever may look at a map may export it.
+\mod_vimipad\local\access::require_view($instance, $context, $workspace, (int) $USER->id);
 
-$exporter = new \mod_vimipad\local\service\export_service();
-$profile = $instance->defaultprofile;
-
-if ($format === 'json') {
-    $content = $exporter->export_json($instance, $workspace, $profile);
-    $filename = $exporter->filename($instance, $profile, 'json');
-    send_file($content, $filename, 0, 0, true, true, 'application/json');
-}
-
-if ($format === 'xml') {
-    $content = $exporter->export_xml($instance, $workspace, $profile);
-    $filename = $exporter->filename($instance, $profile, 'xml');
-    send_file($content, $filename, 0, 0, true, true, 'application/xml');
-}
-
-throw new moodle_exception('error:unknownexportformat', 'mod_vimipad', '', $format);
+$file = (new \mod_vimipad\local\service\export_service())->file($instance, $workspace, $format);
+send_file($file['content'], $file['name'], 0, 0, true, true, $file['type']);

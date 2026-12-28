@@ -48,6 +48,7 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
             'journalallowprivate',
             'requiredconcepts', 'forbiddenconcepts', 'allowedrelationtypes',
             'minnodes', 'minrelations', 'lockmodeforlearners',
+            'allowcrossgroupview', 'allowcrossgroupedit',
             'timecreated', 'timemodified',
         ]);
 
@@ -174,22 +175,24 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
         $vimipad->set_source_table('vimipad', ['id' => backup::VAR_ACTIVITYID]);
 
         // User-generated content only when userinfo is requested.
+        // In the order in which it was made: the restored rows get their ids in this order,
+        // and the order of the elements is part of the map.
         if ($userinfo) {
-            $grade->set_source_table('vimipad_grade', ['vimipadid' => backup::VAR_PARENTID]);
-            $workspace->set_source_table('vimipad_workspace', ['vimipadid' => backup::VAR_PARENTID]);
-            $node->set_source_table('vimipad_node', ['workspaceid' => backup::VAR_PARENTID]);
-            $relation->set_source_table('vimipad_relation', ['workspaceid' => backup::VAR_PARENTID]);
-            $container->set_source_table('vimipad_container', ['workspaceid' => backup::VAR_PARENTID]);
-            $membership->set_source_table('vimipad_membership', ['containerid' => backup::VAR_PARENTID]);
-            $layout->set_source_table('vimipad_layout', ['workspaceid' => backup::VAR_PARENTID]);
-            $layouthist->set_source_table('vimipad_layouthist', ['workspaceid' => backup::VAR_PARENTID]);
-            $operation->set_source_table('vimipad_operation', ['workspaceid' => backup::VAR_PARENTID]);
-            $snapshot->set_source_table('vimipad_snapshot', ['workspaceid' => backup::VAR_PARENTID]);
-            $annotation->set_source_table('vimipad_annotation', ['snapshotid' => backup::VAR_PARENTID]);
-            $aifeedback->set_source_table('vimipad_aifeedback', ['snapshotid' => backup::VAR_PARENTID]);
-            $gradeinstance->set_source_table('vimipad_gradeinstance', ['snapshotid' => backup::VAR_PARENTID]);
-            $peerreview->set_source_table('vimipad_peerreview', ['snapshotid' => backup::VAR_PARENTID]);
-            $journalentry->set_source_table('vimipad_journalentry', ['workspaceid' => backup::VAR_PARENTID]);
+            $grade->set_source_table('vimipad_grade', ['vimipadid' => backup::VAR_PARENTID], 'id ASC');
+            $workspace->set_source_table('vimipad_workspace', ['vimipadid' => backup::VAR_PARENTID], 'id ASC');
+            $node->set_source_table('vimipad_node', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $relation->set_source_table('vimipad_relation', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $container->set_source_table('vimipad_container', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $membership->set_source_table('vimipad_membership', ['containerid' => backup::VAR_PARENTID], 'id ASC');
+            $layout->set_source_table('vimipad_layout', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $layouthist->set_source_table('vimipad_layouthist', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $operation->set_source_table('vimipad_operation', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $snapshot->set_source_table('vimipad_snapshot', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $annotation->set_source_table('vimipad_annotation', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
+            $aifeedback->set_source_table('vimipad_aifeedback', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
+            $gradeinstance->set_source_table('vimipad_gradeinstance', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
+            $peerreview->set_source_table('vimipad_peerreview', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
+            $journalentry->set_source_table('vimipad_journalentry', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
         }
 
         // Id annotations.

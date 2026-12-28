@@ -620,14 +620,9 @@ export function CanvasView(props: Props): React.ReactElement {
         const dragged = containerDrag.stableid;
         setContainerDrag(null);
         setContainerPreview(null);
-        // Only commit a (revisioned) container_update when the box was actually
-        // moved or resized. A pure select-click starts a zero-distance drag via
-        // the title bar, and committing that would bump the workspace revision on
-        // every click; the very next edit (e.g. picking a container shape in the
-        // menu) then runs against a now-stale revision, gets rejected, and
-        // forces a full state reload that drops the selection — the container
-        // format menu "spinning" and shapes not sticking. Skipping the no-op
-        // keeps select-clicks free of side effects.
+        // A click that only selects is a drag of no distance. Saving it would raise the
+        // revision, the next edit would be refused as outdated, and the reload would
+        // drop the selection.
         const changed = !!box && (
             Math.abs(box.x - start.x) > 0.5 || Math.abs(box.y - start.y) > 0.5
             || Math.abs(box.w - start.w) > 0.5 || Math.abs(box.h - start.h) > 0.5
@@ -677,13 +672,10 @@ export function CanvasView(props: Props): React.ReactElement {
         if (disabled || lockedByOther(stableid) || nodeMoveLockedForMe(stableid)) {
             return;
         }
-        // Start the drag synchronously: capture the pointer and arm the drag in
-        // the same event turn, BEFORE any await. Doing the collaboration lock
-        // first (an async round-trip) meant setDragId ran a tick later — if the
-        // pointer was already released in that gap, onPointerUp ran while dragId
-        // was still null and never cleared it, so the node stayed armed and then
-        // "moved" on a later bare pointermove. The lock is acquired optimistically
-        // in the background; if it is refused, we cancel the in-flight drag.
+        // Capture the pointer and start the drag before any await. If the pointer were
+        // released while the lock is still being fetched, onPointerUp would find no drag
+        // to end, and the node would follow the next bare pointermove. The lock is
+        // fetched in the background; if it is refused, the drag is cancelled.
         event.preventDefault();
         (event.target as Element).setPointerCapture(event.pointerId);
         setDragId(stableid);
@@ -1280,6 +1272,9 @@ export function CanvasView(props: Props): React.ReactElement {
                                     onChange={e => setContainerName(e.target.value)}
                                     onBlur={() => commitRenameContainer(container.stableid)}
                                     onKeyDown={e => {
+                                        // Keep the keys of the text field away from the canvas,
+                                        // which would take Backspace for "delete the selection".
+                                        e.stopPropagation();
                                         if (e.key === 'Enter') {
                                             commitRenameContainer(container.stableid);
                                         }
@@ -1801,18 +1796,10 @@ export function CanvasView(props: Props): React.ReactElement {
                     if (!editable || renaming) {
                         return null;
                     }
-                    // Rendered in the top overlay so nodes overlapping the
-                    // container can never occlude the menu (fixes the z-order
-                    // and the resulting pointer/cursor and click-through bugs).
-                    // The box must be tall enough to CONTAIN the expanding shape
-                    // and lock sub-panels: a foreignObject clips (and stops
-                    // hit-testing) anything drawn outside its geometric bounds,
-                    // regardless of CSS overflow, so a one-row-high box made the
-                    // sub-panels unclickable and visually erratic ("das Menue
-                    // spinnt herum"). The toolbar row sits at the top; the panels
-                    // expand downward within the box (pointer-events:none except
-                    // the dock, so the empty area stays click-through). Mirrors
-                    // the node menu, which is tall for the same reason.
+                    // In the top overlay, so that no node covers the menu. The box has to
+                    // contain the sub-panels as well: a foreignObject clips, and does not
+                    // hit-test, what is drawn outside its bounds, whatever the CSS overflow.
+                    // Only the dock takes pointer events, the empty area lets clicks through.
                     return (
                         <MenuOverlay x={box.x} y={box.y - 52} width={320} height={200}>
                                 <NodeFormatToolbar

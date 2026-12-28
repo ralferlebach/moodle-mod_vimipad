@@ -25,11 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadassess_tree';
-$plugin->version   = 2026100600;
-$plugin->requires  = 2024100700;
-$plugin->maturity  = MATURITY_STABLE;
-$plugin->release   = '1.0.0';
-$plugin->dependencies = [
-    // Depends on the stable assess (prompt_scorer) API frozen in 0.7.27.
-    'mod_vimipad' => 2026100600,
-];
+$plugin->version = 2026122800;
+$plugin->release = '1.1.0';
+$plugin->maturity = MATURITY_STABLE;
+$plugin->requires = 2024100700; // Moodle 4.5.
+$plugin->dependencies = ['mod_vimipad' => 2026122800];

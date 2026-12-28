@@ -45,7 +45,7 @@ class get_consensus_status extends external_api {
      * @return array
      */
     public static function execute(int $cmid, int $groupid = 0): array {
-        [$instance, $workspace, $context] = helper::consensus_context($cmid, $groupid, 'mod/vimipad:view');
+        [$instance, $workspace, $context] = helper::consensus_context_for_read($cmid, $groupid);
         return helper::consensus_result($instance, $workspace, $context, 0);
     }
 

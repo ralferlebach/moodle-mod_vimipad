@@ -22,10 +22,12 @@ use html_writer;
 use html_table;
 use moodle_url;
 use stdClass;
+use mod_vimipad\local\policy\points_input;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\ai_feedback_service;
 use mod_vimipad\local\assess\registry;
 use mod_vimipad\local\assess\result;
+use mod_vimipad\local\access;
 use mod_vimipad\local\service\assess_service;
 use mod_vimipad\local\service\grading_service;
 use mod_vimipad\local\service\journal_service;
@@ -87,8 +89,9 @@ class grading_panel {
         // A mutating grading handler enforces its own core requirement rather
         // than relying on the calling page to have filtered access already.
         // Authorization comes first: who may act is independent of how the
-        // request arrived, so an unauthorized caller is rejected either way.
-        require_capability('mod/vimipad:grade', $context);
+        // request arrived, so an unauthorized caller is rejected either way, also
+        // one who only wants to look.
+        access::require_grade($context, (int) $workspace->id, (int) $USER->id);
 
         // Every action below changes state, so a non-POST request is inert:
         // mutations must never be reachable by GET (prefetch, history, URL reuse).
@@ -153,8 +156,7 @@ class grading_panel {
         if (optional_param('genai', 0, PARAM_BOOL) && confirm_sesskey()) {
             require_capability('mod/vimipad:useai', $context);
             $notes = optional_param('ainotes', '', PARAM_TEXT);
-            $points = optional_param('aipoints', '', PARAM_RAW_TRIMMED);
-            $pointsval = ($points === '') ? null : (int) $points;
+            $points = points_input::read('aipoints', (float) $instance->grade, $pageurl);
 
             if (!ai_feedback_service::is_available($context, $instance)) {
                 redirect(
@@ -178,7 +180,7 @@ class grading_panel {
                     $instance,
                     $snapshot,
                     $notes,
-                    $pointsval,
+                    $points,
                     (int) $USER->id
                 );
                 redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
@@ -217,9 +219,9 @@ class grading_panel {
                 );
             }
         } else if (optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
-            $gradeval = optional_param('grade', '', PARAM_RAW_TRIMMED);
+            // Without points the form has no field for them.
+            $rawgrade = points_input::read('grade', (float) $instance->grade, $pageurl);
             $feedback = optional_param('feedback', '', PARAM_TEXT);
-            $rawgrade = ($gradeval === '') ? null : (float) $gradeval;
             (new grading_service())->save_grade(
                 $instance,
                 $workspace,
@@ -308,34 +310,14 @@ class grading_panel {
 
         // Render the snapshot read-only.
         $data = json_decode($snapshot->snapshotjson, true);
-        $labels = [];
-        foreach (($data['nodes'] ?? []) as $node) {
-            $labels[$node['stableid']] = $node['label'];
-        }
+        $labels = map_outline::labels($data);
 
         echo html_writer::tag('h3', get_string('profile_' . $data['profile'], 'mod_vimipad'));
         echo html_writer::tag('h4', get_string('editor:relations', 'mod_vimipad'));
-        if (empty($data['relations'])) {
-            echo html_writer::tag('p', get_string('editor:norelations', 'mod_vimipad'), ['class' => 'text-muted']);
-        } else {
-            $table = new html_table();
-            $table->head = [
-                get_string('editor:subject', 'mod_vimipad'),
-                get_string('editor:relation', 'mod_vimipad'),
-                get_string('editor:object', 'mod_vimipad'),
-            ];
-            foreach ($data['relations'] as $rel) {
-                $table->data[] = [
-                    s($labels[$rel['sourceid']] ?? $rel['sourceid']),
-                    s($rel['label'] !== '' ? $rel['label'] : $rel['type']),
-                    s($labels[$rel['targetid']] ?? $rel['targetid']),
-                ];
-            }
-            echo html_writer::table($table);
-        }
+        echo map_outline::relations($data);
 
         // Existing annotations.
-        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC');
+        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC, id ASC');
         if ($annotations) {
             echo html_writer::tag('h4', get_string('annotations', 'mod_vimipad'));
             $list = [];
@@ -416,7 +398,7 @@ class grading_panel {
             if (trim((string) $review->reviewcomment) === '') {
                 continue;
             }
-            echo html_writer::div(s($review->reviewcomment), 'small border-left pl-2 mb-1');
+            echo html_writer::div(s($review->reviewcomment), 'small border-start ps-2 mb-1');
         }
     }
 
@@ -518,7 +500,7 @@ class grading_panel {
         }
 
         // Only act on a POST with a valid sesskey (reject GET-triggered runs).
-        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+        if (!request_policy::is_mutating_request()) {
             return;
         }
         if (!confirm_sesskey()) {
@@ -565,11 +547,18 @@ class grading_panel {
         if ($result->informational) {
             foreach ($result->metrics as $label => $value) {
                 echo html_writer::div(
-                    html_writer::tag('span', s($label) . ': ', ['class' => 'font-weight-bold']) . s($value),
+                    html_writer::tag('strong', s($label) . ': ') . s($value),
                     'small'
                 );
             }
             echo html_writer::div(get_string('structuralnote', 'mod_vimipad'), 'text-muted small mt-1');
+            return;
+        }
+
+        if ($result->score === null) {
+            // No score is not a score of 0. Say so instead of suggesting a grade.
+            echo html_writer::div(get_string('ai:noscore', 'mod_vimipad', $result->reason), 'alert alert-warning mt-2');
+            self::render_rationale($result);
             return;
         }
 
@@ -599,8 +588,18 @@ class grading_panel {
             self::render_breakdown(get_string('propositions', 'mod_vimipad'), $result->propositions);
         }
 
+        self::render_rationale($result);
+    }
+
+    /**
+     * Render what a scorer has to say about its result, as plain text.
+     *
+     * @param result $result The scorer result.
+     * @return void
+     */
+    private static function render_rationale(result $result): void {
         if (!empty($result->metrics['rationale'])) {
-            echo html_writer::div(s($result->metrics['rationale']), 'small mt-1');
+            echo html_writer::div(nl2br(s($result->metrics['rationale'])), 'small mt-1');
         }
     }
 
@@ -612,7 +611,7 @@ class grading_panel {
      * @return void
      */
     private static function render_breakdown(string $title, array $breakdown): void {
-        echo html_writer::tag('p', $title, ['class' => 'mb-0 mt-2 font-weight-bold']);
+        echo html_writer::tag('p', html_writer::tag('strong', $title), ['class' => 'mb-0 mt-2']);
         foreach (['matched' => 'success', 'missing' => 'danger', 'extra' => 'warning'] as $key => $variant) {
             $items = $breakdown[$key] ?? [];
             if (empty($items)) {
@@ -648,6 +647,9 @@ class grading_panel {
             return self::$advancedcached;
         }
 
+        if ((int) $instance->grade <= 0) {
+            return null;
+        }
         require_once($CFG->dirroot . '/grade/grading/lib.php');
         $manager = get_grading_manager($context, 'mod_vimipad', 'submissions');
         if (!$manager->get_active_method()) {
@@ -657,6 +659,8 @@ class grading_panel {
         if (!$controller || !$controller->is_form_available()) {
             return null;
         }
+        // Without this the rubric or guide does not know what its points are worth, and there is no grade.
+        $controller->set_grade_range(make_grades_menu((int) $instance->grade), true);
 
         $itemid = (int) $snapshot->id;
         $storedid = (int) ($DB->get_field(
@@ -722,10 +726,11 @@ class grading_panel {
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'addannotation', 'value' => 1]);
 
+        // Labels come from learners, and html_writer::select() prints option texts as they are.
         $targetoptions = ['map' => get_string('annotationtarget_map', 'mod_vimipad')];
         foreach (($data['nodes'] ?? []) as $node) {
             $targetoptions['node:' . $node['stableid']] =
-                get_string('annotationtarget_node', 'mod_vimipad', $node['label']);
+                get_string('annotationtarget_node', 'mod_vimipad', s($node['label']));
         }
         foreach (($data['relations'] ?? []) as $rel) {
             if (empty($rel['stableid'])) {
@@ -735,7 +740,7 @@ class grading_panel {
                 ? $rel['label']
                 : (($labels[$rel['sourceid']] ?? '?') . ' → ' . ($labels[$rel['targetid']] ?? '?'));
             $targetoptions['relation:' . $rel['stableid']] =
-                get_string('annotationtarget_relation', 'mod_vimipad', $rlabel);
+                get_string('annotationtarget_relation', 'mod_vimipad', s($rlabel));
         }
         echo html_writer::tag(
             'label',
@@ -855,23 +860,21 @@ class grading_panel {
         moodle_url $pageurl,
         string $acceptedforfeedback
     ): void {
-        global $DB;
-
-        echo html_writer::tag('h4', get_string('grade', 'mod_vimipad'), ['class' => 'mt-4']);
-        $currentgrade = $DB->get_record(
-            'vimipad_grade',
-            ['vimipadid' => $instance->id, 'userid' => $workspace->userid]
-        );
+        $graded = (int) $instance->grade > 0;
+        echo html_writer::tag('h4', get_string($graded ? 'grade' : 'feedback', 'mod_vimipad'), ['class' => 'mt-4']);
+        $currentgrade = self::current_grade($workspace);
 
         echo html_writer::start_tag('form', ['method' => 'post', 'action' => $pageurl->out(false)]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'savegrade', 'value' => 1]);
-        echo html_writer::tag('label', get_string('gradeoutof', 'mod_vimipad', $instance->grade), ['for' => 'vimipad-grade']);
-        echo html_writer::empty_tag('input', [
-            'type' => 'number', 'step' => 'any', 'min' => 0, 'max' => $instance->grade,
-            'id' => 'vimipad-grade', 'name' => 'grade', 'class' => 'form-control',
-            'value' => $currentgrade && $currentgrade->grade !== null ? $currentgrade->grade : '',
-        ]);
+        if ($graded) {
+            echo html_writer::tag('label', get_string('gradeoutof', 'mod_vimipad', $instance->grade), ['for' => 'vimipad-grade']);
+            echo html_writer::empty_tag('input', [
+                'type' => 'number', 'step' => 'any', 'min' => 0, 'max' => $instance->grade,
+                'id' => 'vimipad-grade', 'name' => 'grade', 'class' => 'form-control',
+                'value' => $currentgrade && $currentgrade->grade !== null ? $currentgrade->grade : '',
+            ]);
+        }
         echo html_writer::tag(
             'label',
             get_string('feedback', 'mod_vimipad'),
@@ -893,5 +896,29 @@ class grading_panel {
             ['type' => 'submit', 'value' => get_string('savegrade', 'mod_vimipad'), 'class' => 'btn btn-primary mt-2']
         );
         echo html_writer::end_tag('form');
+    }
+
+    /**
+     * The grade that a map has now, whichever of its submissions it was given for.
+     *
+     * The members of a group all have the same one.
+     *
+     * @param stdClass $workspace The map.
+     * @return stdClass|null The latest grade, or null if there is none.
+     */
+    private static function current_grade(stdClass $workspace): ?stdClass {
+        global $DB;
+
+        $grades = $DB->get_records_sql(
+            "SELECT g.id, g.grade, g.feedback
+               FROM {vimipad_grade} g
+               JOIN {vimipad_snapshot} s ON s.id = g.snapshotid
+              WHERE s.workspaceid = :workspaceid
+           ORDER BY g.timemodified DESC, g.id DESC",
+            ['workspaceid' => $workspace->id],
+            0,
+            1
+        );
+        return reset($grades) ?: null;
     }
 }

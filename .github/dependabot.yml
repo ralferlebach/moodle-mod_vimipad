@@ -1,0 +1,31 @@
+# Weekly updates for everything this repository pins: the actions, the build and
+# unit test tools, and the browser test tools. Each pull request runs the full
+# development pipeline, which decides whether an update is acceptable.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: development
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /
+    target-branch: development
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /tests/playwright
+    target-branch: development
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]

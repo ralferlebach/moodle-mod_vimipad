@@ -41,7 +41,7 @@ function xmldb_vimipad_upgrade($oldversion) {
     $dbman = $DB->get_manager();
 
     if ($oldversion < 2026072600) {
-        // Introduce the full domain model (M1): workspaces, nodes, relations,
+        // Introduce the full domain model: workspaces, nodes, relations,
         // containers, memberships, layout, operation log, snapshots,
         // annotations, AI feedback and journal entries.
         $tables = [
@@ -64,7 +64,7 @@ function xmldb_vimipad_upgrade($oldversion) {
     }
 
     if ($oldversion < 2026072605) {
-        // M4: gradebook + completion-on-submit support.
+        // Gradebook and completion-on-submit support.
         $table = new xmldb_table('vimipad');
 
         $field = new xmldb_field('grade', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '100', 'aienabled');
@@ -460,6 +460,49 @@ function xmldb_vimipad_upgrade($oldversion) {
         }
 
         upgrade_mod_savepoint(true, 2026072775, 'vimipad');
+    }
+
+    if ($oldversion < 2026122300) {
+        // Two switches per activity for the cross-group rights. On by default,
+        // so nobody who could look after groups before loses that.
+        $table = new xmldb_table('vimipad');
+        $field = new xmldb_field(
+            'allowcrossgroupview',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'lockmodeforlearners'
+        );
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $field = new xmldb_field(
+            'allowcrossgroupedit',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'allowcrossgroupview'
+        );
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        upgrade_mod_savepoint(true, 2026122300, 'vimipad');
+    }
+
+    if ($oldversion < 2026122502) {
+        // The dates of the activities appear in the calendar from now on. A task adds those
+        // of the activities that exist already.
+        $refreshtask = new \core\task\refresh_mod_calendar_events_task();
+        $refreshtask->set_custom_data(['plugins' => ['vimipad']]);
+        \core\task\manager::queue_adhoc_task($refreshtask, true);
+        upgrade_mod_savepoint(true, 2026122502, 'vimipad');
     }
 
     return true;

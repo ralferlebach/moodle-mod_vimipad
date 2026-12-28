@@ -34,6 +34,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+import {decodeLayout, encodeLayout} from './canvas/layout_codec';
 import {operationToAction} from './collab/apply_remote';
 import {reduce} from './store/reducer';
 import {PolledOperation, ServiceTransport, WorkspaceState} from './types';
@@ -242,17 +243,16 @@ export function createValueTransport(
                 if (options.readonly) {
                     return {};
                 }
-                state = {...state, layoutjson: String(args.layoutjson ?? '')};
+                state = {...state, layoutjson: args.mode === 'merge'
+                    ? mergeLayout(state.layoutjson, String(args.layoutjson ?? ''))
+                    : String(args.layoutjson ?? '')};
                 emit();
                 return {};
             }
             case 'mod_vimipad_acquire_lock':
             case 'mod_vimipad_renew_lock':
-                // A value has a single author, so every lease is granted. The
-                // editor reads "acquired" before a drag or an inline edit; the
-                // empty reply this used to give read as "refused", and the drag
-                // was dropped before the pointer had even moved - a node in a
-                // database field or a quiz answer could never be dragged.
+                // A value has a single author, so every lease is granted. Without
+                // "acquired" the editor drops the drag or the inline edit.
                 return {
                     acquired: !options.readonly,
                     userid: 0,
@@ -272,6 +272,23 @@ export function createValueTransport(
     };
 }
 
+/**
+ * Put a layout patch into the stored layout, as the server does.
+ *
+ * After a drag the editor sends the moved node only. Storing that patch as the
+ * whole layout dropped the places and sizes of every other node from the value
+ * of a database field or a quiz answer.
+ *
+ * @param stored The stored layout JSON.
+ * @param patch The layout JSON holding the changed nodes only.
+ * @returns The merged layout JSON.
+ */
+function mergeLayout(stored: string, patch: string): string {
+    const base = decodeLayout(stored);
+    const change = decodeLayout(patch);
+    return encodeLayout({...base.positions, ...change.positions}, {...base.sizes, ...change.sizes});
+}
+
 /** Stable id prefix per create operation, as the server's stable_id class uses. */
 const CREATE_PREFIX: Record<string, string> = {
     node_create: 'node',
@@ -284,11 +301,7 @@ const CREATE_PREFIX: Record<string, string> = {
  *
  * The editor creates nodes and relations without a stable id and takes the id
  * the server returns. This transport stands in for the server in a database
- * field or a quiz question, but it did not mint ids: operationToAction() could
- * not build an element without one, so the value never changed and onChange
- * never fired - the form saved an empty map - while the editor received an
- * empty id. Every new element then shared that empty id, so a second node never
- * appeared and the first could no longer be moved. The format matches
+ * field or a quiz question. The format matches
  * \\mod_vimipad\\local\\id\\stable_id: a prefix and twelve hex characters.
  *
  * @param operationtype The operation type.

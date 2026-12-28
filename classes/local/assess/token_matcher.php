@@ -36,6 +36,11 @@ class token_matcher implements matcher {
      * @return float
      */
     public function weight(string $a, string $b): float {
+        $na = exact_matcher::normalise($a);
+        if ($na !== '' && $na === exact_matcher::normalise($b)) {
+            // Also labels without a word in them, such as "+".
+            return 1.0;
+        }
         $ta = self::tokens($a);
         $tb = self::tokens($b);
         if (empty($ta) || empty($tb)) {
@@ -54,7 +59,7 @@ class token_matcher implements matcher {
      */
     private static function tokens(string $value): array {
         $normalised = exact_matcher::normalise($value);
-        $parts = preg_split('/[^a-z0-9]+/', $normalised, -1, PREG_SPLIT_NO_EMPTY);
+        $parts = preg_split('/[^\p{L}\p{M}\p{N}]+/u', $normalised, -1, PREG_SPLIT_NO_EMPTY);
         return $parts ? array_values(array_unique($parts)) : [];
     }
 }

@@ -40,6 +40,13 @@ class create_snapshot extends external_api {
         return new external_function_parameters([
             'cmid' => new external_value(PARAM_INT, 'Course module id'),
             'workspaceid' => new external_value(PARAM_INT, 'Workspace id'),
+            'statetoken' => new external_value(
+                PARAM_ALPHANUM,
+                'Needed where all members of a group have to agree: the statetoken that get_consensus_status '
+                    . 'returned with the map that the user has seen',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -48,14 +55,15 @@ class create_snapshot extends external_api {
      *
      * @param int $cmid Course module id.
      * @param int $workspaceid Workspace id.
-     * @return array{snapshotid: int, status: int}
+     * @param string $statetoken What the user has seen, where all members have to agree.
+     * @return array{snapshotid: int, status: int, pending: int}
      */
-    public static function execute(int $cmid, int $workspaceid): array {
+    public static function execute(int $cmid, int $workspaceid, string $statetoken = ''): array {
         global $USER, $DB;
 
         $params = self::validate_parameters(
             self::execute_parameters(),
-            ['cmid' => $cmid, 'workspaceid' => $workspaceid]
+            ['cmid' => $cmid, 'workspaceid' => $workspaceid, 'statetoken' => $statetoken]
         );
 
         [$course, $cm] = get_course_and_cm_from_cmid($params['cmid'], 'vimipad');
@@ -81,7 +89,7 @@ class create_snapshot extends external_api {
         }
 
         $service = new snapshot_service();
-        $result = $service->create_submission($instance, $workspace, $context, (int) $USER->id);
+        $result = $service->create_submission($instance, $workspace, $context, (int) $USER->id, $params['statetoken']);
         $snapshot = $result['snapshot'];
 
         if ($snapshot !== null) {

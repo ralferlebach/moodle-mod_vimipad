@@ -28,6 +28,15 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+// phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
+
+// A tool for the command line only. This stands before everything else, so a copy
+// in a site installed from a Git checkout neither runs nor says anything on the web.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit(1);
+}
+
 define('CLI_SCRIPT', true);
 
 require(__DIR__ . '/../../../../config.php');
@@ -35,6 +44,11 @@ require_once($CFG->dirroot . '/course/lib.php');
 require_once($CFG->dirroot . '/course/modlib.php');
 require_once($CFG->dirroot . '/user/lib.php');
 require_once($CFG->libdir . '/enrollib.php');
+require_once($CFG->dirroot . '/group/lib.php');
+
+// Some of what happens below asks who is acting, for example a gallery that takes
+// copies of the maps this person may see.
+\core\session\manager::set_user(get_admin());
 
 /**
  * Create (or fetch) a user with a known password and enrol them in a course.
@@ -89,6 +103,7 @@ $course = create_course((object) [
     'category' => 1,
     'format' => 'topics',
     'numsections' => 1,
+    'enablecompletion' => 1,
 ]);
 
 // Users: two collaborators and a teacher.
@@ -124,6 +139,17 @@ $individualinfo->intro = 'Individual fixture';
 $individualinfo->collaborationmode = 0;
 $individualcreated = add_moduleinfo($individualinfo, $course);
 $individualpath = '/mod/vimipad/view.php?id=' . $individualcreated->coursemodule;
+
+// A graded activity that completes once its map is graded, for the story that
+// follows a map from the submission to the grade.
+$gradedinfo = clone $individualinfo;
+$gradedinfo->name = 'Graded map';
+$gradedinfo->intro = 'Grading fixture';
+$gradedinfo->grade = 100;
+$gradedinfo->completion = 2;
+$gradedinfo->completiongraded = 1;
+$gradedcreated = add_moduleinfo($gradedinfo, $course);
+$gradedpath = '/mod/vimipad/view.php?id=' . $gradedcreated->coursemodule;
 
 // The site administrator, for the admin stories (AI gate, plugin overview).
 $admin = get_admin();
@@ -233,7 +259,7 @@ function vimipad_seed_id(string $seed): string {
     return 'node_' . substr(str_pad($seed, 12, 'a'), 0, 12);
 }
 
-// A flowchart using every process symbol (issue #14).
+// A flowchart using every process symbol.
 $flownodes = [
     [vimipad_seed_id('start'), 'Start', ['shape' => 'terminator']],
     [vimipad_seed_id('check'), 'Stock available?', ['shape' => 'diamond']],
@@ -249,7 +275,7 @@ $flowrels = [
 ];
 $flowpath = vimipad_seed_map($course, $module, 'Order process', 'flow', $flownodes, $flowrels);
 
-// A fishbone with four categories, causes and a third-level sub-cause (#15).
+// A fishbone with four categories, causes and a third-level sub-cause.
 $fishnodes = [
     [vimipad_seed_id('effect'), 'Late delivery', []],
     [vimipad_seed_id('method'), 'Method', []],
@@ -271,7 +297,7 @@ $fishrels = [
 ];
 $fishpath = vimipad_seed_map($course, $module, 'Delivery causes', 'fishbone', $fishnodes, $fishrels);
 
-// A stock-and-flow model with every system role and both relation types (#16).
+// A stock-and-flow model with every system role and both relation types.
 $sfnodes = [
     [vimipad_seed_id('supply'), 'Raw material supply', ['systemtype' => 'source', 'shape' => 'cloud']],
     [vimipad_seed_id('prod'), 'Production rate', ['systemtype' => 'valve', 'shape' => 'valve']],
@@ -293,6 +319,69 @@ $sfrels = [
 ];
 $stockflowpath = vimipad_seed_map($course, $module, 'Supply model', 'stockflow', $sfnodes, $sfrels);
 
+/**
+ * Give a group its own map with one concept.
+ *
+ * @param int $vimipadid The activity instance id.
+ * @param int $groupid The group.
+ * @param string $label The label of the concept.
+ */
+function vimipad_seed_group_map(int $vimipadid, int $groupid, string $label): void {
+    global $DB;
+
+    $instance = $DB->get_record('vimipad', ['id' => $vimipadid], '*', MUST_EXIST);
+    $workspace = (new \mod_vimipad\local\service\workspace_service())->get_or_create_for_group($instance, $groupid);
+    (new \mod_vimipad\local\service\operation_service())->apply(
+        (int) $workspace->id,
+        0,
+        'node_create',
+        ['type' => 'concept', 'label' => $label],
+        (int) get_admin()->id
+    );
+}
+
+// Three group activities: one for looking after groups, one for importing into all
+// of them, one for handing in together. Student A belongs to group A; nobody else is in a group.
+$groups = [];
+foreach (['A', 'B', 'C'] as $name) {
+    $groups[$name] = (int) groups_create_group((object) ['courseid' => $course->id, 'name' => 'Group ' . $name]);
+}
+groups_add_member($groups['A'], $usera->id);
+
+$grouppaths = [];
+foreach (['support' => 'Group map', 'import' => 'Group template', 'consent' => 'Joint map'] as $key => $name) {
+    $groupinfo = clone $moduleinfo;
+    $groupinfo->name = $name;
+    $groupinfo->intro = $key === 'consent' ? 'Consent fixture' : 'Group fixture';
+    $groupinfo->requireallteamsubmit = (int) ($key === 'consent');
+    $groupinfo->collaborationmode = 1;
+    $groupinfo->groupmode = SEPARATEGROUPS;
+    $groupcreated = add_moduleinfo($groupinfo, $course);
+    foreach ($groups as $letter => $groupid) {
+        vimipad_seed_group_map((int) $groupcreated->instance, $groupid, 'Work of ' . $letter);
+    }
+    $grouppaths[$key] = '/mod/vimipad/view.php?id=' . $groupcreated->coursemodule;
+}
+
+// Two support roles without any grading right: one may look at all groups, the
+// other may also change them.
+$system = context_system::instance();
+foreach (['viewer' => 'viewallgroups', 'helper' => 'editallgroups'] as $kind => $right) {
+    $shortname = 'vimitutor' . $kind;
+    $roleid = $DB->get_field('role', 'id', ['shortname' => $shortname]);
+    if (!$roleid) {
+        $roleid = create_role('ViMi tutor ' . $kind, $shortname, 'Playwright fixture');
+        set_role_contextlevels($roleid, [CONTEXT_COURSE]);
+        foreach (['moodle/course:view', 'mod/vimipad:view', 'mod/vimipad:editgroup', 'mod/vimipad:' . $right] as $capability) {
+            assign_capability($capability, CAP_ALLOW, $roleid, $system->id, true);
+        }
+    }
+    $tutor = vimipad_seed_user('vimi_' . $kind, 'Tom', ucfirst($kind), 'Vimi!pad_H1', $course->id, 'student');
+    // Swap the student role the helper function gives for the support role.
+    role_unassign_all(['userid' => $tutor->id, 'contextid' => context_course::instance($course->id)->id]);
+    role_assign($roleid, $tutor->id, context_course::instance($course->id)->id);
+}
+
 // Print shell exports for the Playwright run. The base URL is derived from the
 // site's own wwwroot, so `eval "$(php seed.php)"` sets everything the run needs
 // and works for any install location (root or subdirectory) without a manual
@@ -301,6 +390,14 @@ echo "export VIMIPAD_BASE_URL='{$CFG->wwwroot}'\n";
 echo "export VIMIPAD_FLOW_PATH='{$flowpath}'\n";
 echo "export VIMIPAD_FISHBONE_PATH='{$fishpath}'\n";
 echo "export VIMIPAD_STOCKFLOW_PATH='{$stockflowpath}'\n";
+echo "export VIMIPAD_GRADED_PATH='{$gradedpath}'\n";
+echo "export VIMIPAD_GROUP_PATH='{$grouppaths['support']}'\n";
+echo "export VIMIPAD_GROUPIMPORT_PATH='{$grouppaths['import']}'\n";
+echo "export VIMIPAD_CONSENT_PATH='{$grouppaths['consent']}'\n";
+echo "export VIMIPAD_GROUP_A='{$groups['A']}'\n";
+echo "export VIMIPAD_GROUP_B='{$groups['B']}'\n";
+echo "export VIMIPAD_GROUP_C='{$groups['C']}'\n";
+echo "export VIMIPAD_TUTOR_PASS='Vimi!pad_H1'\n";
 echo "export VIMIPAD_ACTIVITY_PATH='{$activitypath}'\n";
 echo "export VIMIPAD_USER_A='{$usera->username}'\n";
 echo "export VIMIPAD_PASS_A='Vimi!pad_A1'\n";

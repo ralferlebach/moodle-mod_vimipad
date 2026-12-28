@@ -17,6 +17,7 @@
 namespace mod_vimipad\local\service;
 
 use context_module;
+use mod_vimipad\local\access;
 use stdClass;
 
 /**
@@ -66,7 +67,7 @@ class workspace_service {
      * Resolve (and lazily create) the workspace the given user should edit.
      *
      * The caller is responsible for require_login on the course module. This
-     * method enforces the edit capability and, in group mode, group membership.
+     * method enforces the edit capability and, in group mode, the shared group policy.
      *
      * @param stdClass $instance The vimipad instance record.
      * @param context_module $context The course module context.
@@ -84,6 +85,12 @@ class workspace_service {
     ): stdClass {
         global $DB;
 
+        // As in access::require_edit(): no way of making or opening a map for changes is
+        // left to how the guest role is set up.
+        if (isguestuser($userid)) {
+            throw new \moodle_exception('error:guestnoedit', 'mod_vimipad');
+        }
+
         $mode = (int) $instance->collaborationmode;
 
         if ($mode === self::MODE_INDIVIDUAL) {
@@ -91,11 +98,16 @@ class workspace_service {
             $criteria = ['vimipadid' => $instance->id, 'userid' => $userid, 'groupid' => null];
         } else if ($mode === self::MODE_GROUP) {
             require_capability('mod/vimipad:editgroup', $context, $userid);
-            $groupid = $this->resolve_group($context, $userid, $groupid);
+            $groupid = $this->resolve_group($instance, $context, $userid, $groupid);
+            if (!access::can_edit_group($instance, $context, $groupid, $userid)) {
+                throw new \moodle_exception('error:notingroup', 'mod_vimipad');
+            }
             $criteria = ['vimipadid' => $instance->id, 'userid' => null, 'groupid' => $groupid];
-        } else {
+        } else if ($mode === self::MODE_COURSE) {
             require_capability('mod/vimipad:editgroup', $context, $userid);
             $criteria = ['vimipadid' => $instance->id, 'userid' => null, 'groupid' => null];
+        } else {
+            throw new \coding_exception('Unknown collaboration mode: ' . $mode);
         }
 
         $existing = $DB->get_record('vimipad_workspace', $criteria);
@@ -131,7 +143,7 @@ class workspace_service {
             $criteria = ['vimipadid' => $instance->id, 'userid' => $userid, 'groupid' => null];
         } else if ($mode === self::MODE_GROUP) {
             try {
-                $groupid = $this->resolve_group($context, $userid, $groupid);
+                $groupid = $this->resolve_group($instance, $context, $userid, $groupid);
             } catch (\moodle_exception $e) {
                 return null;
             }
@@ -145,37 +157,87 @@ class workspace_service {
     }
 
     /**
-     * Determine and validate the group to use in group mode.
+     * Find the workspace of a group without creating one.
      *
+     * @param stdClass $instance The vimipad instance record.
+     * @param int $groupid The group.
+     * @return stdClass|null The workspace record, or null if none exists.
+     */
+    public function find_for_group(stdClass $instance, int $groupid): ?stdClass {
+        global $DB;
+
+        $record = $DB->get_record('vimipad_workspace', ['vimipadid' => (int) $instance->id, 'groupid' => $groupid]);
+        return $record ?: null;
+    }
+
+    /**
+     * Resolve (and lazily create) the workspace of a group.
+     *
+     * The caller must have checked the right to edit it.
+     *
+     * @param stdClass $instance The vimipad instance record.
+     * @param int $groupid The group.
+     * @return stdClass The workspace record.
+     */
+    public function get_or_create_for_group(stdClass $instance, int $groupid): stdClass {
+        return $this->find_for_group($instance, $groupid)
+            ?? $this->create_unique((int) $instance->id, null, $groupid);
+    }
+
+    /**
+     * Create the workspace of a group while the caller holds the lock from
+     * {@see lock_creation()} and knows that there is none yet.
+     *
+     * For work that must not leave an empty map behind: the caller creates it in
+     * the same transaction as its content and releases the lock after the commit.
+     *
+     * @param stdClass $instance The vimipad instance record.
+     * @param int $groupid The group.
+     * @return stdClass The workspace record.
+     */
+    public function create_for_group(stdClass $instance, int $groupid): stdClass {
+        return $this->create((int) $instance->id, null, $groupid);
+    }
+
+    /**
+     * Keep everybody else from creating the workspace of an owner.
+     *
+     * @param int $vimipadid The vimipad instance id.
+     * @param int|null $userid Owner user id (individual mode) or null.
+     * @param int|null $groupid Owner group id (group mode) or null.
+     * @return \core\lock\lock|null The lock, to be released by the caller, or null if it is taken.
+     */
+    public function lock_creation(int $vimipadid, ?int $userid, ?int $groupid): ?\core\lock\lock {
+        return \core\lock\lock_config::get_lock_factory('mod_vimipad_workspace')
+            ->get_lock($vimipadid . ':u' . ($userid ?? 0) . ':g' . ($groupid ?? 0), 10) ?: null;
+    }
+
+    /**
+     * Determine the group to use in group mode and check that it may be seen.
+     *
+     * Without a requested group the user's own first group is used; somebody who
+     * supports groups without belonging to one starts with the first group they
+     * may open.
+     *
+     * @param stdClass $instance The vimipad instance record.
      * @param context_module $context The course module context.
      * @param int $userid The user requesting access.
      * @param int|null $groupid Requested group id, or null to auto-pick.
      * @return int The validated group id.
-     * @throws \moodle_exception If the user is not a member of the group.
+     * @throws \moodle_exception If there is no such group or it may not be seen.
      */
-    private function resolve_group(context_module $context, int $userid, ?int $groupid): int {
-        $courseid = $context->get_course_context()->instanceid;
-        $canaccessall = has_capability('moodle/site:accessallgroups', $context, $userid);
-
+    private function resolve_group(stdClass $instance, context_module $context, int $userid, ?int $groupid): int {
         if ($groupid === null || $groupid === 0) {
-            // Auto-pick the user's own first group. Users who may access all
-            // groups but belong to none (typically teachers) fall back to the
-            // first group defined in the course.
-            $usergroups = groups_get_all_groups($courseid, $userid);
-            if (empty($usergroups) && $canaccessall) {
-                $usergroups = groups_get_all_groups($courseid);
-            }
-            if (empty($usergroups)) {
+            $groups = access::viewable_groups($instance, $context, $userid);
+            if (empty($groups)) {
                 throw new \moodle_exception('error:nogroup', 'mod_vimipad');
             }
-            $first = reset($usergroups);
-            return (int) $first->id;
+            return (int) reset($groups)->id;
         }
 
-        if (!$canaccessall && !groups_is_member($groupid, $userid)) {
+        if (!access::can_view_group($instance, $context, $groupid, $userid)) {
             throw new \moodle_exception('error:notingroup', 'mod_vimipad');
         }
-
         return $groupid;
     }
 
@@ -197,11 +259,8 @@ class workspace_service {
 
         $criteria = ['vimipadid' => $vimipadid, 'userid' => $userid, 'groupid' => $groupid];
 
-        $lockfactory = \core\lock\lock_config::get_lock_factory('mod_vimipad_workspace');
-        $lockkey = $vimipadid . ':u' . ($userid ?? 0) . ':g' . ($groupid ?? 0);
-        $lock = $lockfactory->get_lock($lockkey, 10);
-
-        if (!$lock) {
+        $lock = $this->lock_creation($vimipadid, $userid, $groupid);
+        if ($lock === null) {
             // Fail closed: do NOT create a second workspace while another
             // request may be creating the same one (the DB does not enforce
             // uniqueness on (vimipadid, userid|groupid)). Re-read; use an
@@ -263,6 +322,13 @@ class workspace_service {
         } finally {
             $lock->release();
         }
+
+        $workspace = $DB->get_record('vimipad_workspace', ['id' => $workspaceid], '*', MUST_EXIST);
+        $cm = get_coursemodule_from_instance('vimipad', (int) $workspace->vimipadid, 0, false, MUST_EXIST);
+        \mod_vimipad\local\completion_updater::refresh(
+            (int) $workspace->vimipadid,
+            (new grading_service())->resolve_recipients($workspace, \context_module::instance($cm->id))
+        );
     }
 
     /**
@@ -311,9 +377,9 @@ class workspace_service {
         $relationfields = 'id, stableid, sourceid, targetid, type, label, direction, metadatajson';
         $containerfields = 'id, stableid, type, label, geometryjson, metadatajson';
         $conditions = ['workspaceid' => $workspaceid, 'deleted' => 0];
-        $nodes = $DB->get_records('vimipad_node', $conditions, '', $nodefields);
-        $relations = $DB->get_records('vimipad_relation', $conditions, '', $relationfields);
-        $containers = $DB->get_records('vimipad_container', $conditions, '', $containerfields);
+        $nodes = $DB->get_records('vimipad_node', $conditions, 'id ASC', $nodefields);
+        $relations = $DB->get_records('vimipad_relation', $conditions, 'id ASC', $relationfields);
+        $containers = $DB->get_records('vimipad_container', $conditions, 'id ASC', $containerfields);
 
         return [
             'workspace' => $workspace,

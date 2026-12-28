@@ -6,6 +6,9 @@
 
 # --- Never distribute: repository and CI plumbing -------------------------
 /.github            export-ignore
+/.phpcsignore       export-ignore
+/phpunit.xml        export-ignore
+/phpmd.xml          export-ignore
 /.gitattributes     export-ignore
 /.gitignore         export-ignore
 /makefile           export-ignore
@@ -34,6 +37,8 @@
 # runnable without the Node toolchain, so they stay out.
 /js/tests           export-ignore
 /jest.config.js     export-ignore
+/coverage           export-ignore
+*.log               export-ignore
 
 # Everything not listed above ships — in particular amd/src and js/src, so the
 # checked-in build artefacts (amd/build/*.min.js and their source maps) can be

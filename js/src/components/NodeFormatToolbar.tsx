@@ -33,7 +33,7 @@ import React, {useState} from 'react';
 import {NodeShape} from '../canvas/shape_catalog';
 import {formShapes, formClampShape} from '../canvas/form_config';
 import {FormConfig} from '../types';
-import {NodeStyle, parseNodeStyle, serialiseNodeStyle, withNodeStyle} from '../canvas/node_style';
+import {NodeStyle, parseNodeStyle, withNodeStyle, withoutNodeStyle} from '../canvas/node_style';
 import {FA, Icon, ShapeGlyph} from '../canvas/icons';
 import {ColorField} from './ColorField';
 import {LockGroup, readGroupLocks} from '../canvas/element_lock';
@@ -164,7 +164,7 @@ export function NodeFormatToolbar(props: Props): React.ReactElement {
                         icon={FA.fill}
                         label={t('editor:fmt_fill')}
                         onChange={c => apply({fill: c})}
-                        onReset={() => onChangeStyle(serialiseNodeStyle({}))}
+                        onReset={() => onChangeStyle(withoutNodeStyle(target.metadatajson))}
                         t={t}
                     />
                 )}

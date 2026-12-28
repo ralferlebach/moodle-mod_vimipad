@@ -1,23 +1,29 @@
-name: Playwright collaboration
+name: Playwright user stories
 
-# Browser/collaboration tests (AP5). These need a live Moodle site, so they run
-# separately from the moodle-plugin-ci static pipeline. Manual and scheduled by
-# default to keep PR runs fast; enable on push if you want it on every change.
-#
-# NOTE: workflow_dispatch only appears in the Actions UI once this file exists on
-# the repository's DEFAULT branch.
+# The user stories in a real browser. They need a live Moodle site, so they run
+# apart from the moodle-plugin-ci pipeline, and only by hand: Actions, this workflow, Run
+# workflow. A release requires a run for exactly the released commit. The oldest and the
+# newest Moodle version run, because the browser side of Moodle changed in between.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * 1'
+
+permissions:
+  contents: read
 
 jobs:
   playwright:
-    runs-on: ubuntu-latest
+    name: "Browser stories / ${{ matrix.moodle }}"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { moodle: MOODLE_405_STABLE, php: '8.2', postgres: '16', docroot: moodle }
+          - { moodle: MOODLE_503_STABLE, php: '8.3', postgres: '17', docroot: moodle/public }
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: moodle
           POSTGRES_PASSWORD: moodle
@@ -29,35 +35,43 @@ jobs:
           --health-timeout=5s --health-retries=5
 
     env:
-      MOODLE_BRANCH: MOODLE_405_STABLE
+      MOODLE_BRANCH: ${{ matrix.moodle }}
+      # Moodle 5.1 moved everything the web server may see into public/.
+      DOCROOT: ${{ matrix.docroot }}
       DB: pgsql
       MOODLE_WWWROOT: http://localhost:8000
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
 
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
         with:
-          php-version: '8.2'
-          extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
+          php-version: ${{ matrix.php }}
+          extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif, sodium
           ini-values: max_input_vars=5000
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
       - name: Check out Moodle
         run: git clone --depth 1 --branch "$MOODLE_BRANCH" https://github.com/moodle/moodle.git moodle
 
+      # From 5.1 on Moodle does not run without its PHP packages.
+      - name: Install the PHP packages of Moodle
+        if: ${{ matrix.docroot != 'moodle' }}
+        run: composer install --working-dir=moodle --no-dev --no-interaction --no-progress --classmap-authoritative
+
       - name: Install plugin into Moodle
         run: |
-          cp -a plugin moodle/mod/vimipad
-          rm -rf moodle/mod/vimipad/.git
+          cp -a plugin "$DOCROOT/mod/vimipad"
+          rm -rf "$DOCROOT/mod/vimipad/.git"
 
       # install.php WRITES config.php itself and aborts when one already exists
       # ("The configuration file config.php already exists"), so we must not
@@ -84,8 +98,8 @@ jobs:
       - name: Start Moodle web server
         run: |
           cd moodle
-          PHP_CLI_SERVER_WORKERS=8 php -S localhost:8000 -t . >/tmp/moodle-server.log 2>&1 &
-          for i in $(seq 1 40); do
+          PHP_CLI_SERVER_WORKERS=8 php -S localhost:8000 -t "$GITHUB_WORKSPACE/$DOCROOT" >/tmp/moodle-server.log 2>&1 &
+          for _ in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
               http://localhost:8000/login/index.php || true)
             if [ "$code" = "200" ]; then
@@ -109,7 +123,7 @@ jobs:
           VIMIPAD_ADMIN_PASS: 'Admin!23'
         run: |
           cd moodle
-          php mod/vimipad/tests/playwright/seed.php > /tmp/vimipad-seed.env
+          php "$GITHUB_WORKSPACE/$DOCROOT/mod/vimipad/tests/playwright/seed.php" > /tmp/vimipad-seed.env
           echo "Seeded variables:"
           sed -n "s/^export \([A-Z_][A-Z_]*\)=.*/  \1/p" /tmp/vimipad-seed.env
           sed -n "s/^export \([A-Z_][A-Z_]*\)='\(.*\)'$/\1=\2/p" \
@@ -117,15 +131,15 @@ jobs:
 
       - name: Install Playwright and browsers
         run: |
-          cd moodle/mod/vimipad/tests/playwright
-          npm install
+          cd "$DOCROOT/mod/vimipad/tests/playwright"
+          npm ci
           npx playwright install --with-deps chromium
 
       - name: Run Playwright tests
         env:
           VIMIPAD_BASE_URL: ${{ env.MOODLE_WWWROOT }}
         run: |
-          cd moodle/mod/vimipad/tests/playwright
+          cd "$DOCROOT/mod/vimipad/tests/playwright"
           npm test
 
       - name: Show server log on failure
@@ -134,11 +148,11 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.moodle }}
           path: |
-            moodle/mod/vimipad/tests/playwright/playwright-report
-            moodle/mod/vimipad/tests/playwright/test-results
-          retention-days: 7
+            ${{ matrix.docroot }}/mod/vimipad/tests/playwright/playwright-report
+            ${{ matrix.docroot }}/mod/vimipad/tests/playwright/test-results
+          retention-days: 30
           if-no-files-found: ignore

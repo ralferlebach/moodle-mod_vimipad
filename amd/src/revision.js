@@ -28,18 +28,26 @@
 import {get_strings as getStrings} from 'core/str';
 import {call as fetchMany} from 'core/ajax';
 import Notification from 'core/notification';
+import {STRING_KEYS as EDITOR_KEYS} from 'mod_vimipad/editor_strings';
 
 /**
- * Strings the read-only viewer may render. Mirrors the editor's set (the viewer
- * reuses the canvas and relation-list components) plus the viewer title.
+ * The longest wait for an answer, in milliseconds. After that it counts as a failure, and
+ * the editor can go on instead of waiting for ever.
+ *
+ * @type {number}
+ */
+const REQUEST_TIMEOUT = 60000;
+
+/**
+ * Strings the read-only viewer may render: all of the editor's, whose canvas and
+ * relation list it shows, plus its own. A shorter list left the ids of the
+ * missing ones on the page.
  *
  * @type {string[]}
  */
 const STRING_KEYS = [
-    'editor:canvasaria', 'editor:canvashint', 'editor:canvasview', 'editor:listview',
-    'editor:loading', 'editor:nodelabel', 'editor:norelations', 'editor:object',
-    'editor:relation', 'editor:relations', 'editor:reledit', 'editor:retarget',
-    'editor:reverse', 'journal:revisiontitle',
+    ...EDITOR_KEYS,
+    'journal:revisiontitle',
     'revision:play', 'revision:pause', 'revision:playtitle', 'revision:scrubber',
     'revision:speed',
     'revision:historyincomplete',
@@ -67,22 +75,23 @@ const loadStrings = async() => {
  * @returns {function(string, Object): Promise<*>} The transport.
  */
 const buildTransport = () => (methodname, args) => {
-    const [promise] = fetchMany([{methodname, args}]);
+    const [promise] = fetchMany([{methodname, args}], true, true, false, REQUEST_TIMEOUT);
     return promise;
 };
 
 /**
- * Load the prebuilt editor module and return its revision-viewer entry point.
+ * Load the prebuilt editor module and make sure that it can do what is needed.
  *
- * @returns {Promise<{mountRevision: function(HTMLElement, Object): void}>} The API.
+ * @param {string[]} needed The names of its functions.
+ * @returns {Promise<Object.<string, function(HTMLElement, Object): void>>} The API.
  */
-const loadViewer = () => new Promise((resolve, reject) => {
+const loadViewer = (needed) => new Promise((resolve, reject) => {
     require(['mod_vimipad/editor_lazy'], (module) => {
         const editor = module && module.default ? module.default : module;
-        if (editor && typeof editor.mountRevision === 'function' && typeof editor.mountPlayer === 'function') {
+        if (editor && needed.every((name) => typeof editor[name] === 'function')) {
             resolve(editor);
         } else {
-            reject(new Error('ViMi Pad editor module did not expose mountRevision()/mountPlayer().'));
+            reject(new Error(`ViMi Pad editor module did not expose ${needed.join('()/')}().`));
         }
     }, reject);
 });
@@ -102,7 +111,7 @@ export const init = async(cmid) => {
     }
 
     try {
-        const [strings, editor] = await Promise.all([loadStrings(), loadViewer()]);
+        const [strings, editor] = await Promise.all([loadStrings(), loadViewer(['mountRevision', 'mountPlayer'])]);
         const getString = (key) => strings[key] ?? key;
 
         buttons.forEach((button) => {
@@ -133,6 +142,38 @@ export const init = async(cmid) => {
                     getString,
                 });
                 container.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+            });
+        });
+    } catch (error) {
+        Notification.exception(error);
+    }
+};
+
+/**
+ * Draw the maps that the page has been given with the forms that refer to them.
+ *
+ * Nothing is fetched: what is drawn is what the server read when it made the page, and
+ * the state that a form names belongs to exactly this.
+ *
+ * @returns {Promise<void>}
+ */
+export const show = async() => {
+    const places = Array.from(document.querySelectorAll('[data-vimipad-shownmap]'));
+    try {
+        const [strings, editor] = await Promise.all([loadStrings(), loadViewer(['mountValue'])]);
+        places.forEach((place) => {
+            const formconfig = JSON.parse(place.dataset.formconfig);
+            editor.mountValue(place, {
+                value: place.dataset.vimipadShownmap,
+                onChange: () => {
+                    // Read-only: nothing is written back.
+                },
+                profile: formconfig.profile,
+                formconfig,
+                readonly: true,
+                initialView: 'canvas',
+                showViewToggle: false,
+                getString: (key) => strings[key] ?? key,
             });
         });
     } catch (error) {

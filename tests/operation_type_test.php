@@ -84,4 +84,70 @@ final class operation_type_test extends \advanced_testcase {
             'stableid' => 'rel_cccccccccccc', 'metadatajson' => '{not valid',
         ]);
     }
+
+    /**
+     * Payloads with one fault each.
+     *
+     * @return array
+     */
+    public static function fault_provider(): array {
+        $relation = ['sourceid' => 'a', 'targetid' => 'b', 'type' => 'link'];
+        $member = ['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'n'];
+        return [
+            'no such operation' => ['workspace_drop', []],
+            'without type' => ['node_create', ['label' => 'x']],
+            'empty type' => ['node_create', ['type' => '']],
+            'unknown field' => ['node_create', ['type' => 'concept', 'workspaceid' => 5]],
+            'metadata of a concept is no text' => ['node_update', ['stableid' => 'a', 'metadatajson' => []]],
+            'content is no text' => ['node_update', ['stableid' => 'a', 'content' => 5]],
+            'delete with more than an id' => ['node_delete', ['stableid' => 'a', 'label' => 'x']],
+            'direction is no number' => ['relation_create', $relation + ['direction' => 'left']],
+            'direction is a list' => ['relation_create', $relation + ['direction' => [1]]],
+            'metadata of a relation is no text' => ['relation_create', $relation + ['metadatajson' => 5]],
+            'metadata of a relation is no JSON' => ['relation_update', ['stableid' => 'a', 'metadatajson' => '{']],
+            'retarget to nowhere' => ['relation_retarget', ['stableid' => 'a']],
+            'retarget to a list' => ['relation_retarget', ['stableid' => 'a', 'newsource' => []]],
+            'geometry is no text' => ['container_create', ['type' => 'group', 'geometryjson' => []]],
+            'container without id' => ['container_update', ['label' => 'x']],
+            'member of an unknown kind' => ['membership_add', ['itemtype' => 'user'] + $member],
+            'order is no number' => ['membership_add', $member + ['sortorder' => 'first']],
+            'removal with a role' => ['membership_remove', $member + ['role' => 'x']],
+        ];
+    }
+
+    /**
+     * Each of them is refused.
+     *
+     * @dataProvider fault_provider
+     * @param string $type The operation.
+     * @param array $payload Its payload.
+     */
+    public function test_faults(string $type, array $payload): void {
+        $this->expectException(\invalid_parameter_exception::class);
+        operation_type::validate_payload($type, $payload);
+    }
+
+    /**
+     * What the browser sends for relations, containers and memberships is accepted.
+     */
+    public function test_other_valid_payloads(): void {
+        $member = ['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'n'];
+        foreach (
+            [
+                ['relation_create', ['sourceid' => 'a', 'targetid' => 'b', 'type' => 'link', 'direction' => '1',
+                    'metadatajson' => '{}']],
+                ['relation_update', ['stableid' => 'a', 'metadatajson' => '']],
+                ['relation_retarget', ['stableid' => 'a', 'newtarget' => 'b']],
+                ['relation_delete', ['stableid' => 'a']],
+                ['container_create', ['type' => 'group', 'geometryjson' => '{}']],
+                ['container_update', ['stableid' => 'c', 'label' => 'x']],
+                ['container_delete', ['stableid' => 'c']],
+                ['membership_add', $member + ['sortorder' => '-1', 'role' => 'x']],
+                ['membership_remove', $member],
+            ] as [$type, $payload]
+        ) {
+            operation_type::validate_payload($type, $payload);
+        }
+        $this->addToAssertionCount(9);
+    }
 }

@@ -23,7 +23,7 @@ use mod_vimipad\local\style\node_style;
 use mod_vimipad\profile\profiles;
 
 /**
- * Tests for the flowchart-specific node shapes (issue #14).
+ * Tests for the flowchart-specific node shapes.
  *
  * A flowchart carries its meaning in its symbols, so the flow profile offers
  * process, start/end, decision and input/output rather than generic boxes. These
@@ -200,7 +200,7 @@ final class flow_shapes_test extends \advanced_testcase {
         ];
         foreach ($documents as $format => $document) {
             $target = $DB->insert_record('vimipad_workspace', (object) [
-                'vimipadid' => $instance->id, 'userid' => null, 'groupid' => null,
+                'vimipadid' => $instance->id, 'userid' => $user->id, 'groupid' => null,
                 'name' => 'import ' . $format, 'currentrevision' => 0, 'locked' => 0,
                 'timecreated' => $now, 'timemodified' => $now,
             ]);

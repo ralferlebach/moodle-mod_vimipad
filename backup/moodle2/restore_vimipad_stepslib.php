@@ -147,6 +147,11 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
 
         $data = (object) $data;
         $data->course = $this->get_courseid();
+        $data->duedate = $this->apply_date_offset($data->duedate ?? 0);
+        $data->cutoffdate = $this->apply_date_offset($data->cutoffdate ?? 0);
+        // The file can have been written by anybody. Only the form checks what a teacher enters.
+        vimipad_normalise_profile($data);
+        \mod_vimipad\local\activity_settings::clean($data);
 
         // The reference snapshot id can only be remapped once snapshots exist.
         $oldreference = !empty($data->referencesnapshotid) ? (int) $data->referencesnapshotid : 0;
@@ -343,16 +348,14 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->submittedby = $this->get_mappingid('user', $data->submittedby) ?: null;
 
         // Remap the frozen grade-recipient cohort onto the restored user ids,
-        // dropping members that were not included in the backup.
+        // without the members that were not included in the backup.
         if (!empty($data->cohortjson)) {
             $cohort = json_decode($data->cohortjson, true);
             if (is_array($cohort)) {
                 $mapped = [];
                 foreach ($cohort as $olduserid) {
-                    $newuserid = $this->get_mappingid('user', (int) $olduserid);
-                    if ($newuserid) {
-                        $mapped[] = (int) $newuserid;
-                    }
+                    // A place without a person stays: an empty list would mean whoever is in the group now.
+                    $mapped[] = (int) $this->get_mappingid('user', (int) $olduserid);
                 }
                 $data->cohortjson = json_encode($mapped);
             }
