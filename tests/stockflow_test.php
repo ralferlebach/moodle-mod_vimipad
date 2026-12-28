@@ -22,9 +22,9 @@ use mod_vimipad\local\form\registry;
 use mod_vimipad\local\style\node_style;
 
 /**
- * Tests for the Stock-and-Flow / System Dynamics profile (issue #16).
+ * Tests for the Stock-and-Flow / System Dynamics profile.
  *
- * The design rule the issue insists on is that everything persistent is either
+ * The design rule is that everything persistent is either
  * a node or a relation: a valve and a delay are nodes, flow and influence are
  * relation types, and the meaning of an influence lives in its label. These
  * tests hold that line — in particular that no polarity field creeps in and

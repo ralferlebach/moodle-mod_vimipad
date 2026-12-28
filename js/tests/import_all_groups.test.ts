@@ -14,7 +14,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Tests for importing one map into all groups (#22): when the control is shown,
+ * Tests for importing one map into all groups: when the control is shown,
  * which call each combination makes, and that replacing asks first.
  *
  * @module     mod_vimipad/tests/import_all_groups

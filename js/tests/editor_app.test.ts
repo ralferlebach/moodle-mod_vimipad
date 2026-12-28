@@ -540,6 +540,75 @@ describe('for those who do not see the canvas', () => {
         expect(alert()).toBe('locked by the teacher');
     });
 
+    describe('undo and redo', () => {
+        const button = (name: string): HTMLButtonElement => stage.named<HTMLButtonElement>(`editor:${name}`);
+        const shown = (): string[] => ['Ice', 'Water'].filter(label =>
+            stage.all('.vimipad-canvas-node').some(el => el.textContent?.includes(label)));
+        const stored = (): string[] => server.getState().nodes.map(node => node.label).sort();
+        /** Delete a concept with its relation: undoing that takes two operations. */
+        const deleted = async (): Promise<void> => {
+            await start({initialView: 'list', showViewToggle: true, t: names});
+            await stage.click(stage.named('editor:deleteconcept: Ice'));
+            expect(spoken()).toBe('editor:deleted: Ice');
+            await stage.click(stage.all('.vimipad-view-toggle button')[0]);
+        };
+        /** Let the server refuse an operation after it has done some. */
+        const refuseAfter = (done: number): void => {
+            const transport = server.transport;
+            server.transport = async (method, args) => {
+                if (method === 'mod_vimipad_apply_operation' && done-- <= 0) {
+                    throw new Error('refused');
+                }
+                return transport(method, args);
+            };
+        };
+
+        test('are said when they are done', async () => {
+            await deleted();
+            await stage.click(button('undo'));
+            expect(spoken()).toBe('editor:undo');
+            expect(stored()).toEqual(['Ice', 'Water']);
+            expect(shown()).toEqual(stored());
+            await stage.click(button('redo'));
+            expect(spoken()).toBe('editor:redo');
+            expect(stored()).toEqual(['Water']);
+            expect(shown()).toEqual(stored());
+            expect(alert()).toBe('');
+        });
+
+        test.each([
+            ['undo', 'nothing', 0, ['Water']],
+            ['undo', 'a part', 1, ['Ice', 'Water']],
+            ['redo', 'nothing', 0, ['Ice', 'Water']],
+        ])('%s: a refusal after %s was done is not said to be done', async (name, _what, done, left) => {
+            await deleted();
+            if (name === 'redo') {
+                await stage.click(button('undo'));
+            }
+            const before = spoken();
+            refuseAfter(done);
+            await stage.click(button(name));
+            expect(spoken()).toBe(before);
+            expect(stage.one('[role="alert"]').textContent).toBe('refused');
+            expect(sent('get_workspace')).toHaveLength(2);
+            expect(stored()).toEqual(left);
+            expect(shown()).toEqual(left);
+            expect([button('undo').disabled, button('redo').disabled]).toEqual([true, true]);
+        });
+
+        test.each(['undo', 'redo'])('%s: a refusal leaves no wrong entry if loading fails as well', async name => {
+            await deleted();
+            if (name === 'redo') {
+                await stage.click(button('undo'));
+            }
+            refuseAfter(0);
+            failing.mod_vimipad_get_workspace = 'offline';
+            await stage.click(button(name));
+            expect(alert()).toBe('refused');
+            expect([button('undo').disabled, button('redo').disabled]).toEqual([true, true]);
+        });
+    });
+
     test('the focus comes back to the control after the answer of the server', async () => {
         await start({initialView: 'list', t: names});
         const finish = slow();

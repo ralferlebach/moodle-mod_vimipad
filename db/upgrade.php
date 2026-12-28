@@ -41,7 +41,7 @@ function xmldb_vimipad_upgrade($oldversion) {
     $dbman = $DB->get_manager();
 
     if ($oldversion < 2026072600) {
-        // Introduce the full domain model (M1): workspaces, nodes, relations,
+        // Introduce the full domain model: workspaces, nodes, relations,
         // containers, memberships, layout, operation log, snapshots,
         // annotations, AI feedback and journal entries.
         $tables = [
@@ -64,7 +64,7 @@ function xmldb_vimipad_upgrade($oldversion) {
     }
 
     if ($oldversion < 2026072605) {
-        // M4: gradebook + completion-on-submit support.
+        // Gradebook and completion-on-submit support.
         $table = new xmldb_table('vimipad');
 
         $field = new xmldb_field('grade', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '100', 'aienabled');

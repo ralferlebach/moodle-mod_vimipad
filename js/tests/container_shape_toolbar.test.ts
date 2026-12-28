@@ -14,9 +14,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Reproduction guard for the container shape picker: selecting a shape from the
- * container format dock must commit that shape (Ralf: "can no longer set the
- * container shape"). Containers drive the dock with kind="node", so this test
+ * Selecting a shape from the container format dock commits that shape. Containers drive the dock with kind="node", so this test
  * renders it exactly as CanvasView does for a container.
  *
  * @module     mod_vimipad/tests/container_shape_toolbar

@@ -25,11 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'vimipadform_ontology';
-$plugin->version   = 2026122800;
-$plugin->requires  = 2024100700;
-$plugin->maturity  = MATURITY_STABLE;
-$plugin->release   = '1.1.0';
-$plugin->dependencies = [
-    // Requires the per-type relation-layout contract added in mod_vimipad 0.8.30.
-    'mod_vimipad' => 2026122800,
-];
+$plugin->version = 2026122800;
+$plugin->release = '1.1.0';
+$plugin->maturity = MATURITY_STABLE;
+$plugin->requires = 2024100700; // Moodle 4.5.
+$plugin->dependencies = ['mod_vimipad' => 2026122800];

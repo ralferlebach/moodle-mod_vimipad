@@ -33,6 +33,8 @@ has changed since then.
   next change.
 - After each change with the keyboard the focus went to the top of the page. It now stays
   where it was, and after a deletion it is at the heading of the list.
+- Undo and redo are only said to be done when they were done completely. If the server refuses,
+  the reason is shown, and no outdated step can be undone any more. (#33)
 
 ### Documentation
 - SECURITY.md promises a first response to a report within seven calendar days. (#24)

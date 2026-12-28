@@ -14,13 +14,10 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * A hook that gives the focus back after the controls were switched off for a
- * moment.
+ * A hook that gives the focus back after an edit.
  *
- * While an edit is on its way to the server every control is disabled, and a
- * browser takes the focus away from a control that is disabled. Whoever works
- * with the keyboard or a screen reader would start at the top of the page again
- * after each concept.
+ * All controls are disabled while an edit is being saved, and a browser takes the
+ * focus away from a disabled control.
  *
  * @module     mod_vimipad/hooks/use_keep_focus
  * @copyright  2026 Ralf Erlebach
@@ -47,8 +44,7 @@ export function useKeepFocus(root: RefObject<HTMLElement>, disabled: boolean, fa
         };
         const onFocusOut = (event: FocusEvent): void => {
             const target = event.target as HTMLElement;
-            // Somebody clicked beside the controls: leave the focus alone. A control that
-            // was switched off or removed lost it without anybody wanting that.
+            // Left on purpose. A control that was disabled or removed only lost the focus.
             if (!(event.relatedTarget instanceof Element) && target.isConnected && !target.matches(':disabled')) {
                 last.current = null;
             }

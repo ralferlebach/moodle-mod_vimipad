@@ -16,10 +16,9 @@
 /**
  * The editor application shell.
  *
- * M3 scope: a graphical canvas (draggable nodes, auto-layout, persisted
- * positions) and an equal-rights relation list view with retarget-by-dropdown
- * and drag-and-drop. Both views share one optimistic state reconciled against
- * the server revision; layout is persisted separately (non-revisioned).
+ * A canvas and a list with the same rights. Both share one optimistic state that is
+ * reconciled against the server revision; the layout is saved separately and has
+ * no revision.
  *
  * @module     mod_vimipad/components/EditorApp
  * @copyright  2026 Ralf Erlebach
@@ -182,10 +181,8 @@ export function EditorApp(props: Props): React.ReactElement {
     // Polite screen-reader announcements for actions with little visual feedback.
     const [status, setStatus] = useState('');
     const statusTick = useRef(false);
-    // Guards Arrange against re-entry: the action persists a layout save and a
-    // sequence of container_update operations against the current revision, so a
-    // second press while the first is still awaiting would interleave op-batches
-    // on a stale revision and corrupt container membership. One press at a time.
+    // One Arrange at a time: a second one while the first still waits would mix its
+    // operations into the same revision and corrupt the container membership.
     const arrangingRef = useRef(false);
     const [arranging, setArranging] = useState(false);
     const announce = useCallback((text: string) => {
@@ -366,12 +363,8 @@ export function EditorApp(props: Props): React.ReactElement {
     ): Promise<{revision: number; stableid: string} | null> => {
         setBusy(true);
         try {
-            // Read the revision from the ref, not the render-time closure: two
-            // edits fired in quick succession (e.g. a container select-drag
-            // immediately followed by a shape pick) would otherwise send the
-            // pre-first-edit revision on the second call, get rejected on a
-            // revision mismatch, and trigger a full reload that drops the
-            // selection. The ref always holds the latest acknowledged revision.
+            // The ref holds the latest acknowledged revision, the closure only that of the
+            // last render: the second of two quick edits would be refused as outdated.
             const res = await api.applyOperation(
                 stateRef.current.workspaceid, revisionRef.current, type, payload);
             optimistic();
@@ -389,9 +382,8 @@ export function EditorApp(props: Props): React.ReactElement {
         }
     }, [api, load]);
 
-    // Apply a sequence of operations to the server and locally (used by undo and
-    // redo). Not recorded in history; the stack is managed by undo()/redo().
-    const runOps = useCallback(async (specs: OpSpec[]): Promise<void> => {
+    // Apply the operations of one undo or redo. Tells whether all of them were done.
+    const runOps = useCallback(async (specs: OpSpec[]): Promise<boolean> => {
         setBusy(true);
         let revision = revisionRef.current;
         try {
@@ -423,20 +415,24 @@ export function EditorApp(props: Props): React.ReactElement {
             revisionRef.current = revision;
             dispatch({kind: 'setRevision', revision});
             setError(null);
+            return true;
         } catch (e) {
-            // Loading takes back an old message, so the reason comes after it.
+            // Some of the operations may be done already, so no entry fits any more,
+            // even if loading fails as well.
+            historyRef.current.clear();
+            syncHistory();
             await load();
             setError((e as Error).message);
+            return false;
         } finally {
             setBusy(false);
         }
-    }, [api, currentUserId, load]);
+    }, [api, currentUserId, load, syncHistory]);
 
     const undo = useCallback(async () => {
         const entry = historyRef.current.takeUndo();
         syncHistory();
-        if (entry) {
-            await runOps(entry.undo);
+        if (entry && await runOps(entry.undo)) {
             announce(t('editor:undo'));
         }
     }, [runOps, syncHistory, announce, t]);
@@ -444,8 +440,7 @@ export function EditorApp(props: Props): React.ReactElement {
     const redo = useCallback(async () => {
         const entry = historyRef.current.takeRedo();
         syncHistory();
-        if (entry) {
-            await runOps(entry.redo);
+        if (entry && await runOps(entry.redo)) {
             announce(t('editor:redo'));
         }
     }, [runOps, syncHistory, announce, t]);
@@ -891,22 +886,13 @@ export function EditorApp(props: Props): React.ReactElement {
             );
         const pinned = new Set(state.nodes.filter(isPinned).map(n => n.stableid));
 
-        // Preservation-first refinement: gently improve the existing (human)
-        // layout in place instead of re-seeding it. Container membership is read
-        // from the current geometry and kept by the interior/exterior potentials.
-        // Boxes may grow to keep their members enclosed (never shrink, so the
-        // human's chosen size is preserved); move-locked boxes are left untouched.
-        // A fishbone has explicit combinatorial geometry (spine, stations,
-        // alternating ribs) that a force solver cannot discover, so Arrange
-        // builds the canonical Ishikawa placement first and then lets the
-        // refiner do bounded collision correction on top of it. Pinned nodes
-        // keep their authored position either way.
-        // Start from what is on screen, not from what happens to be stored. A
-        // map built through the form - the usual case in a database field - can
-        // have no stored positions at all; the canvas then shows positions it
-        // computed itself. Seeding from the stored layout alone started every
-        // such node at the canvas origin, and Arrange spread them around (0, 0),
-        // outside the canvas, where no view could reach them.
+        // Improve the layout somebody made instead of replacing it. Boxes may grow to
+        // keep their members inside, but never shrink; move-locked boxes stay as they are.
+        // Start from what is on screen, not from what is stored: a map built through the
+        // form can have no stored positions, and its nodes would end up around (0, 0),
+        // outside the canvas.
+        // A force solver cannot find the geometry of a fishbone, so its placement is
+        // built first and only corrected for collisions. Pinned nodes stay either way.
         let seed: LayoutMap = {...layout};
         if (state.profile === 'fishbone') {
             const canonical = fishboneLayout(state.nodes, state.relations, layout);

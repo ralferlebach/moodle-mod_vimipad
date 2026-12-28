@@ -23,7 +23,7 @@ use mod_vimipad\local\style\node_style;
 use mod_vimipad\profile\profiles;
 
 /**
- * Tests for the flowchart-specific node shapes (issue #14).
+ * Tests for the flowchart-specific node shapes.
  *
  * A flowchart carries its meaning in its symbols, so the flow profile offers
  * process, start/end, decision and input/output rather than generic boxes. These

@@ -264,8 +264,8 @@ export function boxArea(box: ContainerBox): number {
  * A container B is a child of A only if A is *strictly larger* than B (by area)
  * and B's centre lies inside A. Using strict area breaks the symmetry of two
  * overlapping same-size containers (where each centre lies in the other), which
- * previously made the nesting relation cyclic — the root cause of the
- * re-arrange runaway growth and the flipping hierarchy. Among all qualifying
+ * would make the nesting relation cyclic and let Arrange grow them without end.
+ * Among all qualifying
  * ancestors, the *smallest* is chosen as the direct parent (the tightest
  * encloser). The result is a forest: every container has at most one parent and
  * no container is its own ancestor.

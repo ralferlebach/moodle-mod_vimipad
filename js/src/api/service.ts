@@ -128,7 +128,7 @@ export class ApiClient {
         // Fetch workspace metadata plus element counts first (a small, fast
         // response), then page the nodes/relations/containers separately. This
         // keeps any single request bounded in size, memory and return-validation
-        // cost — a large map no longer arrives as one multi-thousand-row payload.
+        // cost, however large the map is.
         const meta = await this.transport('mod_vimipad_get_workspace', {
             cmid: this.cmid,
             groupid,

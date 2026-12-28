@@ -264,7 +264,7 @@ export function clampToCanvas(point: Point): Point {
 //
 // Unlike computeLayout (the cheap live path that only places nodes without a
 // stored position), arrangeLayout recomputes a full, high-quality layout for
-// every node. It follows four rules from the product spec, adapted per profile:
+// every node. It follows four rules, adapted per profile:
 //   - central elements (high degree) sit centrally;
 //   - nodes spread evenly rather than clumping;
 //   - related nodes end up roughly equidistant (similar edge lengths);

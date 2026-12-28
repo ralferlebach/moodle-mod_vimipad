@@ -14,11 +14,10 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Regression tests for #19: revision views must show the recorded node sizes.
+ * Revision views show the recorded node sizes, not only the positions.
  *
- * The editor stores positions and sizes in one layout record. Both historical
- * views used to read the positions only, so manually enlarged nodes shrank and
- * connectors ended on boundaries that were never there.
+ * The editor stores both in one layout record. Without the sizes, connectors would
+ * end on boundaries that were never there.
  *
  * @module     mod_vimipad/tests/revision_sizes
  * @copyright  2026 Ralf Erlebach

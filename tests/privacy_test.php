@@ -47,7 +47,7 @@ final class privacy_test extends \core_privacy\tests\provider_testcase {
      * When an administrator configures push notifications, the site tells an
      * external hub which workspace changed and when. That is a transmission of
      * personal data even though no names travel with it, so the site privacy
-     * registry has to list it (issue #13).
+     * registry has to list it.
      *
      * @return void
      */

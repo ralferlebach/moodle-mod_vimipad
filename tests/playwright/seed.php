@@ -259,7 +259,7 @@ function vimipad_seed_id(string $seed): string {
     return 'node_' . substr(str_pad($seed, 12, 'a'), 0, 12);
 }
 
-// A flowchart using every process symbol (issue #14).
+// A flowchart using every process symbol.
 $flownodes = [
     [vimipad_seed_id('start'), 'Start', ['shape' => 'terminator']],
     [vimipad_seed_id('check'), 'Stock available?', ['shape' => 'diamond']],
@@ -275,7 +275,7 @@ $flowrels = [
 ];
 $flowpath = vimipad_seed_map($course, $module, 'Order process', 'flow', $flownodes, $flowrels);
 
-// A fishbone with four categories, causes and a third-level sub-cause (#15).
+// A fishbone with four categories, causes and a third-level sub-cause.
 $fishnodes = [
     [vimipad_seed_id('effect'), 'Late delivery', []],
     [vimipad_seed_id('method'), 'Method', []],
@@ -297,7 +297,7 @@ $fishrels = [
 ];
 $fishpath = vimipad_seed_map($course, $module, 'Delivery causes', 'fishbone', $fishnodes, $fishrels);
 
-// A stock-and-flow model with every system role and both relation types (#16).
+// A stock-and-flow model with every system role and both relation types.
 $sfnodes = [
     [vimipad_seed_id('supply'), 'Raw material supply', ['systemtype' => 'source', 'shape' => 'cloud']],
     [vimipad_seed_id('prod'), 'Production rate', ['systemtype' => 'valve', 'shape' => 'valve']],

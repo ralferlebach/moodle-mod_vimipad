@@ -217,8 +217,8 @@ const STYLE_KEYS = ['shape', 'fill', 'systemtype', 'text'];
 /**
  * Put a style into metadata JSON, leaving everything that is not style alone.
  *
- * The same metadata carries the template locks. Writing the style alone used to
- * drop them, so picking a colour silently unlocked the element.
+ * The same metadata carries the template locks: writing the style alone would
+ * unlock the element.
  *
  * @param metadatajson The current metadata JSON, or undefined.
  * @param style The complete style.

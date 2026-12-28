@@ -17,7 +17,7 @@
  * Pure helpers for the template lock carried in an element's metadata.
  *
  * A locked element stores `{"locked": true}` (optionally with an `editable`
- * whitelist) in its metadata JSON; the server enforces this (since 0.6.4). These
+ * whitelist) in its metadata JSON; the server enforces this. These
  * helpers read and write that flag while preserving any other metadata keys
  * (shape, fill, ...), so setting a lock never clobbers styling.
  *

@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Capability definitions for mod_vimipad, per Pflichtenheft section 3.2.
+ * Capability definitions for mod_vimipad.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach

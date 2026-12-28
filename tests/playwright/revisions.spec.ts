@@ -14,7 +14,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Browser test for #19: a past revision is drawn with the sizes it had.
+ * Browser test: a past revision is drawn with the sizes it had.
  *
  * Requires a seeded, running site - see seed.php and README.md.
  */

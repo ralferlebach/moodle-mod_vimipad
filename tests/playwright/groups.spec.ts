@@ -15,8 +15,8 @@
 
 /**
  * Browser tests for looking after groups: who may open and change the map of a
- * group they do not belong to (#20, #21), and importing one map into every group
- * at once (#22). Each story asks twice: what the page offers, and what the server
+ * group they do not belong to, and importing one map into every group
+ * at once. Each story asks twice: what the page offers, and what the server
  * answers to a direct call.
  *
  * Requires a seeded, running site - see seed.php and README.md.

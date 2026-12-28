@@ -273,12 +273,9 @@ export function RelationListView(props: Props): React.ReactElement {
                         const doubled = rel.direction === 2;
                         const relSpan = doubled && !reversed;
                         const relSkip = doubled && reversed;
-                        // Locks must not be bypassable from the list view. They
-                        // only bind when enforcement is active for this user
-                        // (learner, or teacher previewing with lock-mode on), so
-                        // a teacher authoring a template can still edit here.
-                        // Locked controls are shown *disabled* rather than hidden,
-                        // so an editor can see that the row is locked.
+                        // Locks bind here as on the canvas: for learners, and for a teacher
+                        // who previews them. Locked controls are disabled, not hidden, so
+                        // that the lock can be seen.
                         const moveLocked = enforced && isGroupLocked(rel.metadatajson, 'move');
                         const textLocked = enforced && isGroupLocked(rel.metadatajson, 'text');
                         const anyLocked = enforced && isAnyLocked(rel.metadatajson);
