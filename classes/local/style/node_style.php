@@ -134,7 +134,7 @@ class node_style {
      * @throws \invalid_parameter_exception
      */
     private static function assert_color($value, string $label): void {
-        if (!is_string($value) || !preg_match('/^#[0-9a-fA-F]{6}$/', $value)) {
+        if (!is_string($value) || !preg_match('/^#[0-9a-fA-F]{6}$/D', $value)) {
             throw new \invalid_parameter_exception('Invalid ' . $label . ' colour');
         }
     }

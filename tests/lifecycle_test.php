@@ -392,7 +392,7 @@ final class lifecycle_test extends \advanced_testcase {
         $this->assertSame([get_string('date')], $this->reset($later));
         $this->assertEquals(['due' => $now + 4 * DAYSECS], $dates());
 
-        course_delete_module($this->instance->cmid);
+        $this->getDataGenerator()->get_plugin_generator('mod_vimipad')->act_on_activity('delete', (int) $this->instance->cmid);
         $this->assertSame(0, $DB->count_records('event', ['modulename' => 'vimipad']));
     }
 
@@ -486,7 +486,8 @@ final class lifecycle_test extends \advanced_testcase {
             ] as [$stored, $expected]
         ) {
             $DB->update_record('vimipad', (object) ($stored + ['id' => $this->instance->id]));
-            $copy = duplicate_module($this->course, $cm);
+            $copy = $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+                ->act_on_activity('duplicate', (int) $cm->id);
             $restored = (array) $DB->get_record('vimipad', ['id' => $copy->instance]);
             $this->assertEquals($expected, array_intersect_key($restored, $expected));
         }

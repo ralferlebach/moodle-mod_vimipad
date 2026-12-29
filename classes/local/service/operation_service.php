@@ -165,21 +165,12 @@ class operation_service {
         $newrevision = (int) $workspace->currentrevision + 1;
         $stableid = $this->mutate($workspaceid, $type, $payload, $userid);
 
-        // Ensure the logged operation carries the server-assigned stable id.
-        // Create operations are sent without one (the server assigns it), so
-        // without this a collaborator applying the operation from the poll feed
-        // would have no id to add and would drop it (the element would only
-        // appear for them after a full reload).
-        if ($stableid !== null && !isset($payload['stableid'])) {
-            $payload['stableid'] = $stableid;
-        }
-
         // Append to the operation log.
         $DB->insert_record('vimipad_operation', (object) [
             'workspaceid' => $workspaceid,
             'revision' => $newrevision,
             'operationtype' => $type,
-            'payloadjson' => json_encode($payload),
+            'payloadjson' => json_encode(operation_type::canonical_payload($payload, $stableid)),
             'userid' => $userid,
             'timecreated' => time(),
         ]);
@@ -359,11 +350,11 @@ class operation_service {
                 $relation = $this->get_live_relation($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($relation->metadatajson, 'update', $payload);
                 $update = ['id' => $relation->id, 'modifiedby' => $userid, 'timemodified' => $now];
-                if (!empty($payload['newsource'])) {
+                if (isset($payload['newsource'])) {
                     $this->assert_node_exists($workspaceid, $payload['newsource']);
                     $update['sourceid'] = $payload['newsource'];
                 }
-                if (!empty($payload['newtarget'])) {
+                if (isset($payload['newtarget'])) {
                     $this->assert_node_exists($workspaceid, $payload['newtarget']);
                     $update['targetid'] = $payload['newtarget'];
                 }
@@ -494,7 +485,7 @@ class operation_service {
      * @throws \invalid_parameter_exception If a supplied stable id is malformed.
      */
     private function pick_stable_id(array $payload, string $kind): string {
-        if (!empty($payload['stableid'])) {
+        if (($payload['stableid'] ?? '') !== '') {
             if (!stable_id::is_valid($payload['stableid'], $kind)) {
                 throw new \invalid_parameter_exception('Malformed stable id for ' . $kind);
             }
@@ -525,6 +516,9 @@ class operation_service {
     /**
      * Fetch a non-deleted node by stable id.
      *
+     * Not every database tells upper from lower case or notices a space at the end. An id that is
+     * only similar is another one: logged, it would name an element nobody has.
+     *
      * @param int $workspaceid The workspace id.
      * @param string $stableid The node stable id.
      * @return \stdClass
@@ -536,7 +530,7 @@ class operation_service {
             'vimipad_node',
             ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
         );
-        if (!$node) {
+        if (!$node || $node->stableid !== $stableid) {
             throw new \moodle_exception('error:nodenotfound', 'mod_vimipad');
         }
         return $node;
@@ -556,7 +550,7 @@ class operation_service {
             'vimipad_relation',
             ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
         );
-        if (!$relation) {
+        if (!$relation || $relation->stableid !== $stableid) {
             throw new \moodle_exception('error:relationnotfound', 'mod_vimipad');
         }
         return $relation;
@@ -576,7 +570,7 @@ class operation_service {
             'vimipad_container',
             ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
         );
-        if (!$container) {
+        if (!$container || $container->stableid !== $stableid) {
             throw new \moodle_exception('error:containernotfound', 'mod_vimipad');
         }
         return $container;
@@ -663,14 +657,7 @@ class operation_service {
      * @throws \moodle_exception If not found.
      */
     private function assert_node_exists(int $workspaceid, string $stableid): void {
-        global $DB;
-        $exists = $DB->record_exists(
-            'vimipad_node',
-            ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
-        );
-        if (!$exists) {
-            throw new \moodle_exception('error:nodenotfound', 'mod_vimipad');
-        }
+        $this->get_live_node($workspaceid, $stableid);
     }
 
     /**

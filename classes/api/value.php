@@ -69,7 +69,7 @@ class value {
         if (\core_text::strlen($value) > self::MAX_STABLEID) {
             return false;
         }
-        return (bool) preg_match('/^[A-Za-z0-9_.:-]+$/', $value);
+        return (bool) preg_match('/^[A-Za-z0-9_.:-]+$/D', $value);
     }
 
     /**

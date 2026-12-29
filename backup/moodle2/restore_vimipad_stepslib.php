@@ -218,14 +218,25 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
     /**
      * Whether an element can be addressed by its stable id.
      *
-     * Every element that ViMi Pad has stored can. One that cannot is from a file that was
-     * changed by hand, and the editor would refuse the whole map because of it.
+     * Every element that ViMi Pad has stored can, and no two of a map have the same one. An
+     * element without such an id is from a file that was changed by hand. The editor would
+     * refuse the whole map because of it, and a second one would end the restore of the course
+     * half way. So it is left out, and the log of the restore says so.
      *
-     * @param stdClass $data The element.
+     * @param stdClass $data The element, with the new workspace.
+     * @param string $table Where it is to be stored.
      * @return bool
      */
-    private function has_usable_id(stdClass $data): bool {
-        return \mod_vimipad\local\operation\operation_type::is_stored_id((string) ($data->stableid ?? ''));
+    private function has_usable_id(stdClass $data, string $table): bool {
+        global $DB;
+
+        $stableid = (string) ($data->stableid ?? '');
+        $usable = \mod_vimipad\local\operation\operation_type::is_stored_id($stableid)
+            && !$DB->record_exists($table, ['workspaceid' => $data->workspaceid, 'stableid' => $stableid]);
+        if (!$usable) {
+            $this->log("$table {$data->id} has no id of its own and is left out", backup::LOG_WARNING);
+        }
+        return $usable;
     }
 
     /**
@@ -242,7 +253,7 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->createdby = $this->get_mappingid('user', $data->createdby) ?: null;
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
 
-        if ($this->has_usable_id($data)) {
+        if ($this->has_usable_id($data, 'vimipad_node')) {
             $DB->insert_record('vimipad_node', $data);
         }
     }
@@ -261,7 +272,7 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->createdby = $this->get_mappingid('user', $data->createdby) ?: null;
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
 
-        if ($this->has_usable_id($data)) {
+        if ($this->has_usable_id($data, 'vimipad_relation')) {
             $DB->insert_record('vimipad_relation', $data);
         }
     }
@@ -280,7 +291,7 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
 
         // Without a new id the memberships below it have no container either.
-        $newid = $this->has_usable_id($data) ? $DB->insert_record('vimipad_container', $data) : 0;
+        $newid = $this->has_usable_id($data, 'vimipad_container') ? $DB->insert_record('vimipad_container', $data) : 0;
         $this->set_mapping('vimipad_container', $oldid, $newid);
     }
 

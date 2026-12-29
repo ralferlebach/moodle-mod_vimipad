@@ -8,7 +8,7 @@
 
 
 
-## 1.1.1, build 2026122903
+## 1.1.1, build 2026122904
 
 A maintenance release after an external review. Nothing has to be done after the update.
 
@@ -35,7 +35,17 @@ The security advisories that 1.1.0 announced are about version 1.0.0. There is n
 - The list of all activities in a course is logged like that of other activities.
 - Feedback, annotations, reviews and notes are kept as they were typed. From "If a<b, then c>d"
   only "If ad" was stored. A label like that can be a required or forbidden concept as well.
-- A damaged import file is refused with a message, not with an error of PHP or the database.
+- A damaged import file is refused with a message, not with an error of PHP or the database. This
+  goes for elements with the same id, relations and memberships of something that is not in the
+  file, and values of a wrong kind as well. They were left out without a word, also when the
+  import replaced the map from before. (#42)
+- An export as XML can be read again when a label contains a control character, and an older map
+  with characters that are no text can be exported and imported.
+- An id is taken literally. One with a line break or other letters at the end could be stored but
+  not be found again, and other people did not get the element while they had the map open. An
+  element that was made with an empty id is the same for everybody, also in the history. (#42)
+- Restoring a course goes on if a map in a changed backup file has the same element twice. What is
+  left out is named in the log of the restore.
 - The list of submissions names the state of one that was opened again. It showed the technical
   name of a missing text.
 - When a group hands in together through the web services, the submission is logged and the
@@ -55,9 +65,13 @@ The security advisories that 1.1.0 announced are about version 1.0.0. There is n
 
 ### Changed
 - The editor contains React 19.3.1 instead of 18.3.1.
-- A long journal is shown page by page where a teacher grades, as in the journal tab. (#44)
+- A long journal is shown page by page where a teacher grades, as in the journal tab. The next
+  page opens at the journal. (#44)
 
 ### Build and tests
+- Browser stories: two people go on after a failed change, a review by a peer, and texts with markup
+  in feedback.
+- The tests use the functions for activities of the Moodle version they run on.
 - Updates of the build tools, the test tools and the GitHub actions.
 - Tests for all of the above, with roles and through the pages and web services of Moodle.
 

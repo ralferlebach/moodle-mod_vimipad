@@ -983,7 +983,8 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('>Fine</textarea>', $page);
 
         // Without separate groups everybody who grades, grades everything.
-        set_coursemodule_groupmode($this->instance->cmid, VISIBLEGROUPS);
+        $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+            ->act_on_activity('set_groupmode', (int) $this->instance->cmid, VISIBLEGROUPS);
         $this->setUser($this->people['TutorB']);
         $this->assertStringContainsString('Group A', $this->view(['tab' => 'grade']));
         $this->assertStringContainsString('Draft', $this->view(['tab' => 'grade', 'snapshotid' => $snapshotid]));

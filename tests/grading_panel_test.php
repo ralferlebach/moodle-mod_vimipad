@@ -503,6 +503,69 @@ final class grading_panel_test extends \advanced_testcase {
     }
 
     /**
+     * Each submission has its own journal. Its pages belong to it: whoever goes on to the next
+     * submission or saves a grade in between finds what belongs there, and only that.
+     */
+    public function test_journal_of_the_next_submission(): void {
+        global $DB;
+        $this->prepare();
+        $gen = $this->getDataGenerator();
+        $maps = $gen->get_plugin_generator('mod_vimipad');
+        $sizes = ['Long' => 120, 'Short' => 1, 'None' => 0];
+        $submissions = [];
+        foreach ($sizes as $name => $count) {
+            $student = $gen->create_and_enrol($this->course, 'student');
+            $workspace = $maps->create_workspace($this->instance, (int) $student->id, [
+                ['stableid' => 'node_aaaaaaaaaaa1', 'label' => $name],
+            ]);
+            $entries = [];
+            for ($i = 0; $i < $count; $i++) {
+                $entries[] = (object) ['workspaceid' => $workspace->id, 'userid' => $student->id,
+                    'entrytext' => sprintf('%s %03d.', $name, $i), 'entryformat' => FORMAT_PLAIN, 'visibility' => 0,
+                    'timecreated' => 1000 + $i, 'timemodified' => 1000 + $i];
+            }
+            $DB->insert_records('vimipad_journalentry', $entries);
+            (new \mod_vimipad\local\service\snapshot_service())
+                ->create_submission($this->instance, $workspace, $this->context, (int) $student->id);
+            $submissions[$name] = [$workspace, $student];
+        }
+        $heading = get_string('journal:teacherheading', 'mod_vimipad');
+        $shown = [['Long', 0, 50], ['Long', 2, 20], ['Short', 2, 1], ['None', 2, 0], ['Long', 1, 50]];
+        foreach ($shown as [$name, $number, $count]) {
+            [$this->workspace] = $submissions[$name];
+            $_GET = ['journalpage' => $number];
+            $page = $this->page();
+            foreach (array_keys($sizes) as $other) {
+                $this->assertSame($other === $name ? $count : 0, preg_match_all("/$other \\d{3}\\./", $page), "$name, $other");
+            }
+            $this->assertSame((int) ($count > 0), substr_count($page, $heading));
+            // The links lead to this submission and down to the journal.
+            preg_match_all('/href="([^"]*journalpage=[^"]*)"/', $page, $links);
+            $this->assertSame($name === 'Long', $links[1] !== []);
+            foreach ($links[1] as $link) {
+                $link = new \moodle_url(html_entity_decode($link));
+                $this->assertEquals($this->snapshot()->id, $link->get_param('snapshotid'));
+                $this->assertStringEndsWith('#vimipad-journal', $link->out(false));
+            }
+        }
+        $this->assertStringContainsString('id="vimipad-journal"', $page);
+
+        // A mark that is refused, and then one that is not, leave the journal and other marks alone.
+        [, $student] = $submissions['Long'];
+        $journal = $DB->get_records('vimipad_journalentry', [], 'id');
+        $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '51', 'feedback' => 'x', 'journalpage' => 1]));
+        $this->assertSame(0, $DB->count_records('vimipad_grade'));
+        $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '40', 'feedback' => 'x', 'journalpage' => 1]));
+        $this->assertEquals([$student->id => 40], $DB->get_records_menu('vimipad_grade', [], '', 'userid, grade'));
+        $grades = grade_get_grades($this->course->id, 'mod', 'vimipad', $this->instance->id, array_map(
+            static fn(array $submission): int => (int) $submission[1]->id,
+            array_values($submissions)
+        ))->items[0]->grades;
+        $this->assertEquals([40, null, null], array_values(array_map(static fn($grade) => $grade->grade, $grades)));
+        $this->assertEquals($journal, $DB->get_records('vimipad_journalentry', [], 'id'));
+    }
+
+    /**
      * What a teacher writes is kept as it is, and is only text wherever it is shown.
      */
     public function test_texts_are_kept(): void {

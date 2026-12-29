@@ -24,7 +24,7 @@
 
 import {test, expect, Browser} from '@playwright/test';
 import {readEnv} from './support/env';
-import {login, openEditor, addConcept, expectConceptEventually, beginHoldingNode, releaseNode, expectNodeLockedForOther} from './support/vimipad';
+import {login, openEditor, addConcept, callService, canvasNode, expectConceptEventually, beginHoldingNode, releaseNode, expectNodeLockedForOther} from './support/vimipad';
 
 const env = readEnv();
 
@@ -102,6 +102,63 @@ test.describe('mod_vimipad real-time collaboration', () => {
         await expectConceptEventually(b.page, labelB);
         await expectConceptEventually(a.page, labelB);
 
+        await a.context.close();
+        await b.context.close();
+    });
+
+    // One of two people loses the connection and gets back to work. Whatever has become of the map
+    // meanwhile, both have the same one in the end: on screen, on the server and in its history.
+    test('after a failed change both go on with the same map', async ({browser}) => {
+        test.setTimeout(120_000);
+        const a = await openAs(browser, env.userA);
+        const b = await openAs(browser, env.userB);
+        const stamp = Date.now().toString(36);
+        const [first, lost, missed, last] = ['first', 'lost', 'missed', 'last'].map(word => `${word} a<b & <b>c</b> ${stamp}`);
+        const cmid = Number(new URLSearchParams(env.activityPath.split('?')[1]).get('id'));
+        await addConcept(a.page, first);
+        await expectConceptEventually(b.page, first);
+
+        await a.context.setOffline(true);
+        await addConcept(a.page, lost);
+        await expect(a.page.getByRole('alert').filter({hasText: /\S/}).first()).toBeVisible();
+        // The other one works on, on the concept from the first one as well.
+        await addConcept(b.page, missed);
+        await expect(canvasNode(b.page, missed)).toBeVisible();
+        type Element = {stableid: string; label: string};
+        type State = {workspaceid: number; revision: number; nodes: Element[]};
+        const state = async(page: typeof a.page) => (await callService<State>(page, 'mod_vimipad_get_workspace', {cmid})).data!;
+        const before = await state(b.page);
+        const changed = `${first} changed`;
+        const refused = await callService(b.page, 'mod_vimipad_apply_operation', {
+            cmid, workspaceid: before.workspaceid, baserevision: before.revision - 1, operationtype: 'node_delete',
+            payloadjson: JSON.stringify({stableid: before.nodes.find(n => n.label === first)!.stableid}),
+        });
+        expect(refused.errorcode).toBe('error:revisionconflict');
+        const update = await callService(b.page, 'mod_vimipad_apply_operation', {
+            cmid, workspaceid: before.workspaceid, baserevision: before.revision, operationtype: 'node_update',
+            payloadjson: JSON.stringify({stableid: before.nodes.find(n => n.label === first)!.stableid, label: changed}),
+        });
+        expect(update.errorcode).toBeUndefined();
+
+        await a.context.setOffline(false);
+        await expectConceptEventually(a.page, missed);
+        await expectConceptEventually(a.page, changed);
+        await addConcept(a.page, last);
+        await expectConceptEventually(a.page, last);
+        await expectConceptEventually(b.page, last);
+        for (const page of [a.page, b.page]) {
+            await openEditor(page, env.baseURL, env.activityPath);
+            for (const label of [changed, missed, last]) {
+                await expect(page.locator('.vimipad-canvas-node', {hasText: label})).toHaveCount(1, {timeout: 30_000});
+            }
+            await expect(page.locator('.vimipad-canvas-node', {hasText: lost})).toHaveCount(0);
+            const now = await state(page);
+            const past = await callService<State>(
+                page, 'mod_vimipad_get_revision_state', {cmid, workspaceid: now.workspaceid, revision: now.revision}
+            );
+            const essence = (nodes: Element[]) => nodes.map(n => `${n.stableid} ${n.label}`).sort();
+            expect(essence(past.data!.nodes)).toEqual(essence(now.nodes));
+        }
         await a.context.close();
         await b.context.close();
     });

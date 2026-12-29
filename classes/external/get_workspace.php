@@ -223,9 +223,9 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_node(\stdClass $node): array {
-        // An older map can hold characters that Moodle takes for no text. Without them it can be opened.
+        // An older map can hold characters that Moodle takes for no text. Without them it can be opened. The same goes for ids.
         return fix_utf8([
-            'stableid' => $node->stableid,
+            'stableid' => clean_param($node->stableid, PARAM_ALPHANUMEXT),
             'type' => $node->type,
             'label' => (string) $node->label,
             'content' => (string) ($node->content ?? ''),
@@ -242,9 +242,9 @@ class get_workspace extends external_api {
      */
     public static function map_relation(\stdClass $relation): array {
         return fix_utf8([
-            'stableid' => $relation->stableid,
-            'sourceid' => $relation->sourceid,
-            'targetid' => $relation->targetid,
+            'stableid' => clean_param($relation->stableid, PARAM_ALPHANUMEXT),
+            'sourceid' => clean_param($relation->sourceid, PARAM_ALPHANUMEXT),
+            'targetid' => clean_param($relation->targetid, PARAM_ALPHANUMEXT),
             'type' => $relation->type,
             'label' => (string) $relation->label,
             'direction' => (int) $relation->direction,
@@ -260,7 +260,7 @@ class get_workspace extends external_api {
      */
     public static function map_container(\stdClass $container): array {
         return fix_utf8([
-            'stableid' => $container->stableid,
+            'stableid' => clean_param($container->stableid, PARAM_ALPHANUMEXT),
             'type' => $container->type,
             'label' => (string) ($container->label ?? ''),
             'geometryjson' => (string) ($container->geometryjson ?? ''),

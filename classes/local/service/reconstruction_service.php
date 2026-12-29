@@ -167,7 +167,8 @@ class reconstruction_service {
                 if (isset($relations[$stableid])) {
                     foreach (['label', 'type', 'direction', 'metadatajson'] as $field) {
                         if (array_key_exists($field, $payload)) {
-                            $relations[$stableid]->$field = $payload[$field];
+                            $relations[$stableid]->$field = $field === 'direction'
+                                ? (int) $payload[$field] : $payload[$field];
                         }
                     }
                 }

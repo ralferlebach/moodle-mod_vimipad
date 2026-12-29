@@ -169,6 +169,7 @@ final class free_text_test extends \advanced_testcase {
      * @param int $mode The map mode.
      */
     public function test_labels_arrive_as_they_were_written(int $mode): void {
+        global $DB;
         $this->prepare($mode);
         $from = $this->change('node_create', ['type' => 'concept', 'label' => 'start']);
         foreach (self::TEXTS as $text) {
@@ -192,11 +193,19 @@ final class free_text_test extends \advanced_testcase {
         }
 
         // Changing works the same way, for whoever may change it.
-        $this->setUser($this->users[$mode === 0 ? 0 : 1]);
         $elements = $this->views($this->users[0])['whole'];
+        $editor = $this->users[$mode === 0 ? 0 : 1];
+        $this->setUser($editor);
         $this->change('node_update', ['stableid' => $elements['nodes'][1]['stableid'], 'label' => 'b>a']);
         $this->change('relation_update', ['stableid' => $elements['relations'][0]['stableid'], 'label' => '<=']);
         $this->change('container_update', ['stableid' => $elements['containers'][0]['stableid'], 'label' => '<i>']);
+        // It is logged as the change of this person, not of whoever made the element.
+        $this->assertSame(
+            array_fill(0, 3, (string) $editor),
+            array_column($DB->get_records('vimipad_operation', [], 'revision DESC', 'id, userid', 0, 3), 'userid')
+        );
+        $this->assertSame((string) $editor, $DB->get_field('vimipad_node', 'modifiedby', ['label' => 'b>a']));
+        $this->assertSame((string) $this->users[0], $DB->get_field('vimipad_node', 'createdby', ['label' => 'b>a']));
         $now = $this->views($this->users[0])['whole'];
         $this->assertSame(
             ['b>a', '<=', '<i>'],
@@ -444,6 +453,157 @@ final class free_text_test extends \advanced_testcase {
                 $this->assertSame('error:importformat', $refused->errorcode);
                 $this->assertSame($before, [$this->revision(), $this->views($this->users[1])]);
             }
+        }
+    }
+
+    /**
+     * What somebody has who had the map open while it changed: all the news, put together.
+     *
+     * @param int $user The person.
+     * @return array[] The elements by kind, each by its id.
+     */
+    private function followed(int $user): array {
+        $this->setUser($user);
+        $news = $this->ask(poll_changes::class, (int) $this->instance->cmid, (int) $this->workspace->id, 0);
+        $elements = ['node' => [], 'relation' => [], 'container' => []];
+        foreach ($news['operations'] as $operation) {
+            [$kind, $action] = explode('_', $operation['operationtype']);
+            $payload = json_decode($operation['payloadjson'], true);
+            if ($action === 'delete') {
+                unset($elements[$kind][$payload['stableid']]);
+            } else {
+                $elements[$kind][$payload['stableid']] = $payload + ($elements[$kind][$payload['stableid']] ?? []);
+            }
+        }
+        return $elements;
+    }
+
+    /**
+     * An element has one id, whoever asks and by whatever way: the answer to the person who made
+     * it, the news for the other one, the map and its history.
+     */
+    public function test_everybody_has_the_same_ids(): void {
+        $this->prepare(1);
+        $ends = [];
+        foreach (['A', 'B'] as $label) {
+            $ends[] = $this->change('node_create', ['type' => 'concept', 'label' => $label]);
+        }
+        $kinds = [
+            'node' => ['node', ['type' => 'concept', 'label' => 'x']],
+            'relation' => ['rel', ['type' => 'link', 'sourceid' => $ends[0], 'targetid' => $ends[1], 'direction' => '2']],
+            'container' => ['cont', ['type' => 'group', 'label' => 'x']],
+        ];
+        foreach ($kinds as $kind => [$prefix, $payload]) {
+            $made = $kind === 'node' ? $ends : [];
+            $ways = ['none' => [], 'empty' => ['stableid' => ''],
+                'own' => ['stableid' => $prefix . '_0123456789ab']];
+            foreach (array_values($ways) as $number => $id) {
+                // Both work on the map in turn, each on what the other one has made.
+                $this->setUser($this->users[$number % 2]);
+                $made[] = $this->change("{$kind}_create", $id + $payload);
+                $this->setUser($this->users[($number + 1) % 2]);
+                $this->change("{$kind}_update", ['stableid' => end($made), 'label' => "changed $number"]);
+            }
+            $this->assertSame($prefix . '_0123456789ab', end($made));
+            $this->change("{$kind}_delete", ['stableid' => array_pop($made)]);
+            // Undoing the deletion brings back the same element.
+            $this->change("{$kind}_create", $ways['own'] + $payload);
+            $made[] = $ways['own']['stableid'];
+            foreach ($this->users as $user) {
+                foreach ($this->views($user) as $way => $view) {
+                    $this->assertEqualsCanonicalizing($made, array_column($view["{$kind}s"], 'stableid'), "$kind, $way");
+                }
+                $followed = $this->followed($user)[$kind];
+                $this->assertEqualsCanonicalizing($made, array_map('strval', array_keys($followed)), $kind);
+                if ($kind === 'relation') {
+                    $this->assertSame([2], array_values(array_unique(array_column($followed, 'direction'))));
+                }
+            }
+        }
+    }
+
+    /**
+     * An id that only looks like one is refused, and nothing has changed then.
+     */
+    public function test_ids_are_taken_literally(): void {
+        global $DB;
+        $this->prepare(2);
+        $ids = ['node' => 'node_0123456789ab', 'relation' => 'rel_0123456789ab', 'container' => 'cont_0123456789ab'];
+        $base = [
+            'node' => ['type' => 'concept', 'label' => 'x'],
+            'relation' => ['type' => 'link', 'sourceid' => $ids['node'], 'targetid' => $ids['node']],
+            'container' => ['type' => 'group', 'label' => 'x'],
+        ];
+        foreach ($ids as $kind => $id) {
+            $this->change("{$kind}_create", ['stableid' => $id] + $base[$kind]);
+        }
+        $member = ['containerstableid' => $ids['container'], 'itemtype' => 'node', 'itemstableid' => $ids['node']];
+        $attempts = [
+            ['relation_retarget', ['stableid' => $ids['relation'], 'newsource' => '']],
+            ['relation_retarget', ['stableid' => $ids['relation'], 'newtarget' => null]],
+        ];
+        foreach ($ids as $kind => $id) {
+            foreach (["$id\n", "$id ", strtoupper($id), 'ü' . $id, '0', $id . 'c', substr($id, 0, -1)] as $other) {
+                $attempts[] = ["{$kind}_create", ['stableid' => $other] + $base[$kind]];
+                $attempts[] = ["{$kind}_update", ['stableid' => $other, 'label' => 'y']];
+                $attempts[] = ["{$kind}_delete", ['stableid' => $other]];
+                if ($kind === 'node') {
+                    $attempts[] = ['relation_create', ['sourceid' => $other] + $base['relation']];
+                    $attempts[] = ['relation_retarget', ['stableid' => $ids['relation'], 'newtarget' => $other]];
+                    $attempts[] = ['membership_add', ['itemstableid' => $other] + $member];
+                }
+                if ($kind === 'container') {
+                    $attempts[] = ['membership_add', ['containerstableid' => $other] + $member];
+                }
+            }
+            $attempts[] = ["{$kind}_create", ['stableid' => $id] + $base[$kind]];
+        }
+        $tables = ['vimipad_node', 'vimipad_relation', 'vimipad_container', 'vimipad_membership', 'vimipad_operation',
+            'vimipad_workspace'];
+        $state = fn(): string => json_encode(array_map(fn(string $table): array => $DB->get_records($table), $tables));
+        $before = $state();
+        foreach ($attempts as [$operation, $payload]) {
+            try {
+                $this->change($operation, $payload);
+                $this->fail("$operation took " . json_encode($payload));
+            } catch (\moodle_exception $refused) {
+                $this->assertSame($before, $state(), $operation . json_encode($payload));
+            }
+        }
+        // The map goes on from there.
+        $this->change('node_update', ['stableid' => $ids['node'], 'label' => 'y']);
+        $this->assertSame('y', $this->views($this->users[1])['whole']['nodes'][0]['label']);
+    }
+
+    /**
+     * A map from before, or from a file changed by hand, can be opened, followed and replayed
+     * whatever its ids are. What has no usable id cannot be drawn and is left out of the history.
+     */
+    public function test_older_ids_do_not_block_a_map(): void {
+        global $DB;
+        $this->prepare(2);
+        $node = $this->change('node_create', ['type' => 'concept', 'label' => 'A']);
+        $log = $DB->get_record('vimipad_operation', []);
+        $relation = $this->change('relation_create', ['type' => 'link', 'sourceid' => $node, 'targetid' => $node]);
+        foreach (['', null, "bad id\n", 5] as $id) {
+            $DB->set_field('vimipad_workspace', 'currentrevision', $revision = $this->revision() + 1);
+            $DB->insert_record('vimipad_operation', (object) array_merge((array) $log, [
+                'revision' => $revision, 'payloadjson' => json_encode(['type' => 'concept', 'stableid' => $id]),
+            ]));
+        }
+        $DB->set_field('vimipad_node', 'stableid', "$node\u{FFFE}", ['stableid' => $node]);
+        $DB->set_field('vimipad_relation', 'sourceid', "$node ", ['stableid' => $relation]);
+        foreach ($this->users as $user) {
+            $views = $this->views($user);
+            foreach ($views as $way => $view) {
+                $this->assertSame([$node], array_column($view['nodes'], 'stableid'), $way);
+            }
+            $this->assertCount(6, $this->ask(
+                poll_changes::class,
+                (int) $this->instance->cmid,
+                (int) $this->workspace->id,
+                0
+            )['operations']);
         }
     }
 }

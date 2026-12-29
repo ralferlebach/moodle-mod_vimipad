@@ -90,7 +90,8 @@ test.describe('mod_vimipad - Teacher stories', () => {
     // back, and completes the activity on the way.
     test('T2 - a submitted map is graded and the learner sees grade, feedback and completion', async ({browser}) => {
         const label = 'Osmosis ' + Date.now();
-        const feedback = 'Clear structure, please add an example.';
+        // Signs and even markup are part of what a teacher may want to say about a map.
+        const feedback = 'Clear structure, but a<b & "c" <b>need</b> an example: <img src="x">';
         const cmid = new URLSearchParams(env.gradedPath.split('?')[1]).get('id')!;
 
         const learner = await (await browser.newContext()).newPage();
@@ -129,6 +130,7 @@ test.describe('mod_vimipad - Teacher stories', () => {
         await openTab(learner, env.baseURL, env.gradedPath, {tab: 'feedback'});
         await expect(learner.locator('.vimipad-feedback-grade')).toContainText('85.00 / 100.00');
         await expect(learner.locator('.vimipad-feedback-text')).toHaveText(feedback);
+        await expect(learner.locator('img[src="x"]')).toHaveCount(0);
         // The learner sees the very map that was graded.
         await learner.locator('.vimipad-showstate').click();
         await expect(learner.locator('#vimipad-revision-viewer').getByText(label).first()).toBeVisible({timeout: 30_000});
@@ -249,5 +251,31 @@ test.describe('mod_vimipad - Student stories', () => {
         }
         await author.context().close();
         await other.context().close();
+    });
+
+    // S3: a review for another learner. The map and the comment are text, and the author stays unnamed.
+    test('S3 - a peer review keeps what was written and names nobody', async ({browser}) => {
+        const comment = 'x < 5 & "y" <b>so</b>\n<img src="x" onerror="window.vimiattack = 1"> 水';
+        const page = await (await browser.newContext()).newPage();
+        await login(page, env.baseURL, env.userA);
+        for (const score of ['70', '80']) {
+            await openTab(page, env.baseURL, env.peerPath, {tab: 'peer'});
+            await expect(page.getByRole('link', {name: /^(Review|Edit)/})).toHaveCount(1);
+            await page.getByRole('link', {name: /^(Review|Edit)/}).click();
+            const main = page.locator('#region-main');
+            await expect(main).toContainText('a<b of Ben <img src="x"');
+            await expect(main).not.toContainText(env.userB.fullname);
+            await expect(page.locator('img[src="x"]')).toHaveCount(0);
+            expect(await page.evaluate(() => (window as unknown as {vimiattack?: number}).vimiattack)).toBeUndefined();
+            if (score === '80') {
+                await expect(page.locator('#vimipad-peercomment')).toHaveValue(comment);
+                await expect(page.locator('#vimipad-peerscore')).toHaveValue('70');
+            }
+            await page.locator('#vimipad-peerscore').fill(score);
+            await page.locator('#vimipad-peercomment').fill(comment);
+            await page.locator('#region-main input[type="submit"]').click();
+            await expect(page.getByRole('link', {name: /^(Review|Edit)/})).toHaveCount(1);
+        }
+        await page.context().close();
     });
 });

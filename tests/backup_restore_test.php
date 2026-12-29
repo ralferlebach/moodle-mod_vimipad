@@ -43,9 +43,10 @@ final class backup_restore_test extends \advanced_testcase {
      *
      * @param \stdClass $course The source course.
      * @param bool $userdata Whether to include user data.
+     * @param callable|null $change Changes the file with the activity in between.
      * @return int The new course id.
      */
-    private function backup_and_restore(\stdClass $course, bool $userdata): int {
+    private function backup_and_restore(\stdClass $course, bool $userdata, ?callable $change = null): int {
         global $USER, $CFG;
 
         $CFG->backup_file_logger_level = backup::LOG_NONE;
@@ -63,6 +64,11 @@ final class backup_restore_test extends \advanced_testcase {
         $backupid = $bc->get_backupid();
         $bc->execute_plan();
         $bc->destroy();
+        if ($change !== null) {
+            $files = glob(make_backup_temp_directory($backupid) . '/activities/vimipad_*/vimipad.xml');
+            $this->assertCount(1, $files);
+            file_put_contents($files[0], $change(file_get_contents($files[0])));
+        }
 
         $newcourseid = restore_dbops::create_new_course(
             $course->fullname,
@@ -510,8 +516,9 @@ final class backup_restore_test extends \advanced_testcase {
     }
 
     /**
-     * Texts come back as they were. An element without a usable id, which only a changed
-     * file can have, is left out instead of making the whole map unreadable.
+     * Texts come back as they were. An element without a usable id of its own, which only a
+     * changed file can have, is left out instead of making the whole map unreadable or ending
+     * the restore.
      *
      * @return void
      */
@@ -537,7 +544,20 @@ final class backup_restore_test extends \advanced_testcase {
             $maps->create_membership($container, ['itemstableid' => 'node_aaaaaaaaaaaa']);
         }
 
-        $newcourseid = $this->backup_and_restore($course, true);
+        $twice = static function (string $xml): string {
+            foreach (['node', 'relation', 'container'] as $kind) {
+                $copy = static fn(array $match): string => $match[0] . preg_replace(
+                    ['~ id="\d+"~', '~<label>.*?</label>~s'],
+                    [' id="99999"', '<label>Twice</label>'],
+                    $match[0],
+                    1
+                );
+                $xml = preg_replace_callback("~<$kind id=.*?</$kind>~s", $copy, $xml, 1, $count);
+                self::assertSame(1, $count);
+            }
+            return $xml;
+        };
+        $newcourseid = $this->backup_and_restore($course, true, $twice);
         $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
         $cmid = (int) get_coursemodule_from_instance('vimipad', $restored->id)->id;
         $map = \core_external\external_api::clean_returnvalue(
@@ -553,5 +573,7 @@ final class backup_restore_test extends \advanced_testcase {
               WHERE c.workspaceid = ?',
             [$map['workspaceid']]
         ));
+        $log = $DB->get_fieldset_select('backup_logs', 'message', "message LIKE '%no id of its own%'");
+        $this->assertCount(6, $log);
     }
 }

@@ -381,7 +381,9 @@ class grading_panel {
         }
         $journal = $service->get_teacher_visible($workspaceid, $page * $perpage, $perpage);
         if ($journal) {
-            echo html_writer::tag('h4', get_string('journal:teacherheading', 'mod_vimipad'), ['class' => 'mt-4']);
+            echo html_writer::tag('h4', get_string('journal:teacherheading', 'mod_vimipad'), [
+                'class' => 'mt-4', 'id' => 'vimipad-journal',
+            ]);
             $authorids = [];
             foreach ($journal as $entry) {
                 $authorids[(int) $entry->userid] = true;
@@ -400,7 +402,14 @@ class grading_panel {
             }
             echo html_writer::tag('ul', implode('', $jitems), ['class' => 'list-unstyled']);
             if ($total > $perpage) {
-                echo $OUTPUT->paging_bar($total, $page, $perpage, $pageurl, 'journalpage');
+                // The journal is far down. The next page of it opens there.
+                echo $OUTPUT->paging_bar(
+                    $total,
+                    $page,
+                    $perpage,
+                    new moodle_url($pageurl, null, 'vimipad-journal'),
+                    'journalpage'
+                );
             }
         }
     }

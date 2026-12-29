@@ -152,7 +152,7 @@ class import_service {
     ): array {
         global $DB;
 
-        self::assert_types($data);
+        self::assert_complete($data);
 
         // A fixed order, so two of these running at once cannot each hold a lock
         // the other is waiting for.
@@ -405,8 +405,9 @@ class import_service {
     private function write_elements(array $data, stdClass $workspace, int $userid, string $mode = 'append'): array {
         global $DB;
 
-        $nodes = is_array($data['nodes'] ?? null) ? $data['nodes'] : [];
-        $relations = is_array($data['relations'] ?? null) ? $data['relations'] : [];
+        // The document has been checked, see assert_complete().
+        $nodes = $data['nodes'] ?? [];
+        $relations = $data['relations'] ?? [];
 
         if (!in_array($mode, ['append', 'replace'], true)) {
             // An unknown mode must not silently fall back to append.
@@ -454,52 +455,38 @@ class import_service {
         }
 
         foreach ($nodes as $node) {
-            if (!is_array($node)) {
-                continue;
-            }
             $payload = ['type' => (string) ($node['type'] ?? 'concept')];
-            if (isset($node['label']) && is_string($node['label'])) {
+            if (isset($node['label'])) {
                 $payload['label'] = $node['label'];
             }
-            if (isset($node['content']) && is_string($node['content'])) {
+            if (isset($node['content'])) {
                 $payload['content'] = $node['content'];
             }
-            if (isset($node['metadatajson']) && is_string($node['metadatajson']) && $node['metadatajson'] !== '') {
+            if (($node['metadatajson'] ?? '') !== '') {
                 $payload['metadatajson'] = $node['metadatajson'];
             }
 
             $result = $operationservice->apply_locked($wsid, $revision, 'node_create', $payload, $userid);
             $revision = (int) $result['revision'];
-            if (isset($node['stableid']) && is_string($node['stableid'])) {
+            if (isset($node['stableid'])) {
                 $idmap[$node['stableid']] = $result['stableid'];
             }
             $nodecount++;
         }
 
         foreach ($relations as $relation) {
-            if (!is_array($relation)) {
-                continue;
-            }
-            $source = $idmap[$relation['sourceid'] ?? ''] ?? null;
-            $target = $idmap[$relation['targetid'] ?? ''] ?? null;
-            if ($source === null || $target === null) {
-                continue;
-            }
             $payload = [
-                'sourceid' => $source,
-                'targetid' => $target,
+                'sourceid' => $idmap[$relation['sourceid']],
+                'targetid' => $idmap[$relation['targetid']],
                 'type' => (string) ($relation['type'] ?? 'link'),
             ];
-            if (isset($relation['label']) && is_string($relation['label'])) {
+            if (isset($relation['label'])) {
                 $payload['label'] = $relation['label'];
             }
-            if (isset($relation['direction']) && is_numeric($relation['direction'])) {
+            if (isset($relation['direction'])) {
                 $payload['direction'] = (int) $relation['direction'];
             }
-            if (
-                isset($relation['metadatajson']) && is_string($relation['metadatajson'])
-                    && $relation['metadatajson'] !== ''
-            ) {
+            if (($relation['metadatajson'] ?? '') !== '') {
                 $payload['metadatajson'] = $relation['metadatajson'];
             }
 
@@ -508,7 +495,7 @@ class import_service {
             // Map the relation's old stable id to its new one, so memberships
             // referencing a relation can be remapped (node and relation stable
             // ids share one namespace, so a single idmap is sufficient).
-            if (isset($relation['stableid']) && is_string($relation['stableid'])) {
+            if (isset($relation['stableid'])) {
                 $idmap[$relation['stableid']] = $result['stableid'];
             }
             $relationcount++;
@@ -518,51 +505,36 @@ class import_service {
         // memberships can be remapped.
         $containeridmap = [];
         $containercount = 0;
-        $containers = is_array($data['containers'] ?? null) ? $data['containers'] : [];
+        $containers = $data['containers'] ?? [];
         foreach ($containers as $container) {
-            if (!is_array($container)) {
-                continue;
-            }
             $payload = ['type' => (string) ($container['type'] ?? 'group')];
             foreach (['label', 'geometryjson', 'metadatajson'] as $field) {
-                if (isset($container[$field]) && is_string($container[$field]) && $container[$field] !== '') {
+                if (($container[$field] ?? '') !== '') {
                     $payload[$field] = $container[$field];
                 }
             }
             $result = $operationservice->apply_locked($wsid, $revision, 'container_create', $payload, $userid);
             $revision = (int) $result['revision'];
-            if (isset($container['stableid']) && is_string($container['stableid'])) {
+            if (isset($container['stableid'])) {
                 $containeridmap[$container['stableid']] = $result['stableid'];
             }
             $containercount++;
         }
 
         // Memberships: remap the container and the member item onto the new
-        // stable ids; drop any whose referent was not imported.
+        // stable ids.
         $membershipcount = 0;
-        $memberships = is_array($data['memberships'] ?? null) ? $data['memberships'] : [];
-        foreach ($memberships as $membership) {
-            if (!is_array($membership)) {
-                continue;
-            }
-            $newcontainer = $containeridmap[$membership['containerstableid'] ?? ''] ?? null;
-            $itemtype = (string) ($membership['itemtype'] ?? '');
-            $olditem = $membership['itemstableid'] ?? '';
-            $newitem = $itemtype === 'container'
-                ? ($containeridmap[$olditem] ?? null)
-                : ($idmap[$olditem] ?? null);
-            if ($newcontainer === null || $newitem === null || !in_array($itemtype, ['node', 'relation', 'container'], true)) {
-                continue;
-            }
+        foreach ($data['memberships'] ?? [] as $membership) {
+            $item = $membership['itemstableid'];
             $payload = [
-                'containerstableid' => $newcontainer,
-                'itemtype' => $itemtype,
-                'itemstableid' => $newitem,
+                'containerstableid' => $containeridmap[$membership['containerstableid']],
+                'itemtype' => $membership['itemtype'],
+                'itemstableid' => $membership['itemtype'] === 'container' ? $containeridmap[$item] : $idmap[$item],
             ];
-            if (isset($membership['role']) && is_string($membership['role']) && $membership['role'] !== '') {
+            if (($membership['role'] ?? '') !== '') {
                 $payload['role'] = $membership['role'];
             }
-            if (isset($membership['sortorder']) && is_numeric($membership['sortorder'])) {
+            if (isset($membership['sortorder'])) {
                 $payload['sortorder'] = (int) $membership['sortorder'];
             }
             $result = $operationservice->apply_locked($wsid, $revision, 'membership_add', $payload, $userid);
@@ -578,29 +550,86 @@ class import_service {
         ], $idmap, $revision];
     }
 
+    /** @var array<string, string[]> What a document can say about each kind of element, as text. */
+    private const TEXT_FIELDS = [
+        'nodes' => ['label', 'content', 'metadatajson'],
+        'relations' => ['label', 'metadatajson'],
+        'containers' => ['label', 'geometryjson', 'metadatajson'],
+        'memberships' => ['role'],
+    ];
+
     /**
-     * Refuse a document with types or references no export contains, before anything is touched.
+     * Refuse a document that cannot be imported completely, before anything is touched.
+     *
+     * An export never has two elements with one id, or a relation or a membership of something it
+     * does not have. A file that does is damaged. To leave such parts out would look like success,
+     * and with "replace" the map from before would be gone as well.
      *
      * @param array $data The normalized data.
      * @return void
-     * @throws \moodle_exception If a type or a reference is unusable.
+     * @throws \moodle_exception If a part of the document is unusable.
      */
-    private static function assert_types(array $data): void {
-        $references = ['sourceid', 'targetid', 'containerstableid', 'itemstableid', 'itemtype'];
-        foreach (['nodes', 'relations', 'containers', 'memberships'] as $kind) {
-            foreach (is_array($data[$kind] ?? null) ? $data[$kind] : [] as $element) {
-                if (!is_array($element)) {
+    private static function assert_complete(array $data): void {
+        $ids = ['node' => [], 'relation' => [], 'container' => []];
+        foreach (self::TEXT_FIELDS as $kind => $texts) {
+            $elements = $data[$kind] ?? [];
+            self::assert_format(is_array($elements));
+            foreach ($elements as $element) {
+                self::assert_format(is_array($element));
+                foreach ($texts as $field) {
+                    self::assert_format(!isset($element[$field]) || is_string($element[$field]));
+                }
+                foreach (['direction', 'sortorder'] as $field) {
+                    self::assert_format(!isset($element[$field])
+                        || (is_scalar($element[$field]) && preg_match('/^-?\d{1,9}$/D', (string) $element[$field])));
+                }
+                if ($kind === 'memberships') {
+                    $itemtype = $element['itemtype'] ?? null;
+                    self::assert_format(is_string($itemtype) && isset($ids[$itemtype]));
+                    self::assert_reference($element['containerstableid'] ?? null, $ids['container']);
+                    self::assert_reference($element['itemstableid'] ?? null, $ids[$itemtype]);
                     continue;
                 }
                 $type = $element['type'] ?? null;
-                $usable = $type === null || (is_string($type) && operation_type::is_element_type($type));
-                foreach ($references as $name) {
-                    $usable = $usable && (!isset($element[$name]) || is_string($element[$name]) || is_int($element[$name]));
+                self::assert_format($type === null || (is_string($type) && operation_type::is_element_type($type)));
+                if ($kind === 'relations') {
+                    self::assert_reference($element['sourceid'] ?? null, $ids['node']);
+                    self::assert_reference($element['targetid'] ?? null, $ids['node']);
                 }
-                if (!$usable) {
-                    throw new \moodle_exception('error:importformat', 'mod_vimipad');
+                $id = $element['stableid'] ?? null;
+                if ($id !== null) {
+                    // Nodes and relations share one table of ids, also in the layout.
+                    self::assert_format((is_string($id) || is_int($id)) && $id !== '');
+                    $taken = $kind === 'containers' ? $ids['container'] : $ids['node'] + $ids['relation'];
+                    self::assert_format(!isset($taken[$id]));
+                    $ids[substr($kind, 0, -1)][$id] = true;
                 }
             }
+        }
+    }
+
+    /**
+     * Refuse a reference to something the document does not have.
+     *
+     * @param mixed $id The reference.
+     * @param array $known The ids of the kind it refers to, as keys.
+     * @return void
+     * @throws \moodle_exception If there is no such element.
+     */
+    private static function assert_reference(mixed $id, array $known): void {
+        self::assert_format((is_string($id) || is_int($id)) && isset($known[$id]));
+    }
+
+    /**
+     * Refuse the document unless a condition holds.
+     *
+     * @param bool $holds The condition.
+     * @return void
+     * @throws \moodle_exception If it does not.
+     */
+    private static function assert_format(bool $holds): void {
+        if (!$holds) {
+            throw new \moodle_exception('error:importformat', 'mod_vimipad');
         }
     }
 

@@ -194,8 +194,11 @@ class operation_type {
                 if (!array_key_exists('newsource', $payload) && !array_key_exists('newtarget', $payload)) {
                     throw new \invalid_parameter_exception('relation_retarget requires newsource or newtarget');
                 }
-                self::optional_string($payload, 'newsource');
-                self::optional_string($payload, 'newtarget');
+                foreach (['newsource', 'newtarget'] as $end) {
+                    if (array_key_exists($end, $payload)) {
+                        self::require_string($payload, $end);
+                    }
+                }
                 self::assert_allowed($payload, ['stableid', 'newsource', 'newtarget']);
                 break;
             case self::CONTAINER_CREATE:
@@ -244,6 +247,28 @@ class operation_type {
     }
 
     /**
+     * A valid payload in the one form in which it is logged.
+     *
+     * Other people get the logged payload when their editor asks for changes, and the history of
+     * the map is replayed from it. So it has to say what was stored, not how it was asked for.
+     *
+     * @param array $payload The validated payload.
+     * @param string|null $stableid The id a new element got, null for any other change.
+     * @return array
+     */
+    public static function canonical_payload(array $payload, ?string $stableid): array {
+        if ($stableid !== null) {
+            $payload['stableid'] = $stableid;
+        }
+        foreach (['direction', 'sortorder'] as $number) {
+            if (array_key_exists($number, $payload)) {
+                $payload[$number] = (int) $payload[$number];
+            }
+        }
+        return $payload;
+    }
+
+    /**
      * Validate an optional node metadatajson style payload, if present.
      *
      * @param array $payload The payload.
@@ -275,7 +300,7 @@ class operation_type {
             return;
         }
         $direction = $payload['direction'];
-        if (!is_int($direction) && !(is_string($direction) && preg_match('/^-?\d+$/', $direction))) {
+        if (!is_int($direction) && !(is_string($direction) && preg_match('/^-?\d+$/D', $direction))) {
             throw new \invalid_parameter_exception('Invalid field type: direction');
         }
         if (!in_array((int) $direction, [-1, 0, 1, 2], true)) {
@@ -333,7 +358,7 @@ class operation_type {
             return;
         }
         $value = $payload['sortorder'];
-        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/', $value))) {
+        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/D', $value))) {
             throw new \invalid_parameter_exception('Invalid field type: sortorder');
         }
     }

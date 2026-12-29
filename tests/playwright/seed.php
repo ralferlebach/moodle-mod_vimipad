@@ -151,6 +151,30 @@ $gradedinfo->completiongraded = 1;
 $gradedcreated = add_moduleinfo($gradedinfo, $course);
 $gradedpath = '/mod/vimipad/view.php?id=' . $gradedcreated->coursemodule;
 
+// Two submitted maps that their authors review for each other.
+$peerinfo = clone $gradedinfo;
+$peerinfo->name = 'Peer review';
+$peerinfo->intro = 'Peer review fixture';
+$peerinfo->completion = 0;
+$peerinfo->completiongraded = 0;
+$peerinfo->peerreviewmode = 1;
+$peerinfo->peerreviewcount = 1;
+$peercreated = add_moduleinfo($peerinfo, $course);
+$peerinstance = $DB->get_record('vimipad', ['id' => $peercreated->instance], '*', MUST_EXIST);
+$peercontext = context_module::instance($peercreated->coursemodule);
+$workspaces = new \mod_vimipad\local\service\workspace_service();
+foreach ([$usera, $userb] as $author) {
+    $workspace = $workspaces->get_or_create_for_user($peerinstance, $peercontext, (int) $author->id);
+    $label = 'a<b of ' . $author->firstname . ' <img src="x" onerror="window.vimiattack = 1">';
+    (new \mod_vimipad\local\service\operation_service())
+        ->apply((int) $workspace->id, 0, 'node_create', ['type' => 'concept', 'label' => $label], (int) $author->id);
+    $workspace = $workspaces->find_for_user($peerinstance, (int) $author->id);
+    (new \mod_vimipad\local\service\snapshot_service())
+        ->create_submission($peerinstance, $workspace, $peercontext, (int) $author->id);
+}
+(new \mod_vimipad\local\service\peer_review_service())->allocate($peerinstance);
+$peerpath = '/mod/vimipad/view.php?id=' . $peercreated->coursemodule;
+
 // The site administrator, for the admin stories (AI gate, plugin overview).
 $admin = get_admin();
 $adminuser = $admin ? $admin->username : 'admin';
@@ -391,6 +415,7 @@ echo "export VIMIPAD_FLOW_PATH='{$flowpath}'\n";
 echo "export VIMIPAD_FISHBONE_PATH='{$fishpath}'\n";
 echo "export VIMIPAD_STOCKFLOW_PATH='{$stockflowpath}'\n";
 echo "export VIMIPAD_GRADED_PATH='{$gradedpath}'\n";
+echo "export VIMIPAD_PEER_PATH='{$peerpath}'\n";
 echo "export VIMIPAD_GROUP_PATH='{$grouppaths['support']}'\n";
 echo "export VIMIPAD_GROUPIMPORT_PATH='{$grouppaths['import']}'\n";
 echo "export VIMIPAD_CONSENT_PATH='{$grouppaths['consent']}'\n";
