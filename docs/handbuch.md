@@ -431,7 +431,7 @@ er einen editierbaren Textvorschlag.
 ---
 
 ## Verwandte Dokumente
-- Roadmap & Versionsplanung: [`design/roadmap.md`](design/roadmap.md)
+- Roadmap & Versionsplanung: [`roadmap.md`](roadmap.md)
 - Bewertungs-Architektur (Scorer, Verfahren): [`design/assessment_architecture.md`](design/assessment_architecture.md)
 - Öffentliche API / abgeleitete Plugins: [`design/public-api.md`](design/public-api.md)
 - Anordnen-Umbau 1.1 (rein potenzialbasiert): [`design/potential-arrange-1.1.md`](design/potential-arrange-1.1.md)

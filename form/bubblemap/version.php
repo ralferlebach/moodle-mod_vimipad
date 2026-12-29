@@ -24,12 +24,12 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version = 2026122904;
+$plugin->version = 2026122905;
 $plugin->requires = 2024100700; // Moodle 4.5.
 $plugin->component = 'vimipadform_bubblemap';
-$plugin->maturity = MATURITY_STABLE;
-$plugin->release = '1.1.1';
+$plugin->maturity = MATURITY_ALPHA;
+$plugin->release = '1.2.0-dev';
 
 $plugin->dependencies = [
-    'mod_vimipad' => 2026122904,
+    'mod_vimipad' => 2026122905,
 ];

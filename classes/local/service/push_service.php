@@ -16,6 +16,8 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
+
 /**
  * Optional real-time push via a Mercure hub.
  *
@@ -167,7 +169,7 @@ class push_service {
      */
     public static function publish_request(int $workspaceid, int $revision): array {
         $token = self::encode_jwt(
-            ['mercure' => ['publish' => [self::topic($workspaceid)]], 'exp' => time() + self::PUBLISH_TTL],
+            ['mercure' => ['publish' => [self::topic($workspaceid)]], 'exp' => clock::now() + self::PUBLISH_TTL],
             (string) get_config('mod_vimipad', 'pushjwtkey')
         );
         // Moodle 4.5 sets arg_separator.output to "&amp;", which is right for links only:
@@ -230,7 +232,7 @@ class push_service {
         if ($key === '') {
             return '';
         }
-        $now = time();
+        $now = clock::now();
         $claims += ['iat' => $now, 'exp' => $now + self::TOKEN_TTL];
         $header = ['typ' => 'JWT', 'alg' => 'HS256'];
         $segments = [

@@ -98,7 +98,7 @@ class deadlines {
             return false;
         }
         $instance = $DB->get_record('vimipad', ['id' => $cm->instance], '*', MUST_EXIST);
-        if ((int) $instance->cutoffdate > 0 && time() > (int) $instance->cutoffdate) {
+        if ((int) $instance->cutoffdate > 0 && clock::now() > (int) $instance->cutoffdate) {
             return false;
         }
         $conditions = match ((int) $instance->collaborationmode) {

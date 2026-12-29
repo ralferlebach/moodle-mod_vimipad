@@ -16,6 +16,8 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
+
 /**
  * Stores and retrieves learner journal entries for a workspace.
  *
@@ -69,7 +71,7 @@ class journal_service {
             'journalentry'
         );
 
-        $now = time();
+        $now = clock::now();
         // Private only when the author asked for it and the activity permits
         // it; otherwise the entry is visible to teachers.
         $normalised = ($private && $allowprivate)

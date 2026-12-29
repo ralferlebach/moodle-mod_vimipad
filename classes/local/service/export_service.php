@@ -16,6 +16,7 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
 use stdClass;
 
 /**
@@ -47,7 +48,7 @@ class export_service {
             'formatversion' => self::FORMAT_VERSION,
             'generator' => 'mod_vimipad',
             'activity' => $instance->name,
-            'exportedat' => time(),
+            'exportedat' => clock::now(),
             // Without the characters that Moodle takes for no text: an older map can have them, and
             // the import refuses them.
             'data' => fix_utf8($snapshotservice->build_normalized($workspace, $profile)),

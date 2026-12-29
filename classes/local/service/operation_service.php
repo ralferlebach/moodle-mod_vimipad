@@ -16,10 +16,11 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
 use mod_vimipad\local\id\stable_id;
+use mod_vimipad\local\lock\element_lock;
 use mod_vimipad\local\operation\operation_type;
 use mod_vimipad\local\policy\limits;
-use mod_vimipad\local\lock\element_lock;
 
 /**
  * Applies validated operations to a workspace and maintains the operation log.
@@ -172,7 +173,7 @@ class operation_service {
             'operationtype' => $type,
             'payloadjson' => json_encode(operation_type::canonical_payload($payload, $stableid)),
             'userid' => $userid,
-            'timecreated' => time(),
+            'timecreated' => clock::now(),
         ]);
 
         // Who has agreed to hand the map in agreed to what it was before.
@@ -182,7 +183,7 @@ class operation_service {
         $DB->update_record('vimipad_workspace', (object) [
             'id' => $workspaceid,
             'currentrevision' => $newrevision,
-            'timemodified' => time(),
+            'timemodified' => clock::now(),
         ]);
 
         return ['revision' => $newrevision, 'stableid' => $stableid];
@@ -228,7 +229,7 @@ class operation_service {
     private function mutate(int $workspaceid, string $type, array $payload, int $userid): ?string {
         global $DB;
 
-        $now = time();
+        $now = clock::now();
         $this->enforce_limits($workspaceid, $type, $payload);
 
         switch ($type) {

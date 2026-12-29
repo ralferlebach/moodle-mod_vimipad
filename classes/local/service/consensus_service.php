@@ -17,6 +17,7 @@
 namespace mod_vimipad\local\service;
 
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
 use mod_vimipad\local\lock\workspace_writelock;
 use stdClass;
 
@@ -369,7 +370,7 @@ class consensus_service {
         $mine = ['workspaceid' => (int) $fresh->id, 'userid' => $userid];
         $first = !$DB->record_exists('vimipad_submissionintent', ['workspaceid' => (int) $fresh->id]);
         if (!$DB->record_exists('vimipad_submissionintent', $mine)) {
-            $DB->insert_record('vimipad_submissionintent', (object) ($mine + ['timecreated' => time()]));
+            $DB->insert_record('vimipad_submissionintent', (object) ($mine + ['timecreated' => clock::now()]));
         }
 
         $required = $snapshotservice->consensus_required_userids($fresh, $context);

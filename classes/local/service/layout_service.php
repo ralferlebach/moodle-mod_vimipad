@@ -17,6 +17,7 @@
 namespace mod_vimipad\local\service;
 
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
 use mod_vimipad\local\lock\workspace_writelock;
 
 /**
@@ -233,7 +234,7 @@ class layout_service {
     ): void {
         global $DB;
 
-        $now = time();
+        $now = clock::now();
         $existing = $DB->get_record(
             'vimipad_layout',
             ['workspaceid' => $workspaceid, 'profile' => $profile]
@@ -336,7 +337,7 @@ class layout_service {
             'revision' => $revision,
             'layoutjson' => $layoutjson,
             'modifiedby' => $userid,
-            'timecreated' => time(),
+            'timecreated' => clock::now(),
         ]);
 
         // Cap the history: prune the oldest rows beyond the budget.

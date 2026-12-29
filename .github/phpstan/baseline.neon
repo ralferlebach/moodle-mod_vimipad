@@ -100,13 +100,7 @@ parameters:
 			message: '#^Parameter \#6 \$feedbackformat of method mod_vimipad\\local\\service\\grading_service\:\:save_grade\(\) expects int, string given\.$#'
 			identifier: argument.type
 			count: 2
-			path: ../../classes/local/output/grading_panel.php
-
-		-
-			message: '#^Variable \$authorids in empty\(\) always exists and is not falsy\.$#'
-			identifier: empty.variable
-			count: 1
-			path: ../../classes/local/output/grading_panel.php
+			path: ../../classes/local/page/grading_actions.php
 
 		-
 			message: '#^Call to function method_exists\(\) with ''\\\\core_ai\\\\manager'' and ''get_user_policy…'' will always evaluate to true\.$#'
@@ -166,7 +160,7 @@ parameters:
 			message: '#^Parameter \#2 \$format of function format_text expects int, string given\.$#'
 			identifier: argument.type
 			count: 1
-			path: ../../classes/local/page/view_page.php
+			path: ../../classes/local/output/journal_panel.php
 
 		-
 			message: '#^Parameter \#3 \$nothing of class core\\output\\url_select constructor expects array, null given\.$#'

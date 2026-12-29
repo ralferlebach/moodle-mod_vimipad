@@ -4,9 +4,31 @@
 > (`$plugin->release` / `$plugin->version`). Some early Session-002 entries below
 > used an exploratory 0.5.0–0.9.1 numbering that was later reset to the 0.2.x
 > line; those entries are kept for historical reference only. The current
-> release line is **1.1.1**.
+> release line is **1.2.0**.
 
 
+
+## 1.2.0-dev, build 2026122905
+
+Work on the code itself. Nothing looks or works differently. A state for development, not for real use.
+
+### Changed
+- The pages for submissions and for grading, and the canvas of the editor, are made of smaller parts. (#30)
+- The time comes from the clock of Moodle everywhere. Tests can stop it. (#30)
+
+### Documentation
+- GOVERNANCE.md says who decides, who has which role and who has access. CODE_OF_CONDUCT.md says how
+  people treat each other here. (#32)
+- Commits have to be signed off, see CONTRIBUTING.md. It also says how dependencies are chosen. (#32)
+- docs/ has an index and only documents for people who use the plugin or build on it: new are
+  architecture.md, security.md and roadmap.md. Working papers have moved out of the repository. (#30, #32)
+- docs/design/public-api.md says what the field `content` of a concept is for and that it stays. (#30)
+- docs/architecture.md explains the mail to the administrator after the installation. It stays. (#30)
+- The README has a quick start and says how to verify a download.
+
+### Build and tests
+- A release is signed: a statement by Sigstore says from which commit and by which workflow the ZIP was
+  built. (#32)
 
 ## 1.1.1, build 2026122904
 

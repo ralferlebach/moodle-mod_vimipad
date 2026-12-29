@@ -3,8 +3,7 @@
 Dieses Dokument hält den Stand der Barrierefreiheit von `mod_vimipad` fest:
 umgesetzte Maßnahmen, die herangezogenen Richtlinien und Gestaltungsprinzipien
 sowie offene Punkte, die sich (noch) nicht rein technisch adressieren lassen.
-Barrierefreiheit ist ein Querschnittsthema (siehe `roadmap.md`); Schwerpunkt in
-0.3.x, aber bei jedem Feature mitzudenken.
+Barrierefreiheit ist ein Querschnittsthema und bei jeder Funktion mitzudenken.
 
 ## Leitprinzip
 

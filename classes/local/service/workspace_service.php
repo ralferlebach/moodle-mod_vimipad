@@ -18,6 +18,7 @@ namespace mod_vimipad\local\service;
 
 use context_module;
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
 use stdClass;
 
 /**
@@ -306,7 +307,7 @@ class workspace_service {
                 'id' => $workspaceid,
                 'locked' => 0,
                 'submittedsnapshotid' => null,
-                'timemodified' => time(),
+                'timemodified' => clock::now(),
             ]);
             // Lifecycle contract: reopening withdraws the submitted state of
             // not-yet-graded snapshots (submitted / in review), so completion
@@ -351,7 +352,7 @@ class workspace_service {
     private function create(int $vimipadid, ?int $userid, ?int $groupid): stdClass {
         global $DB;
 
-        $now = time();
+        $now = clock::now();
         $record = (object) [
             'vimipadid' => $vimipadid,
             'userid' => $userid,

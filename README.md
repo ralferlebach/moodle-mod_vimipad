@@ -76,6 +76,28 @@ Install the plugin like any other plugin to folder
 
 See http://docs.moodle.org/en/Installing_plugins for details on installing Moodle plugins
 
+Verifying a download
+--------------------
+
+Next to the ZIP every release has its SHA-256 checksum and, from 1.2.0 on, a signed statement about which commit
+and which workflow it was built from. GitHub signs it by means of Sigstore, so there is no key to download. With the
+command line tool of GitHub:
+
+`gh attestation verify moodle-mod_vimipad-<version>.zip --repo ralferlebach/moodle-mod_vimipad`
+
+The command fails if the file was changed or was not built by the pipeline of this repository. Without
+the tool, `sha256sum -c moodle-mod_vimipad-<version>.zip.sha256` tells whether the file has arrived complete.
+
+
+
+Quick start
+-----------
+
+1. Turn on editing in a course and add the activity "ViMi Pad". Give it a name, leave everything else as it is and save.
+2. Open it. Type a word under "Add concept" and press Add. Do that twice.
+3. Drag from the dot at the edge of one concept to the other, or choose both under "Add relation" and type how they belong together.
+4. Learners hand in their map in the tab "Journal & submission". You find it in the tab "Grading".
+
 
 Usage & Settings
 ----------------

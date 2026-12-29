@@ -328,8 +328,7 @@ node build.mjs                       # esbuild -> js/build/vimipad-editor.js
 > `./node_modules/.bin/tsc`. Das `makefile` handhabt das bereits korrekt.
 
 Mount-Pfad end-to-end via jsdom testen (Muster; simuliert Moodle-Seite):
-siehe `docs/sessions/` (jsdom-Skript, das den Bundle ausführt, `M.cfg` stubt,
-fetch faked und prüft, dass der Editor montiert und Strings auflöst).
+siehe `js/tests/embed_mount.test.ts` und `js/tests/page_modules.test.ts`.
 
 ---
 

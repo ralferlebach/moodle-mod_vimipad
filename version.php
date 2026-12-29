@@ -24,11 +24,11 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version = 2026122904;
+$plugin->version = 2026122905;
 $plugin->requires = 2024100700; // Moodle 4.5.
 $plugin->supported = [405, 503];
 $plugin->component = 'mod_vimipad';
-$plugin->maturity = MATURITY_STABLE;
-$plugin->release = '1.1.1';
+$plugin->maturity = MATURITY_ALPHA;
+$plugin->release = '1.2.0-dev';
 
 $plugin->dependencies = [];

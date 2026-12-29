@@ -16,6 +16,7 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\local\output\advanced_grading;
 use mod_vimipad\local\output\grading_panel;
 use mod_vimipad\local\service\workspace_service;
 
@@ -26,6 +27,11 @@ use mod_vimipad\local\service\workspace_service;
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\output\grading_panel
+ * @covers     \mod_vimipad\local\output\advanced_grading
+ * @covers     \mod_vimipad\local\output\journal_panel
+ * @covers     \mod_vimipad\local\output\result_panel
+ * @covers     \mod_vimipad\local\page\grading_actions
+ * @covers     \mod_vimipad\local\service\annotation_service
  * @covers     \mod_vimipad\local\policy\request_policy
  * @covers     \mod_vimipad\form\grade_form
  * @covers     \mod_vimipad\local\service\ai_feedback_service
@@ -56,12 +62,12 @@ final class grading_panel_test extends \advanced_testcase {
     }
 
     /**
-     * Begin a new request: the panel keeps the advanced grading form of one in the class.
+     * Begin a new request: the advanced grading form of one is kept in its class.
      */
     private static function forget_form(): void {
         [$_GET, $_POST] = [[], []];
-        foreach (['advancedform', 'advancedcached'] as $name) {
-            $property = new \ReflectionProperty(grading_panel::class, $name);
+        foreach (['form', 'resolved'] as $name) {
+            $property = new \ReflectionProperty(advanced_grading::class, $name);
             $property->setValue(null, null);
         }
     }

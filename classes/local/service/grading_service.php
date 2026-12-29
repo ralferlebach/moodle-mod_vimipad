@@ -16,6 +16,7 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
 use mod_vimipad\local\submission_cohort;
 use stdClass;
 
@@ -83,7 +84,7 @@ class grading_service {
             (string) $DB->get_field('vimipad_snapshot', 'cohortjson', ['id' => $snapshotid])
         );
         $recipients = $this->existing_users($cohort ?? $this->resolve_recipients($workspace, $context));
-        $now = time();
+        $now = clock::now();
 
         // Load existing plugin-grades for all recipients once, instead of a
         // get_record() per recipient, which would scale with the cohort. Wrap the plugin-table
@@ -257,5 +258,25 @@ class grading_service {
             'snapshotworkspaceid' => $snapshotworkspaceid,
             'dategraded' => (int) $row->timemodified,
         ];
+    }
+
+    /**
+     * Keep a submission as the reference solution of the activity, or none.
+     *
+     * The map is copied. So the solution outlives the submission: a backup without the data of
+     * learners has it, and so does the activity after its author was deleted.
+     *
+     * @param int $vimipadid The activity.
+     * @param stdClass|null $snapshot The submission, or null for no reference solution.
+     * @return void
+     */
+    public function set_reference(int $vimipadid, ?stdClass $snapshot): void {
+        global $DB;
+
+        $DB->update_record('vimipad', (object) [
+            'id' => $vimipadid,
+            'referencesnapshotid' => $snapshot === null ? null : (int) $snapshot->id,
+            'referencemapjson' => $snapshot?->snapshotjson,
+        ]);
     }
 }

@@ -16,8 +16,9 @@
 
 namespace mod_vimipad\local\service;
 
-use mod_vimipad\local\snapshot_phase;
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
+use mod_vimipad\local\snapshot_phase;
 use stdClass;
 
 /**
@@ -129,7 +130,7 @@ class snapshot_service {
             'memberships' => $memberships,
             'layout' => is_array($layoutdata) ? $layoutdata : null,
             'metadata' => [
-                'takenat' => time(),
+                'takenat' => clock::now(),
             ],
         ];
     }
@@ -236,7 +237,7 @@ class snapshot_service {
      * @throws \moodle_exception After the cut-off date, or if the map is of another kind than the activity uses.
      */
     private static function require_open(stdClass $instance, stdClass $workspace): void {
-        if ((int) $instance->cutoffdate > 0 && time() > (int) $instance->cutoffdate) {
+        if ((int) $instance->cutoffdate > 0 && clock::now() > (int) $instance->cutoffdate) {
             throw new \moodle_exception('error:submissionclosed', 'mod_vimipad');
         }
         if (!access::is_current($instance, $workspace)) {
@@ -301,7 +302,7 @@ class snapshot_service {
             'submittedby' => $userid,
             'status' => self::STATUS_SUBMITTED,
             'cohortjson' => json_encode(array_values($cohort)),
-            'timecreated' => time(),
+            'timecreated' => clock::now(),
         ];
         $snapshot->id = $DB->insert_record('vimipad_snapshot', $snapshot);
 
@@ -309,7 +310,7 @@ class snapshot_service {
             'id' => (int) $fresh->id,
             'submittedsnapshotid' => $snapshot->id,
             'locked' => 1,
-            'timemodified' => time(),
+            'timemodified' => clock::now(),
         ]);
 
         // The consensus is consumed once the snapshot exists.

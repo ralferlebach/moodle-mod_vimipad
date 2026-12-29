@@ -16,9 +16,10 @@
 
 namespace mod_vimipad\local\service;
 
-use stdClass;
 use mod_vimipad\api\score;
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
+use stdClass;
 
 /**
  * Peer review: allocating submissions to reviewers, collecting and aggregating reviews.
@@ -79,7 +80,7 @@ class peer_review_service {
         }
 
         $created = 0;
-        $now = time();
+        $now = clock::now();
         $groups = $this->groups_of($instance, $reviewers);
         $this->take_back($instance);
 
@@ -285,7 +286,7 @@ class peer_review_service {
         $review->reviewcomment = $comment;
         $review->commentformat = FORMAT_PLAIN;
         $review->status = self::STATUS_SUBMITTED;
-        $review->timemodified = time();
+        $review->timemodified = clock::now();
         $DB->update_record('vimipad_peerreview', $review);
     }
 

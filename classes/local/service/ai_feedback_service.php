@@ -19,6 +19,7 @@ namespace mod_vimipad\local\service;
 use context;
 use context_module;
 use mod_vimipad\local\assess\prompt;
+use mod_vimipad\local\clock;
 use mod_vimipad\local\policy\limits;
 use stdClass;
 
@@ -247,7 +248,7 @@ class ai_feedback_service {
         global $DB;
 
         $storeprompts = get_config('mod_vimipad', 'storeprompts') === '1';
-        $now = time();
+        $now = clock::now();
 
         // Defensive bounds at the storage boundary, so a direct caller cannot
         // exceed the column sizes or bloat the row (generate_text already caps
@@ -347,7 +348,7 @@ class ai_feedback_service {
             'id' => $record->id,
             'acceptedtext' => $acceptedtext,
             'acceptedformat' => FORMAT_PLAIN,
-            'timemodified' => time(),
+            'timemodified' => clock::now(),
         ]);
     }
 

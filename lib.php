@@ -85,7 +85,7 @@ function vimipad_prepare_scorer_fields(stdClass $data): void {
 function vimipad_add_instance(stdClass $data, ?mod_vimipad_mod_form $mform = null): int {
     global $DB;
 
-    $data->timecreated = time();
+    $data->timecreated = \mod_vimipad\local\clock::now();
     $data->timemodified = $data->timecreated;
     vimipad_prepare_completion_fields($data);
     vimipad_prepare_scorer_fields($data);
@@ -113,7 +113,7 @@ function vimipad_update_instance(stdClass $data, ?mod_vimipad_mod_form $mform = 
     global $DB;
 
     $data->id = $data->instance;
-    $data->timemodified = time();
+    $data->timemodified = \mod_vimipad\local\clock::now();
     vimipad_prepare_completion_fields($data);
     vimipad_prepare_scorer_fields($data);
     \mod_vimipad\local\activity_settings::clean($data);

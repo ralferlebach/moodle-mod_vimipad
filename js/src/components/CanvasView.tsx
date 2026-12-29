@@ -37,28 +37,29 @@ import {CANVAS_HEIGHT, CANVAS_WIDTH, clampToCanvas} from '../graph/autolayout';
 import {EditorState} from '../store/reducer';
 import {LayoutMap, Point, Size, SizeMap, FormConfig, VimiNode} from '../types';
 import {NodeShape} from '../canvas/shape_catalog';
-import {relationTypeStyle} from '../relation_types';
 import {formClampShape, formLine, formShared, LineStyle} from '../canvas/form_config';
-import {edgePointForShape, orthogonalRoute, orthogonalSides} from '../canvas/node_geometry';
 import {fishboneRouting} from '../canvas/fishbone_geometry';
 import {fishboneTopology} from '../graph/fishbone_topology';
 import {
-    clampSize, clampView, nodeHeight, nodeWidth, profileLine, relLinePath, treeBusPath,
+    clampSize, clampView, nodeHeight, nodeWidth, profileLine,
 } from '../canvas/node_geometry';
 import {labelBox, shapeElement} from '../canvas/shapes';
-import {useDismiss} from '../hooks/use_dismiss';
+import {useFullview} from '../hooks/use_fullview';
 import {parseNodeStyle} from '../canvas/node_style';
 import {BoxCorner, boxFromDrag, ContainerBox, isDrawable, moveBox, parseGeometry, resizeBoxCorner, serializeGeometry} from '../canvas/container_geometry';
 import {isLocked, readGroupLocks, writeGroupLocks, LockGroup, isGroupLocked} from '../canvas/element_lock';
 import {screenToViewBox} from '../canvas/viewport';
 import {computeContentBounds} from '../canvas/svg_export';
 import {editableToText} from '../canvas/editable_text';
-import {freeConnectorPath, labelPoint, offsetAnchors, siblingOffsets} from '../canvas/connection_geometry';
+import {slotsAlongEdges, slotsOfSiblings} from '../canvas/connection_route';
 import {NodeFormatToolbar} from './NodeFormatToolbar';
 import {RelationMenu} from './RelationMenu';
+import {CanvasConnections} from './CanvasConnections';
+import {CanvasContainers} from './CanvasContainers';
+import {CanvasToolbars} from './CanvasToolbars';
 import {MenuOverlay} from './MenuOverlay';
 import {TextEditMenu} from './TextEditMenu';
-import {FA, Icon, SvgLockBadge} from '../canvas/icons';
+import {SvgLockBadge} from '../canvas/icons';
 import {
     deletableTarget,
     initialInteraction,
@@ -151,16 +152,6 @@ const HANDLE = 9;
 /** Finger-friendly hit area around each corner handle (touch targets). */
 const HANDLE_HIT = 26;
 // Pan/zoom viewport limits: view width can shrink to a 4x zoom-in, grow to full canvas.
-/**
- * Straight run at each connector end, in canvas units. Covers the arrow marker
- * (markerWidth 7 scaled by the stroke width) so the head sits on a straight
- * piece and therefore points the way the connection really goes.
- */
-const ARROW_STUB = 12;
-
-/** Perpendicular spacing between parallel connections of the same node pair. */
-const SIBLING_SPACING = 16;
-
 const MIN_VIEW_W = CANVAS_WIDTH * 0.25;
 const MAX_VIEW_W = CANVAS_WIDTH;
 const VIEW_ASPECT = CANVAS_HEIGHT / CANVAS_WIDTH;
@@ -248,60 +239,9 @@ export function CanvasView(props: Props): React.ReactElement {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [disabled, state.nodes, state.containers, layout, sizes]);
 
-    // Full-page canvas view. Native Fullscreen API is used when available (robust
-    // against ancestors with transform/overflow that break position:fixed); a
-    // fixed-overlay fallback covers the rare case where it is unavailable.
     const wrapRef = useRef<HTMLDivElement>(null);
-    const [nativeFs, setNativeFs] = useState(false);
-    const [fallbackFs, setFallbackFs] = useState(false);
-    const expanded = nativeFs || fallbackFs;
+    const {expanded, fallback: fallbackFs, toggle: toggleFullview} = useFullview(wrapRef);
 
-    // Export dropdown (controlled; robust across browsers, unlike <details>).
-    const [exportOpen, setExportOpen] = useState(false);
-    const exportRef = useRef<HTMLDivElement>(null);
-    const closeExport = useCallback(() => setExportOpen(false), []);
-    useDismiss(exportRef, exportOpen, closeExport);
-
-    useEffect(() => {
-        const onChange = (): void => setNativeFs(Boolean(document.fullscreenElement));
-        document.addEventListener('fullscreenchange', onChange);
-        return () => document.removeEventListener('fullscreenchange', onChange);
-    }, []);
-
-    const toggleFullview = useCallback(async () => {
-        if (document.fullscreenElement) {
-            await document.exitFullscreen();
-            return;
-        }
-        if (fallbackFs) {
-            setFallbackFs(false);
-            return;
-        }
-        const el = wrapRef.current;
-        if (el && el.requestFullscreen) {
-            try {
-                await el.requestFullscreen();
-                return;
-            } catch (e) {
-                // Native request refused; use the CSS overlay fallback instead.
-            }
-        }
-        setFallbackFs(true);
-    }, [fallbackFs]);
-
-    // Escape leaves the fallback overlay (native fullscreen handles Escape itself).
-    useEffect(() => {
-        if (!fallbackFs) {
-            return undefined;
-        }
-        const onKey = (event: KeyboardEvent): void => {
-            if (event.key === 'Escape') {
-                setFallbackFs(false);
-            }
-        };
-        document.addEventListener('keydown', onKey);
-        return () => document.removeEventListener('keydown', onKey);
-    }, [fallbackFs]);
     // Active pointers on the background, for one-finger pan and two-finger pinch.
     const pointers = useRef<Map<number, {x: number; y: number}>>(new Map());
     const panStart = useRef<{cx: number; cy: number; vx: number; vy: number} | null>(null);
@@ -454,38 +394,13 @@ export function CanvasView(props: Props): React.ReactElement {
         return screenToViewBox({x: clientX, y: clientY}, rect, viewRef.current);
     }, []);
 
-    // Connectors that meet the same side of the same node would all attach at
-    // its midpoint, so two relations joining different pairs still run on top of
-    // each other. Spread every endpoint along the edge it uses. Only right-angled
-    // routing needs this; the other styles fan out from the centre already.
-    const edgeSlots = useMemo(() => {
-        const slots = new Map<string, number>();
-        if (relLine !== 'orthogonal') {
-            return slots;
-        }
-        const groups = new Map<string, string[]>();
-        for (const rel of state.relations) {
-            const fromC = positionOf(rel.sourceid);
-            const toC = positionOf(rel.targetid);
-            const sides = orthogonalSides(fromC, toC);
-            for (const [end, side, nodeid] of [
-                ['s', sides.from, rel.sourceid] as const,
-                ['t', sides.to, rel.targetid] as const,
-            ]) {
-                const key = `${nodeid}\u0000${side}`;
-                const list = groups.get(key) ?? [];
-                list.push(`${rel.stableid}\u0000${end}`);
-                groups.set(key, list);
-            }
-        }
-        groups.forEach(ends => {
-            // Keep the order stable so the layout does not jitter between renders.
-            const sorted = [...ends].sort();
-            const offsets = siblingOffsets(sorted.length, SIBLING_SPACING);
-            sorted.forEach((id, i) => slots.set(id, offsets[i] ?? 0));
-        });
-        return slots;
-    }, [relLine, state.relations, positionOf]);
+    // Only right-angled connectors need a place of their own along an edge. The other styles
+    // fan out from the centre already.
+    const edgeSlots = useMemo(
+        () => relLine === 'orthogonal' ? slotsAlongEdges(state.relations, positionOf) : new Map<string, number>(),
+        [relLine, state.relations, positionOf]
+    );
+    const siblingSlots = useMemo(() => slotsOfSiblings(state.relations), [state.relations]);
 
     // A fishbone is routed rather than drawn edge by edge: every main category
     // meets one shared backbone at its own station. Resolving this once per
@@ -519,21 +434,6 @@ export function CanvasView(props: Props): React.ReactElement {
         }
         return route.points[route.points.length - 1];
     }, [fishbone]);
-
-    // Relations sharing a node pair are drawn as parallel lines rather than on
-    // top of each other; this maps each relation to its slot in its group.
-    const siblingSlots = useMemo(() => {
-        const groups = new Map<string, string[]>();
-        for (const rel of state.relations) {
-            const key = [rel.sourceid, rel.targetid].slice().sort().join('|');
-            const list = groups.get(key) ?? [];
-            list.push(rel.stableid);
-            groups.set(key, list);
-        }
-        const slots = new Map<string, {index: number; count: number}>();
-        groups.forEach(ids => ids.forEach((id, index) => slots.set(id, {index, count: ids.length})));
-        return slots;
-    }, [state.relations]);
 
     // Container drawing (isolated from the node/connect pointer state machine:
     // a dedicated overlay captures these events only while the tool is active).
@@ -1029,116 +929,26 @@ export function CanvasView(props: Props): React.ReactElement {
             ref={wrapRef}
             className={`vimipad-canvas-wrap${fallbackFs ? ' vimipad-canvas-wrap--expanded' : ''}`}
         >
-            <div className="vimipad-canvas-actions" role="toolbar" aria-label={t('editor:actions')}>
-                <button
-                    type="button"
-                    className="btn btn-light vimipad-canvas-action"
-                    onClick={() => onUndo?.()}
-                    disabled={disabled || !canUndo}
-                    title={t('editor:undo')}
-                    aria-label={t('editor:undo')}
-                >
-                    <Icon name={FA.undo} />
-                </button>
-                <button
-                    type="button"
-                    className="btn btn-light vimipad-canvas-action"
-                    onClick={() => onRedo?.()}
-                    disabled={disabled || !canRedo}
-                    title={t('editor:redo')}
-                    aria-label={t('editor:redo')}
-                >
-                    <Icon name={FA.redo} />
-                </button>
-                <button
-                    type="button"
-                    className="btn btn-light vimipad-canvas-action"
-                    onClick={() => onReArrange?.()}
-                    disabled={disabled || arrangeBusy}
-                    title={t('editor:rearrange')}
-                    aria-label={t('editor:rearrange')}
-                >
-                    <Icon name={FA.reArrange} />
-                </button>
-                {props.canManage && props.onToggleDrawContainer && (
-                    <button
-                        type="button"
-                        className={`btn btn-light vimipad-canvas-action${props.drawingContainer ? ' active' : ''}`}
-                        onClick={() => props.onToggleDrawContainer?.()}
-                        disabled={disabled}
-                        aria-pressed={props.drawingContainer === true}
-                        title={props.drawingContainer ? t('editor:drawcontainerdone') : t('editor:drawcontainer')}
-                        aria-label={props.drawingContainer ? t('editor:drawcontainerdone') : t('editor:drawcontainer')}
-                    >
-                        <Icon name={FA.container} />
-                    </button>
-                )}
-                {!expanded && !props.embedded && (
-                    <div className="vimipad-export" ref={exportRef}>
-                        <button
-                            type="button"
-                            className="btn btn-light vimipad-canvas-action"
-                            onClick={() => setExportOpen((o) => !o)}
-                            aria-haspopup="menu"
-                            aria-expanded={exportOpen}
-                            title={t('editor:export')}
-                            aria-label={t('editor:export')}
-                        >
-                            <Icon name={FA.export} />
-                        </button>
-                        {exportOpen && (
-                            <div className="vimipad-export-menu" role="menu">
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="vimipad-export-item"
-                                    onClick={() => { onExportSvg?.(); setExportOpen(false); }}
-                                >SVG</button>
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="vimipad-export-item"
-                                    onClick={() => { onExportPng?.(); setExportOpen(false); }}
-                                >PNG</button>
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="vimipad-export-item"
-                                    onClick={() => { onExportPdf?.(); setExportOpen(false); }}
-                                >PDF</button>
-                            </div>
-                        )}
-                    </div>
-                )}
-            </div>
-            <div
-                className="vimipad-canvas-actions vimipad-canvas-actions--right"
-                role="toolbar"
-                aria-label={t('editor:actions')}
-            >
-                {props.canLock && props.onToggleLockMode && (
-                    <button
-                        type="button"
-                        className={`btn btn-light vimipad-canvas-action${props.lockMode ? ' active' : ''}`}
-                        onClick={() => props.onToggleLockMode?.()}
-                        aria-pressed={props.lockMode === true}
-                        title={t('editor:lockmode')}
-                        aria-label={t('editor:lockmode')}
-                    >
-                        <Icon name={props.lockMode ? FA.lock : FA.unlock} />
-                    </button>
-                )}
-                <button
-                    type="button"
-                    className="btn btn-light vimipad-canvas-fullview vimipad-canvas-action"
-                    onClick={() => { void toggleFullview(); }}
-                    title={expanded ? t('editor:normalview') : t('editor:fullview')}
-                    aria-label={expanded ? t('editor:normalview') : t('editor:fullview')}
-                    aria-pressed={expanded}
-                >
-                    <Icon name={expanded ? FA.compress : FA.expand} />
-                </button>
-            </div>
+            <CanvasToolbars
+                disabled={disabled}
+                t={t}
+                onUndo={onUndo}
+                onRedo={onRedo}
+                canUndo={canUndo}
+                canRedo={canRedo}
+                onReArrange={onReArrange}
+                arrangeBusy={arrangeBusy}
+                onToggleDrawContainer={props.canManage ? props.onToggleDrawContainer : undefined}
+                drawingContainer={props.drawingContainer}
+                embedded={props.embedded}
+                onExportSvg={onExportSvg}
+                onExportPng={onExportPng}
+                onExportPdf={onExportPdf}
+                onToggleLockMode={props.canLock ? props.onToggleLockMode : undefined}
+                lockMode={props.lockMode}
+                expanded={expanded}
+                onToggleFullview={toggleFullview}
+            />
             <svg
                 ref={svgRef}
                 className="vimipad-canvas border rounded"
@@ -1183,153 +993,24 @@ export function CanvasView(props: Props): React.ReactElement {
             />
 
             {/* Container layer (behind the graph): author/teacher background boxes. */}
-            {(state.containers ?? []).map(container => {
-                const stored = parseGeometry(container.geometryjson);
-                if (!stored) {
-                    return null;
-                }
-                const box = (containerDrag?.stableid === container.stableid && containerPreview)
-                    ? containerPreview
-                    : stored;
-                const titleH = 24;
-                const renaming = renamingContainer === container.stableid;
-                // A locked container is only editable by an author/manager.
-                const editable = !disabled && (state.canmanage === true || !isLocked(container.metadatajson));
-                // T4: containers carry the same style model as nodes (shape, fill,
-                // text) in their metadatajson. With no style set they keep the
-                // default dashed look; otherwise they render like a shaped node.
-                const cstyle = parseNodeStyle(container.metadatajson);
-                const cselected = isSelected(interaction, 'container', container.stableid);
-                const hasShape = cstyle.shape !== undefined && cstyle.shape !== null;
-                const bodyFill = cstyle.fill ?? 'rgba(120, 144, 156, 0.08)';
-                const bodyStroke = cselected ? selColor : 'rgba(84, 110, 122, 0.55)';
-                const labelColor = cstyle.text?.color ?? 'rgba(55, 71, 79, 0.95)';
-                return (
-                    <g key={`container-${container.stableid}`} className="vimipad-canvas-container">
-                        {/* Body: non-interactive so nodes underneath stay clickable. */}
-                        {hasShape ? (
-                            <g transform={`translate(${box.x + box.w / 2}, ${box.y + box.h / 2})`} pointerEvents="none">
-                                {shapeElement(cstyle.shape ?? 'roundrect', box.w, box.h, {
-                                    fill: bodyFill,
-                                    stroke: bodyStroke,
-                                    strokeWidth: cselected ? 2 : 1,
-                                })}
-                            </g>
-                        ) : (
-                            <rect
-                                x={box.x}
-                                y={box.y}
-                                width={box.w}
-                                height={box.h}
-                                rx={8}
-                                fill={bodyFill}
-                                stroke={bodyStroke}
-                                strokeDasharray="6 4"
-                                strokeWidth={cselected ? 2 : 1}
-                                pointerEvents="none"
-                            />
-                        )}
-                        {/* Title bar: move handle, select and rename target. It
-                            stays interactive (transparent) even with no label, so
-                            an unlabelled container is still selectable/movable; the
-                            grey fill is only shown when it carries a label or is
-                            active, so an empty container shows no grey strip (R9). */}
-                        <rect
-                            className="vimipad-container-title"
-                            x={box.x}
-                            y={box.y}
-                            width={box.w}
-                            height={titleH}
-                            rx={8}
-                            fill={((container.label ?? '').trim() !== '' || cselected || renaming)
-                                ? 'rgba(84, 110, 122, 0.14)' : 'transparent'}
-                            style={{cursor: editable ? 'move' : 'default', touchAction: 'none'}}
-                            onPointerDown={editable
-                                ? (e => {
-                                    dispatchInteraction({
-                                        kind: 'select', target: {kind: 'container', id: container.stableid},
-                                    });
-                                    beginContainerDrag(e, 'move', container.stableid, stored);
-                                })
-                                : undefined}
-                            onPointerMove={onContainerDragMove}
-                            onPointerUp={onContainerDragUp}
-                            onDoubleClick={editable
-                                ? (() => startRenameContainer(container.stableid, container.label))
-                                : undefined}
-                        />
-                        {renaming ? (
-                            <foreignObject
-                                x={box.x + 4}
-                                y={box.y + 2}
-                                width={Math.max(40, box.w - 30)}
-                                height={titleH - 2}
-                            >
-                                <input
-                                    className="form-control form-control-sm vimipad-container-rename"
-                                    autoFocus
-                                    value={containerName}
-                                    onChange={e => setContainerName(e.target.value)}
-                                    onBlur={() => commitRenameContainer(container.stableid)}
-                                    onKeyDown={e => {
-                                        // Keep the keys of the text field away from the canvas,
-                                        // which would take Backspace for "delete the selection".
-                                        e.stopPropagation();
-                                        if (e.key === 'Enter') {
-                                            commitRenameContainer(container.stableid);
-                                        }
-                                        if (e.key === 'Escape') {
-                                            setRenamingContainer(null);
-                                        }
-                                    }}
-                                    onPointerDown={e => e.stopPropagation()}
-                                />
-                            </foreignObject>
-                        ) : (
-                            <text
-                                x={box.x + 10}
-                                y={box.y + 17}
-                                className="vimipad-container-label"
-                                style={{
-                                    fontSize: 13,
-                                    fill: labelColor,
-                                    fontWeight: cstyle.text?.bold ? 700 : undefined,
-                                    fontStyle: cstyle.text?.italic ? 'italic' : undefined,
-                                }}
-                                pointerEvents="none"
-                            >
-                                {container.label}
-                            </text>
-                        )}
-                        {/* Delete lives in the container's format menu (the
-                          * trash-can button); the title-bar × was redundant. */}
-                        {editable && !renaming && props.onUpdateContainer && ([
-                            {c: 'nw' as BoxCorner, x: box.x, y: box.y, cursor: 'nwse-resize'},
-                            {c: 'ne' as BoxCorner, x: box.x + box.w, y: box.y, cursor: 'nesw-resize'},
-                            {c: 'sw' as BoxCorner, x: box.x, y: box.y + box.h, cursor: 'nesw-resize'},
-                            {c: 'se' as BoxCorner, x: box.x + box.w, y: box.y + box.h, cursor: 'nwse-resize'},
-                        ].map(h => (
-                            <rect
-                                key={`cresize-${container.stableid}-${h.c}`}
-                                className="vimipad-container-resize"
-                                x={h.x - 6}
-                                y={h.y - 6}
-                                width={12}
-                                height={12}
-                                rx={2}
-                                fill="rgba(84, 110, 122, 0.5)"
-                                style={{cursor: h.cursor, touchAction: 'none'}}
-                                onPointerDown={e => beginContainerDrag(e, 'resize', container.stableid, stored, h.c)}
-                                onPointerMove={onContainerDragMove}
-                                onPointerUp={onContainerDragUp}
-                            />
-                        )))}
-                        {/* The container's format menu is rendered in the top
-                          * menu overlay (Layer 4), not here in the bottom
-                          * container layer, so nodes cannot occlude it. */}
-                    </g>
-                );
-            })}
+            <CanvasContainers
+                state={state}
+                interaction={interaction}
+                disabled={disabled}
+                preview={containerDrag && containerPreview
+                    ? {stableid: containerDrag.stableid, box: containerPreview} : null}
+                renaming={renamingContainer}
+                name={containerName}
+                onName={setContainerName}
+                onCommitName={commitRenameContainer}
+                onCancelName={() => setRenamingContainer(null)}
+                onStartRename={startRenameContainer}
+                onSelect={stableid => dispatchInteraction({kind: 'select', target: {kind: 'container', id: stableid}})}
+                onDragStart={beginContainerDrag}
+                onDragMove={onContainerDragMove}
+                onDragEnd={onContainerDragUp}
+                resizable={props.onUpdateContainer !== undefined}
+            />
 
             {/* The shared Ishikawa backbone, drawn once. Drawing it per category
               * relation would overpaint the same segment and give several
@@ -1348,198 +1029,19 @@ export function CanvasView(props: Props): React.ReactElement {
                 />
             )}
 
-            {/* Layer 1 (bottom): connector lines and their hit targets. */}
-            {state.relations.map(rel => {
-                const srcNode = state.nodes.find(n => n.stableid === rel.sourceid);
-                const tgtNode = state.nodes.find(n => n.stableid === rel.targetid);
-                const fromC = positionOf(rel.sourceid);
-                const toC = positionOf(rel.targetid);
-                const fromSize = srcNode ? sizeOf(srcNode.stableid, srcNode.label) : {w: 70, h: 40};
-                const toSize = tgtNode ? sizeOf(tgtNode.stableid, tgtNode.label) : {w: 70, h: 40};
-                const isTree = sharedBifurcation;
-                const slot = siblingSlots.get(rel.stableid) ?? {index: 0, count: 1};
-                const slotOffset = siblingOffsets(slot.count, SIBLING_SPACING)[slot.index] ?? 0;
-                // Anchor on each node's visible outline, not its bounding box:
-                // a decision connector must end on the diamond's edge.
-                const fromShape = shapeOfNode(srcNode);
-                const toShape = shapeOfNode(tgtNode);
-                // A main category bone ends on the spine at its own station; the
-                // run from there to the effect is the shared backbone.
-                const station = boneStation(rel.stableid);
-                // Leave the node toward wherever the line actually ends. Aiming
-                // at the effect while stopping at the station would exit on the
-                // wrong side and point the arrowhead back down the spine.
-                const aim = station ?? toC;
-                const baseFrom = isTree
-                    ? {x: fromC.x, y: fromC.y + fromSize.h / 2}
-                    : edgePointForShape(fromC, fromSize, aim, fromShape);
-                const baseTo = station
-                    ? station
-                    : (isTree
-                        ? {x: toC.x, y: toC.y - toSize.h / 2}
-                        : edgePointForShape(toC, toSize, fromC, toShape));
-                // Multiple relations between the same pair are shifted symmetrically
-                // perpendicular to the direct line, so they run parallel.
-                // Right-angled connectors pick their axis first and anchor on
-                // the edge they actually meet, so the last segment arrives
-                // perpendicular to that edge and the arrowhead points into the
-                // node rather than along its side.
-                const ortho = (!isTree && relLine === 'orthogonal' && !station)
-                    ? orthogonalRoute(
-                        fromC, fromSize, fromShape, toC, toSize, toShape,
-                        edgeSlots.get(`${rel.stableid}\u0000s`) ?? slotOffset,
-                        edgeSlots.get(`${rel.stableid}\u0000t`) ?? slotOffset
-                    )
-                    : null;
-                const shifted = isTree || ortho
-                    ? {from: ortho ? ortho.from : baseFrom, to: ortho ? ortho.to : baseTo}
-                    : offsetAnchors(baseFrom, baseTo, slotOffset);
-                const from = shifted.from;
-                const to = shifted.to;
-                const selected = isSelected(interaction, 'relation', rel.stableid);
-                const d = rel.direction ?? 0;
-                // Typed relations (argument/causal maps) get a colour and, for
-                // some types, a dash — from the shared relation-type style map.
-                const relStyle = relationTypeStyle(rel.type);
-                const typeColor = relStyle?.color ?? 'currentColor';
-                const relDash = relStyle?.dash;
-                const path = isTree
-                    ? treeBusPath(fromC, fromSize, toC, toSize)
-                    : (ortho
-                        ? ortho.d
-                        : (relLine === 'curved'
-                            ? freeConnectorPath(from, to, ARROW_STUB)
-                            : relLinePath(from, to, relLine)));
-                const stroke = selected ? selColor : typeColor;
-                // A typed relation may ask for more or less weight than the
-                // default, which is how a flow reads stronger than an influence.
-                const strokeWidth = (selected ? 2.5 : 1.5) * (relStyle?.weight ?? 1);
-                const markerStart = d === -1 || d === 2 ? 'url(#vimipad-arrow)' : undefined;
-                const markerEnd = d === 1 || d === 2 ? 'url(#vimipad-arrow)' : undefined;
-                return (
-                    <g key={`line-${rel.stableid}`} className="vimipad-canvas-relation">
-                        {path ? (
-                            <path
-                                d={path}
-                                fill="none"
-                                stroke={stroke}
-                                strokeWidth={strokeWidth}
-                                strokeDasharray={relDash}
-                                markerStart={markerStart}
-                                markerEnd={markerEnd}
-                            />
-                        ) : (
-                            <line
-                                x1={from.x}
-                                y1={from.y}
-                                x2={to.x}
-                                y2={to.y}
-                                stroke={stroke}
-                                strokeWidth={strokeWidth}
-                                strokeDasharray={relDash}
-                                markerStart={markerStart}
-                                markerEnd={markerEnd}
-                            />
-                        )}
-                        {path ? (
-                            <path
-                                d={path}
-                                fill="none"
-                                stroke="transparent"
-                                strokeWidth={12}
-                                style={{cursor: 'pointer'}}
-                                onPointerDown={e => selectRelation(e, rel.stableid)}
-                            />
-                        ) : (
-                            <line
-                                x1={from.x}
-                                y1={from.y}
-                                x2={to.x}
-                                y2={to.y}
-                                stroke="transparent"
-                                strokeWidth={12}
-                                style={{cursor: 'pointer'}}
-                                onPointerDown={e => selectRelation(e, rel.stableid)}
-                            />
-                        )}
-                    </g>
-                );
-            })}
-
-            {/* Layer 2 (middle): connector labels, inline editors and the direction dock. */}
-            {state.relations.map(rel => {
-                // Anchor the label on the same routed connection as the line layer,
-                // including the parallel-sibling offset, so multi-relation labels
-                // follow their own connector instead of piling on the centre line.
-                const srcNode = state.nodes.find(n => n.stableid === rel.sourceid);
-                const tgtNode = state.nodes.find(n => n.stableid === rel.targetid);
-                const fromC = positionOf(rel.sourceid);
-                const toC = positionOf(rel.targetid);
-                const fromSize = srcNode ? sizeOf(srcNode.stableid, srcNode.label) : {w: 70, h: 40};
-                const toSize = tgtNode ? sizeOf(tgtNode.stableid, tgtNode.label) : {w: 70, h: 40};
-                const isTree = sharedBifurcation;
-                const slot = siblingSlots.get(rel.stableid) ?? {index: 0, count: 1};
-                const slotOffset = siblingOffsets(slot.count, SIBLING_SPACING)[slot.index] ?? 0;
-                // Anchor on each node's visible outline, not its bounding box:
-                // a decision connector must end on the diamond's edge.
-                const fromShape = shapeOfNode(srcNode);
-                const toShape = shapeOfNode(tgtNode);
-                // A main category bone ends on the spine at its own station; the
-                // run from there to the effect is the shared backbone.
-                const station = boneStation(rel.stableid);
-                // Leave the node toward wherever the line actually ends. Aiming
-                // at the effect while stopping at the station would exit on the
-                // wrong side and point the arrowhead back down the spine.
-                const aim = station ?? toC;
-                const baseFrom = isTree
-                    ? {x: fromC.x, y: fromC.y + fromSize.h / 2}
-                    : edgePointForShape(fromC, fromSize, aim, fromShape);
-                const baseTo = station
-                    ? station
-                    : (isTree
-                        ? {x: toC.x, y: toC.y - toSize.h / 2}
-                        : edgePointForShape(toC, toSize, fromC, toShape));
-                const anchors = isTree ? {from: baseFrom, to: baseTo} : offsetAnchors(baseFrom, baseTo, slotOffset);
-                // The label sits at the curve peak: the midpoint lifted perpendicular
-                // by the sibling offset, matching freeConnectorPath's own bulge.
-                const peak = labelPoint(anchors.from, anchors.to, slotOffset);
-                const midX = peak.x;
-                const midY = peak.y;
-                const editing = isEditing(interaction, 'relation', rel.stableid);
-                return (
-                    <g key={`lbl-${rel.stableid}`} className="vimipad-canvas-relation">
-                        {editing ? (
-                            <foreignObject x={midX - 80} y={midY - 18} width={160} height={34}>
-                                <input
-                                    className="vimipad-canvas-relation-edit"
-                                    value={editValue}
-                                    autoFocus
-                                    onChange={e => setEditValue(e.target.value)}
-                                    onKeyDown={onEditKeyDown}
-                                    onFocus={() => vdbg('relation-input focus', rel.stableid)}
-                                    onBlur={() => vdbg('relation-input blur', rel.stableid)}
-                                    onPointerDown={e => e.stopPropagation()}
-                                />
-                            </foreignObject>
-                        ) : (rel.label && (
-                            <text
-                                x={midX}
-                                y={midY - 4}
-                                textAnchor="middle"
-                                className="vimipad-canvas-label"
-                                paintOrder="stroke"
-                                stroke="var(--vimipad-label-outline, #ffffff)"
-                                strokeWidth={3}
-                                strokeLinejoin="round"
-                                fill="currentColor"
-                                onDoubleClick={() => startRelationEdit(rel.stableid, rel.label)}
-                            >
-                                {rel.label}
-                            </text>
-                        ))}
-                    </g>
-                );
-            })}
+            {/* Layers 1 and 2 (bottom and middle): connectors, their labels and the editor of a label. */}
+            <CanvasConnections
+                state={state}
+                interaction={interaction}
+                geometry={{positionOf, sizeOf, shapeOfNode, boneStation, edgeSlots, siblingSlots}}
+                line={relLine}
+                tree={sharedBifurcation}
+                editValue={editValue}
+                onEditValue={setEditValue}
+                onEditKeyDown={onEditKeyDown}
+                onSelect={selectRelation}
+                onEdit={startRelationEdit}
+            />
 
             {/* Layer 3 (top of the graph, below the menu overlay): nodes. */}
             {state.nodes.map(node => {

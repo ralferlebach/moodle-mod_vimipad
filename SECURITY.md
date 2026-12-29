@@ -25,8 +25,14 @@ calendar days of receipt.
 You will be told whether the report could be reproduced and when a fix is planned. Please give us
 the chance to publish a fix before you publish details.
 
+When a fix is out, the CHANGELOG and, for a serious problem, a GitHub security advisory say what was
+affected. They name you, unless you prefer not to be named.
+
 What is checked
 ---------------
 
 Each change is checked automatically for known vulnerabilities in the development dependencies and
 for weaknesses in the workflows. Which checks run, and which do not, is listed in CONTRIBUTING.md.
+
+What the plugin protects, against whom and how, is described in docs/security.md. How to check that a
+downloaded release is genuine is described in README.md.
