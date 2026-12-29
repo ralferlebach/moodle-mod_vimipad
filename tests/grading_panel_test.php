@@ -387,6 +387,93 @@ final class grading_panel_test extends \advanced_testcase {
     }
 
     /**
+     * What is refused is not logged, whichever step it is.
+     */
+    public function test_refused_steps_are_not_logged(): void {
+        global $DB;
+        $this->prepare();
+        $steps = [
+            ['addannotation' => 1, 'commenttext' => 'A'], ['setreference' => 1, 'makeref' => 1], ['genai' => 1],
+            ['acceptai' => 1, 'aifeedbackid' => 1, 'acceptedtext' => 'A'], ['reopen' => 1],
+            ['savegrade' => 1, 'grade' => '10', 'feedback' => ''],
+        ];
+        $sink = $this->redirectEvents();
+        foreach ($steps as $step) {
+            // Somebody who may not grade.
+            $this->setUser($this->student);
+            try {
+                $this->send($step);
+                $this->fail('A learner could: ' . key($step));
+            } catch (\moodle_exception $refused) {
+                $this->assertNotSame('redirecterrordetected', $refused->errorcode);
+            }
+            // A teacher who only follows a link, and one whose session is over.
+            $this->setUser($this->teacher);
+            $this->assertFalse($this->send($step, 'GET'));
+            $this->assertFalse($this->send($step, 'POST', false));
+        }
+        $steps = array_filter(
+            $sink->get_events(),
+            static fn(\core\event\base $one): bool => str_starts_with($one->eventname, '\\mod_vimipad\\event\\')
+        );
+        $this->assertSame([], $steps);
+        $this->assertSame(0, $DB->count_records('vimipad_annotation') + $DB->count_records('vimipad_grade'));
+    }
+
+    /**
+     * The journal costs the same number of queries for 1, 20 and 200 entries, and the page stops growing.
+     */
+    public function test_size_of_the_journal(): void {
+        global $DB;
+        $this->prepare();
+        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $foreign = $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+            ->create_workspace($this->instance, (int) $other->id, [['stableid' => 'node_aaaaaaaaaaa1', 'label' => 'A']]);
+        $entry = fn(int $workspaceid, string $text, int $visibility, int $time) => (object) [
+            'workspaceid' => $workspaceid, 'userid' => $this->student->id, 'entrytext' => $text,
+            'entryformat' => FORMAT_PLAIN, 'visibility' => $visibility, 'timecreated' => $time, 'timemodified' => $time,
+        ];
+        $empty = $this->page();
+        $this->assertStringNotContainsString(get_string('journal:teacherheading', 'mod_vimipad'), $empty);
+        [$have, $queries, $bytes] = [0, [], []];
+        foreach ([1, 20, 200] as $count) {
+            for (; $have < $count; $have++) {
+                $DB->insert_records('vimipad_journalentry', [
+                    $entry((int) $this->workspace->id, sprintf('Own %03d.', $have + 1), 0, 1000 + $have),
+                    $entry((int) $this->workspace->id, 'Private.', 1, 1000 + $have),
+                    $entry((int) $foreign->id, 'Foreign.', 0, 1000 + $have),
+                ]);
+            }
+            // The first time also fills the caches of Moodle.
+            $this->page();
+            $before = $DB->perf_get_reads();
+            $page = $this->page();
+            $queries[$count] = $DB->perf_get_reads() - $before;
+            $bytes[$count] = strlen($page) - strlen($empty);
+            $this->assertSame(min($count, 50), substr_count($page, 'Own '));
+            $this->assertStringNotContainsString('Private.', $page);
+            $this->assertStringNotContainsString('Foreign.', $page);
+            // The newest entry comes first.
+            $newest = strpos($page, sprintf('Own %03d.', $count));
+            $this->assertNotFalse($newest);
+            $this->assertSame($newest, strpos($page, 'Own '));
+        }
+        $this->assertSame($queries[1], $queries[20]);
+        $this->assertSame($queries[1], $queries[200]);
+        $this->assertLessThan(4 * $bytes[20], $bytes[200]);
+
+        // All pages together show each entry once.
+        $all = '';
+        for ($number = 0; $number < 4; $number++) {
+            $_GET = ['journalpage' => $number];
+            $all .= $this->page();
+        }
+        for ($number = 1; $number <= 200; $number++) {
+            $this->assertSame(1, substr_count($all, sprintf('Own %03d.', $number)));
+        }
+    }
+
+    /**
      * A long journal comes page by page.
      */
     public function test_long_journal(): void {

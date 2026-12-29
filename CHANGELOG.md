@@ -8,9 +8,11 @@
 
 
 
-## 1.1.1, build 2026122902
+## 1.1.1, build 2026122903
 
 A maintenance release after an external review. Nothing has to be done after the update.
+
+The security advisories that 1.1.0 announced are about version 1.0.0. There is none for 1.1.1. (#47)
 
 ### Fixed
 - A label with characters such as `<` made a map unreadable for everybody who opened it,
@@ -41,7 +43,7 @@ A maintenance release after an external review. Nothing has to be done after the
 - A submission that a teacher has opened again is no submission any more. It leaves the list of
   submissions, live galleries and the peer reviews still to be written, until the map is handed
   in again. A gallery with stored copies follows with its next refresh. Without a grade it cannot
-  be graded in the meantime. Grades that were given stay, and so do reviews.
+  be graded in the meantime. Grades that were given stay, and so do reviews. (#46)
 - Points for parts of a map that a scorer from somebody else gives are shown with their name.
   Reviewers no longer see "0%" where such a scorer gives no score.
 
@@ -49,11 +51,11 @@ A maintenance release after an external review. Nothing has to be done after the
 - The log shows annotations, setting and removing the reference solution, drafts and assessments
   by the AI service, reopened submissions, journal entries for teachers, allocated and saved peer
   reviews, and exports. It contains no texts, does not say whose map a review is about, and does
-  not mention private journal entries.
+  not mention private journal entries. docs/design/events.md lists all events and what is left out. (#45)
 
 ### Changed
 - The editor contains React 19.3.1 instead of 18.3.1.
-- A long journal is shown page by page where a teacher grades, as in the journal tab.
+- A long journal is shown page by page where a teacher grades, as in the journal tab. (#44)
 
 ### Build and tests
 - Updates of the build tools, the test tools and the GitHub actions.
