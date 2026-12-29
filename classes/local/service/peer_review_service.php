@@ -263,10 +263,10 @@ class peer_review_service {
      * @param int $reviewerid The reviewing user.
      * @param float|null $score The peer score from 0.0 to 1.0, or null for comment only.
      * @param string $comment The reviewer's written feedback.
-     * @return void
+     * @return bool Whether that is news. False if exactly this review had been saved before.
      * @throws \moodle_exception If the reviewer has no allocation for this submission.
      */
-    public function save_review(int $snapshotid, int $reviewerid, ?float $score, string $comment): void {
+    public function save_review(int $snapshotid, int $reviewerid, ?float $score, string $comment): bool {
         global $DB;
 
         \mod_vimipad\local\policy\limits::check_text(
@@ -282,12 +282,24 @@ class peer_review_service {
             throw new \moodle_exception('error:notallocated', 'mod_vimipad');
         }
 
-        $review->score = ($score === null) ? null : max(0.0, min(1.0, $score));
+        // As the database keeps it, so that the same score compares as the same.
+        $score = ($score === null) ? null : round(max(0.0, min(1.0, $score)), 5);
+        $before = $review->score === null ? null : round((float) $review->score, 5);
+        if (
+            (int) $review->status === self::STATUS_SUBMITTED
+            && $before === $score
+            && $review->reviewcomment === $comment
+        ) {
+            return false;
+        }
+
+        $review->score = $score;
         $review->reviewcomment = $comment;
         $review->commentformat = FORMAT_PLAIN;
         $review->status = self::STATUS_SUBMITTED;
         $review->timemodified = clock::now();
         $DB->update_record('vimipad_peerreview', $review);
+        return true;
     }
 
     /**

@@ -34,18 +34,10 @@
 
 import {get_strings as getStrings} from 'core/str';
 import {STRING_KEYS} from 'mod_vimipad/editor_strings';
-import {call as fetchMany} from 'core/ajax';
 import Notification from 'core/notification';
+import {load as loadTransport} from 'mod_vimipad/transport';
 
 /** @type {string[]} Editor string keys, kept in sync with lang/en/vimipad.php. */
-
-/**
- * The longest wait for an answer, in milliseconds. After that it counts as a failure, and
- * the editor can go on instead of waiting for ever.
- *
- * @type {number}
- */
-const REQUEST_TIMEOUT = 60000;
 
 /**
  * Load all editor strings and return a key → text map.
@@ -60,17 +52,6 @@ const loadStrings = async() => {
         map[key] = values[index];
     });
     return map;
-};
-
-/**
- * Build a transport bound to Moodle's core/ajax, so the React app never needs
- * to know about Moodle's web service internals.
- *
- * @returns {function(string, Object): Promise<*>} A (methodname, args) transport.
- */
-const buildTransport = () => (methodname, args) => {
-    const [promise] = fetchMany([{methodname, args}], true, true, false, REQUEST_TIMEOUT);
-    return promise;
 };
 
 /**
@@ -106,7 +87,7 @@ export const init = async(cmid, selector = 'vimipad-editor-root') => {
     }
 
     try {
-        const [strings, editor] = await Promise.all([loadStrings(), loadEditor()]);
+        const [strings, editor, callService] = await Promise.all([loadStrings(), loadEditor(), loadTransport()]);
         const requestedView = element.dataset.view;
         const knownViews = ['list', 'tools'];
         const initialView = knownViews.indexOf(requestedView) !== -1 ? requestedView : 'canvas';
@@ -119,7 +100,7 @@ export const init = async(cmid, selector = 'vimipad-editor-root') => {
             targetUserid: parseInt(element.dataset.targetuserid || '0', 10),
             arrangeIterations: parseInt(element.dataset.arrangeiterations || '0', 10) || undefined,
             arrangeShrink: element.dataset.arrangeshrink !== '0',
-            callService: buildTransport(),
+            callService,
             // Return undefined for unknown keys so the bundle's own English
             // fallbacks apply. Echoing the key here would surface raw ids like
             // "editor:authortools" in the UI whenever this built module is older

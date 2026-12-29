@@ -171,6 +171,44 @@ describe('the revisions in the journal', () => {
     });
 });
 
+describe('a request that fails', () => {
+    const gone = '<servererror>';
+    const moodle = {message: 'Outdated', errorcode: 'error:revisionconflict'};
+
+    /** The function for requests that the editor gets, and the one that the revisions get. */
+    const transports = async() => {
+        document.body.innerHTML = '<div id="vimipad-editor-root"></div><button data-vimipad-revision="4"></button>'
+            + '<div id="vimipad-revision-viewer"></div>';
+        await editor.init(7);
+        await revision.init(7);
+        document.querySelector('button')?.click();
+        return [mount.mock.calls[0][1].callService, mountRevision.mock.calls[0][1].callService];
+    };
+
+    // Moodle 4.5 hands on what jQuery says, which is a text and empty without a connection.
+    test.each([
+        ['no connection, Moodle 4.5', '', gone],
+        ['no answer in time, Moodle 4.5', 'timeout', gone],
+        ['nothing at all', undefined, gone],
+        ['no connection, Moodle 5.3', new TypeError('Failed to fetch'), gone],
+        ['an error page instead of an answer', new SyntaxError('Unexpected token <'), gone],
+        ['refused as a whole', {error: 'Your session has ended', errorcode: 'invalidsesskey'}, 'Your session has ended'],
+        ['refused by the plugin', moodle, 'Outdated'],
+    ])('says why: %s', async(_, reason, message) => {
+        for (const call of await transports()) {
+            ajax.mockReturnValue([Promise.reject(reason)]);
+            await expect(call('mod_vimipad_x', {})).rejects.toMatchObject({message});
+        }
+    });
+
+    test('what Moodle says keeps its code', async() => {
+        for (const call of await transports()) {
+            ajax.mockReturnValue([Promise.reject(moodle)]);
+            await expect(call('mod_vimipad_x', {})).rejects.toBe(moodle);
+        }
+    });
+});
+
 describe('the map that somebody is about to agree to', () => {
     const mountValue = jest.fn();
     beforeEach(() => {

@@ -85,3 +85,21 @@ php mod/vimipad/tests/load/collaboration.php verify /tmp/collab.json /tmp/summar
 | the map equals what the log leads to, no relation without an end | the check afterwards |
 
 Needs a disposable site. The fixture holds web service tokens: do not keep or publish it.
+
+## Figures for grading a large cohort (2026-12-29, #48)
+
+One map for a whole course, completion by grade switched on. Moodle 4.5.17, PHP 8.3, PostgreSQL 16, developer
+debugging on, so real sites are rather faster.
+
+| People | First grade | Correction | Saved again without a change | Memory |
+|---|---|---|---|---|
+| 100 | 2.9 s | 2.3 s | 0.5 s | 8 MB |
+| 500 | 15 s | 11 s | 1.7 s | 15 MB |
+| 1000 | 31 s | 20 s | 4.4 s | 16 MB |
+| 2000 | 73 s | 42 s | 11 s | 18 MB |
+
+The time is what the gradebook, its history, its events and the completion of Moodle take for each person: about 79
+reads and 10 writes. Handing over all grades at once was tried and is not faster. Doing it later in the
+background would mean that a teacher sees "saved" and learners see nothing yet, so grading stays as it is, with
+a time limit of PHP that grows with the number of people. If a web server or proxy gives up nevertheless, the grades are stored in the plugin already, and saving once
+more completes the gradebook. `grading_lifecycle_test` covers that.

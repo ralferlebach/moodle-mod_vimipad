@@ -46,10 +46,14 @@ class constraint_policy {
         $nodes = is_array($normalized['nodes'] ?? null) ? $normalized['nodes'] : [];
         $relations = is_array($normalized['relations'] ?? null) ? $normalized['relations'] : [];
 
+        // Labels and types as people see them. Maps from before 1.1.1 can contain characters that
+        // are no text. They are not shown, and Moodle refuses to hand them out.
+        $seenas = static fn($text): string => \core_text::strtolower(trim(fix_utf8((string) $text)));
+
         // Concept labels present, lowercased, for set membership tests.
         $present = [];
         foreach ($nodes as $node) {
-            $label = \core_text::strtolower(trim((string) ($node['label'] ?? '')));
+            $label = $seenas($node['label'] ?? '');
             if ($label !== '') {
                 $present[$label] = true;
             }
@@ -70,7 +74,7 @@ class constraint_policy {
             $allowed = array_flip($config->allowedrelationtypes);
             $seen = [];
             foreach ($relations as $relation) {
-                $type = \core_text::strtolower(trim((string) ($relation['type'] ?? '')));
+                $type = $seenas($relation['type'] ?? '');
                 if ($type !== '' && !isset($allowed[$type]) && !isset($seen[$type])) {
                     $seen[$type] = true;
                     $report->typeviolations[] = $type;

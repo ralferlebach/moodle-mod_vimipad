@@ -519,7 +519,8 @@ function vimipad_update_grades(stdClass $instance, int $userid = 0, bool $nullif
     if (!empty($grades)) {
         vimipad_grade_item_update($instance, $grades);
     } else if ($userid && $nullifnone) {
-        $null = (object) ['userid' => $userid, 'rawgrade' => null];
+        // The feedback goes with the grade. The gradebook keeps what it is not told about.
+        $null = (object) ['userid' => $userid, 'rawgrade' => null, 'feedback' => null];
         vimipad_grade_item_update($instance, [$userid => $null]);
     } else {
         vimipad_grade_item_update($instance);

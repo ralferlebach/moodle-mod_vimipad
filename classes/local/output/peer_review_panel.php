@@ -88,8 +88,9 @@ class peer_review_panel {
         $score = $points === null ? null : $points / 100.0;
         $comment = optional_param('peercomment', '', PARAM_RAW);
 
-        $service->save_review((int) $review->snapshotid, $userid, $score, $comment);
-        \mod_vimipad\event\peer_review_saved::create(['context' => $context, 'objectid' => (int) $review->id])->trigger();
+        if ($service->save_review((int) $review->snapshotid, $userid, $score, $comment)) {
+            \mod_vimipad\event\peer_review_saved::create(['context' => $context, 'objectid' => (int) $review->id])->trigger();
+        }
         redirect($back, get_string('peerreviewsaved', 'mod_vimipad'));
     }
 

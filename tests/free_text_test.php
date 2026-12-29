@@ -397,6 +397,51 @@ final class free_text_test extends \advanced_testcase {
     }
 
     /**
+     * The conditions of an activity can be checked for a map from before whose types or labels contain
+     * characters that are no text, and are judged by what people see.
+     */
+    public function test_conditions_for_characters_that_are_no_text(): void {
+        global $DB;
+        $this->prepare(2, ['allowedrelationtypes' => 'causes', 'requiredconcepts' => 'Water', 'forbiddenconcepts' => 'Fire']);
+        $water = $this->change('node_create', ['type' => 'concept', 'label' => 'Water']);
+        $other = $this->change('node_create', ['type' => 'concept', 'label' => 'Ice']);
+        $relation = $this->change('relation_create', ['type' => 'causes', 'sourceid' => $water, 'targetid' => $other]);
+        $status = function (): array {
+            $all = [];
+            foreach ($this->users as $user) {
+                $this->setUser($user);
+                $all[] = $this->ask(get_constraint_status::class, (int) $this->instance->cmid, (int) $this->workspace->id);
+            }
+            $this->assertCount(1, array_unique($all, SORT_REGULAR));
+            $this->setUser($this->users[0]);
+            return $all[0];
+        };
+        $this->assertTrue($status()['satisfied']);
+
+        // They are not seen, so a type or label with them is the same one.
+        $DB->set_field('vimipad_relation', 'type', "cau\u{FFFF}ses", ['stableid' => $relation]);
+        $DB->set_field('vimipad_node', 'label', "Wat\u{FFFE}er", ['stableid' => $water]);
+        $this->assertTrue($status()['satisfied']);
+
+        // One that is not allowed is named, and so is what is forbidden.
+        $DB->set_field('vimipad_relation', 'type', "is\u{FFFF} a <b>", ['stableid' => $relation]);
+        $DB->set_field('vimipad_node', 'label', "Fi\u{FFFF}re", ['stableid' => $other]);
+        $stored = [$DB->get_records('vimipad_relation'), $DB->get_records('vimipad_node'), $this->revision()];
+        $found = $status();
+        $this->assertFalse($found['satisfied']);
+        $this->assertSame([['is a <b>'], ['fire'], []], [
+            $found['typeviolations'], $found['forbiddenpresent'], $found['requiredmissing'],
+        ]);
+        $this->assertStringContainsString('is a <b>', implode(' ', $found['messages']));
+        $this->assertEquals($stored, [$DB->get_records('vimipad_relation'), $DB->get_records('vimipad_node'), $this->revision()]);
+
+        // Work goes on, and puts it right.
+        $this->change('relation_update', ['stableid' => $relation, 'type' => 'causes']);
+        $this->change('node_update', ['stableid' => $other, 'label' => 'Ice']);
+        $this->assertTrue($status()['satisfied']);
+    }
+
+    /**
      * An export brings the same texts to another map, as JSON and as XML.
      */
     public function test_import(): void {

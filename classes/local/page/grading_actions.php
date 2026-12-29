@@ -213,8 +213,9 @@ class grading_actions {
         require_capability('mod/vimipad:useai', $this->context);
         $aifeedbackid = required_param('aifeedbackid', PARAM_INT);
         $acceptedtext = required_param('acceptedtext', PARAM_RAW);
-        (new ai_feedback_service())->accept_draft($aifeedbackid, (int) $this->snapshot->id, $acceptedtext);
-        event\ai_draft_accepted::create(['context' => $this->context, 'objectid' => $aifeedbackid])->trigger();
+        if ((new ai_feedback_service())->accept_draft($aifeedbackid, (int) $this->snapshot->id, $acceptedtext)) {
+            event\ai_draft_accepted::create(['context' => $this->context, 'objectid' => $aifeedbackid])->trigger();
+        }
         redirect($this->pageurl, get_string('ai:draftaccepted', 'mod_vimipad'));
     }
 
@@ -240,7 +241,8 @@ class grading_actions {
                     ($grade < 0 ? null : (float) $grade),
                     $data->feedback,
                     FORMAT_PLAIN,
-                    (int) $USER->id
+                    (int) $USER->id,
+                    true
                 );
                 redirect(
                     new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => 'grade']),

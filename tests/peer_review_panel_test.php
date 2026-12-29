@@ -183,6 +183,25 @@ final class peer_review_panel_test extends \advanced_testcase {
             [$events[0]->objectid, $events[0]->userid, $events[0]->relateduserid, $events[0]->other]
         );
         $this->assertSame($text, $stored()->reviewcomment);
+
+        // The same once more is no news and changes nothing, a new score or comment is.
+        $before = $stored();
+        $this->mock_clock_with_frozen(time() + 60);
+        $news = function (array $sent): int {
+            $sink = $this->redirectEvents();
+            $this->assertTrue($this->send('Reviewer', $sent));
+            $sink->close();
+            return count($sink->get_events());
+        };
+        $this->assertSame(0, $news(['peercomment' => $text]));
+        $this->assertEquals($before, $stored());
+        $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '33.333333']));
+        $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '33.333333']));
+        $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '']));
+        $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '']));
+        $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '0']));
+        $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '250']));
+
         $page = $this->page('Reviewer', (int) $this->review->id);
         $this->assertStringContainsString(s($text), $page);
         $this->assertStringNotContainsString($text, $page);

@@ -36,6 +36,9 @@ class grading_service {
      * Save a grade for the recipients of a submitted snapshot and update the
      * gradebook and snapshot status.
      *
+     * The gradebook is told every time, so that saving once more brings to an end what was cut
+     * off. Only what has changed is written and logged.
+     *
      * @param stdClass $instance The vimipad instance.
      * @param stdClass $workspace The graded workspace.
      * @param int $snapshotid The graded snapshot id.
@@ -43,6 +46,8 @@ class grading_service {
      * @param string $feedback Overall feedback text.
      * @param int $feedbackformat The feedback text format.
      * @param int $graderid The grading user id.
+     * @param bool $byform Whether a rubric or marking guide was filled in. That is always logged,
+     *     because the same grade can come from other criteria or remarks.
      * @return void
      */
     public function save_grade(
@@ -52,7 +57,8 @@ class grading_service {
         ?float $grade,
         string $feedback,
         int $feedbackformat,
-        int $graderid
+        int $graderid,
+        bool $byform = false
     ): void {
         global $DB, $CFG;
         require_once($CFG->dirroot . '/mod/vimipad/lib.php');
@@ -104,9 +110,22 @@ class grading_service {
             }
         }
 
+        $same = static fn(?stdClass $old): bool => $old !== null
+            && ($old->grade === null ? null : round((float) $old->grade, 5)) === ($grade === null ? null : round($grade, 5))
+            && (string) $old->feedback === $feedback
+            && (int) $old->feedbackformat === $feedbackformat
+            && (int) $old->snapshotid === $snapshotid
+            && (int) $old->grader === $graderid;
+        $news = $byform
+            || (int) $DB->get_field('vimipad_snapshot', 'status', ['id' => $snapshotid]) !== snapshot_service::STATUS_GRADED;
+
         $transaction = $DB->start_delegated_transaction();
         foreach ($recipients as $userid) {
             $existing = $existingby[(int) $userid] ?? null;
+            if ($same($existing)) {
+                continue;
+            }
+            $news = true;
             $record = (object) [
                 'vimipadid' => $instance->id,
                 'userid' => $userid,
@@ -130,6 +149,9 @@ class grading_service {
         // Push to the gradebook after the plugin-table writes are committed.
         // (Gradebook updates are Moodle-side and cannot be safely batched into
         // the same transaction.)
+        // Moodle needs about 30 milliseconds for each person, and all at once is not faster than
+        // one after the other. A course that shares one map can have more than a thousand.
+        \core_php_time_limit::raise(60 + count($recipients));
         foreach ($recipients as $userid) {
             vimipad_update_grades($instance, $userid);
         }
@@ -137,11 +159,13 @@ class grading_service {
         $snapshotservice = new snapshot_service();
         $snapshotservice->set_status($snapshotid, snapshot_service::STATUS_GRADED);
 
-        $eventdata = ['context' => $context, 'objectid' => (int) $snapshotid, 'userid' => $graderid];
-        if (!empty($workspace->userid)) {
-            $eventdata['relateduserid'] = (int) $workspace->userid;
+        if ($news) {
+            $eventdata = ['context' => $context, 'objectid' => (int) $snapshotid, 'userid' => $graderid];
+            if (!empty($workspace->userid)) {
+                $eventdata['relateduserid'] = (int) $workspace->userid;
+            }
+            \mod_vimipad\event\snapshot_graded::create($eventdata)->trigger();
         }
-        \mod_vimipad\event\snapshot_graded::create($eventdata)->trigger();
 
         \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $recipients);
     }

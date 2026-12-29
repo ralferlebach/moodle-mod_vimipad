@@ -325,9 +325,9 @@ class ai_feedback_service {
      * @param int $aifeedbackid The draft id.
      * @param int $snapshotid The snapshot the draft must belong to.
      * @param string $acceptedtext The approved feedback text.
-     * @return void
+     * @return bool Whether that is news. False if exactly this text had been accepted before.
      */
-    public function accept_draft(int $aifeedbackid, int $snapshotid, string $acceptedtext): void {
+    public function accept_draft(int $aifeedbackid, int $snapshotid, string $acceptedtext): bool {
         global $DB;
 
         limits::check_text(
@@ -344,12 +344,17 @@ class ai_feedback_service {
             MUST_EXIST
         );
 
+        if ($record->acceptedtext === $acceptedtext && (int) $record->acceptedformat === (int) FORMAT_PLAIN) {
+            return false;
+        }
+
         $DB->update_record('vimipad_aifeedback', (object) [
             'id' => $record->id,
             'acceptedtext' => $acceptedtext,
             'acceptedformat' => FORMAT_PLAIN,
             'timemodified' => clock::now(),
         ]);
+        return true;
     }
 
     /**

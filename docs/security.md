@@ -63,7 +63,8 @@ Principles
 * **Check late.** What was allowed when the page was opened is checked again when something is stored.
 * **Nothing secret in the open.** The log contains no texts, and events do not say whose map a review is about.
 * **No cryptography of its own.** The token for the push service is a JWT with HMAC-SHA-256 and the key from the
-  settings.
+  settings. The key can be kept out of the database: `$CFG->forced_plugin_settings['mod_vimipad']['pushjwtkey']`
+  in `config.php`, or in a file of its own that `config.php` reads. A new key works at once.
 
 Common weaknesses (OWASP Top 10)
 --------------------------------

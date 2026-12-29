@@ -376,6 +376,22 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertSame([['ai_draft_created', $draftid]], $news());
         $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret']);
         $this->assertSame([['ai_draft_accepted', $draftid]], $news());
+        // The same text once more is no news, and does not touch the draft. Another text is.
+        $accepted = $DB->get_record('vimipad_aifeedback', ['id' => $draftid]);
+        $this->mock_clock_with_frozen(time() + 60);
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret']);
+        $this->assertSame([], $news());
+        $this->assertEquals($accepted, $DB->get_record('vimipad_aifeedback', ['id' => $draftid]));
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret, too']);
+        $this->assertSame([['ai_draft_accepted', $draftid]], $news());
+        try {
+            $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => str_repeat('x', 20001)]);
+            $this->fail('A text that is too long got through');
+        } catch (\moodle_exception $refused) {
+            $this->assertSame('error:textlimit', $refused->errorcode);
+        }
+        $this->assertSame([], $news());
+        $this->assertSame('Secret, too', $DB->get_field('vimipad_aifeedback', 'acceptedtext', ['id' => $draftid]));
         $this->page_with_ai_score();
         $this->assertSame([['ai_assessment_run', $snapshotid]], $news());
         [$_GET, $_POST] = [[], []];

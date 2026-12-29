@@ -8,6 +8,29 @@
 
 
 
+## 1.2.0-dev, build 2026122906
+
+A state for development, not for real use.
+
+### Fixed
+- If the connection is lost while somebody edits a map, the editor says so, in the language of the
+  reader. With Moodle 4.5 to 5.2 it said nothing, although the change was not stored. The view of
+  past revisions had the same fault.
+- When a teacher takes back both grade and feedback, the feedback disappears from the gradebook as well.
+  It stayed there, where learners can read it.
+- A map from an older version whose relation types or labels contain characters that are no text can be
+  checked against the conditions of the activity. The check broke off. (#42)
+- Saving a grade, a peer review or an accepted AI draft again without a change is not logged a second time.
+  Saving a grade once more still completes what was cut off before. A rubric or marking guide is always logged. (#45)
+
+### Changed
+- Grading a map that a whole course shares gets more time from PHP the more people there are. It takes about 30 milliseconds for
+  each person, which is the work of Moodle itself. tests/load/README.md has the figures. (#48)
+
+### Documentation
+- The working papers are gone from docs/. What is still of interest is in "How versions 0.1.0 to 1.0.0 came
+  about" below. (#30)
+
 ## 1.2.0-dev, build 2026122905
 
 Work on the code itself. Nothing looks or works differently. A state for development, not for real use.
@@ -466,6 +489,43 @@ has changed since then.
   The form is the keyboard route to building a map without drawing, so it stays
   wherever editing exists, including on a locked map; where editing is never
   possible it is no longer rendered.
+
+## How versions 0.1.0 to 1.0.0 came about
+
+A summary of the reports that were written during the development. The entries below have the details of
+each version. The reports themselves are in the history of the repository. (#30)
+
+| Versions | What was the matter |
+|---|---|
+| 0.1 to 0.2 (July 2026) | Installable activity, data model, web services, first editor for five diagram forms, working together by a log of operations and polling |
+| 0.3 to 0.4 | Services and privacy, backup and restore, export, journal, annotations, undo and redo, rearranging |
+| 0.5 | Import, deadlines, handing in as a group, rubrics and marking guides, comparison with a reference solution by six scorers, drafts by an AI service, peer review |
+| 0.6 | Containers, templates with locked elements, conditions for a submission, SVG and PNG with import |
+| 0.7 | Hardening after a series of reviews: permissions, limits for all texts, locks, privacy, replay of the history |
+| 0.8 | Eight more diagram forms, typed relations, optional push by Mercure, arranging by potentials, load tests and faster loading of large maps |
+| 0.9 (August 2026) | Beta. Public interfaces for scoring and for embedding the editor, which made the question type, the database field and the gallery possible |
+| 1.0 (September and October 2026) | Joint release of all four plugins with Moodle 5.3 |
+
+Decisions from that time that still hold, and why:
+
+- **No server of its own.** Changes are operations that the server checks, numbers and hands out by
+  polling. A hub can speed that up, but nothing depends on it. So the plugin runs wherever Moodle does.
+- **What is graded does not change.** Grades, reviews and AI drafts refer to a snapshot, never to the
+  map that people go on working on.
+- **A machine makes proposals, a person decides.** AI is used through Moodle only, and a draft becomes
+  feedback when a teacher accepts it.
+- **The list is an editor of equal rank,** with everything that the canvas can do, for the keyboard and
+  for screen readers.
+- **Diagram forms and scorers are subplugins** over one common model of concepts, relations and
+  containers. A form that is missing does not make a map unreadable.
+- **Shared code lives here,** in `\mod_vimipad\api` and `\mod_vimipad\profile`. There is no additional
+  plugin for it. Everything under `local` can change at any time.
+- **Large maps come page by page and every line is checked.** Handing them out unchecked would have been
+  faster and was refused.
+- **One reference solution for each activity.** Locks on elements tell others who is working where. They do not
+  protect the data, the revision number does.
+- **Peer review is a simple basis:** allocation, review, trimmed mean. A workflow with phases like the one of
+  the workshop was left out on purpose.
 
 ## 1.0.0 (2026-10-05)
 

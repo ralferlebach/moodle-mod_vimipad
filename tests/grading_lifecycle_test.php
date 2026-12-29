@@ -70,6 +70,64 @@ final class grading_lifecycle_test extends \advanced_testcase {
     }
 
     /**
+     * A grade reaches exactly those who have handed in, and is logged when it changes.
+     *
+     * Saving once more brings to an end what was cut off after the grades had been stored.
+     */
+    public function test_saving_a_grade_again(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        $this->resetAfterTest();
+        [$course, $instance, $group, $membera, $memberb, $workspace] = $this->setup_group_activity();
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        // One leaves the group and somebody else joins after the submission.
+        $late = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        groups_remove_member($group, $memberb);
+        groups_add_member($group, $late);
+
+        $sink = $this->redirectEvents();
+        $save = function (?float $grade, string $feedback, int $by = 2) use ($instance, $workspace, $snapshotid, $sink): int {
+            $sink->clear();
+            (new grading_service())->save_grade($instance, $workspace, $snapshotid, $grade, $feedback, FORMAT_PLAIN, $by);
+            return count(array_filter(
+                $sink->get_events(),
+                static fn($one): bool => $one instanceof \mod_vimipad\event\snapshot_graded
+            ));
+        };
+        $book = function () use ($course, $instance, $membera, $memberb, $late): array {
+            $ids = [(int) $membera->id, (int) $memberb->id, (int) $late->id];
+            $grades = grade_get_grades($course->id, 'mod', 'vimipad', $instance->id, $ids)->items[0]->grades;
+            return array_map(static fn(int $id): array => [$grades[$id]->grade, (string) $grades[$id]->feedback], $ids);
+        };
+
+        $this->assertSame(1, $save(80.0, 'Good'));
+        $this->assertEquals([[80, 'Good'], [80, 'Good'], [null, '']], $book());
+        $rows = $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id], 'id');
+        $this->assertCount(2, $rows);
+        $this->mock_clock_with_frozen(time() + 60);
+        $this->assertSame(0, $save(80.0, 'Good'));
+        $this->assertEquals($rows, $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id], 'id'));
+
+        // Cut off after the first of them: the gradebook lacks the second, and the submission counts as not graded.
+        $itemid = $DB->get_field('grade_items', 'id', ['itemmodule' => 'vimipad', 'iteminstance' => $instance->id]);
+        $DB->delete_records('grade_grades', ['itemid' => $itemid, 'userid' => $memberb->id]);
+        $DB->set_field('vimipad_snapshot', 'status', snapshot_service::STATUS_SUBMITTED, ['id' => $snapshotid]);
+        $this->assertSame(1, $save(80.0, 'Good'));
+        $this->assertEquals([[80, 'Good'], [80, 'Good'], [null, '']], $book());
+        $this->assertSame(0, $save(80.0, 'Good'));
+
+        // A correction, one by somebody else, and a grade that is taken back.
+        $this->assertSame(1, $save(33.333333, 'Good'));
+        $this->assertSame(0, $save(33.333333, 'Good'));
+        $this->assertSame(1, $save(33.333333, 'Better'));
+        $this->assertSame(1, $save(33.333333, 'Better', (int) get_admin()->id + 1));
+        $this->assertSame(1, $save(null, ''));
+        $this->assertSame(0, $save(null, ''));
+        $this->assertEquals([[null, ''], [null, ''], [null, '']], $book());
+        $this->assertCount(2, $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id]));
+    }
+
+    /**
      * An out-of-range grade is rejected server-side.
      *
      * @return void

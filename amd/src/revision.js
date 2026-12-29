@@ -26,17 +26,9 @@
  */
 
 import {get_strings as getStrings} from 'core/str';
-import {call as fetchMany} from 'core/ajax';
 import Notification from 'core/notification';
 import {STRING_KEYS as EDITOR_KEYS} from 'mod_vimipad/editor_strings';
-
-/**
- * The longest wait for an answer, in milliseconds. After that it counts as a failure, and
- * the editor can go on instead of waiting for ever.
- *
- * @type {number}
- */
-const REQUEST_TIMEOUT = 60000;
+import {load as loadTransport} from 'mod_vimipad/transport';
 
 /**
  * Strings the read-only viewer may render: all of the editor's, whose canvas and
@@ -67,16 +59,6 @@ const loadStrings = async() => {
         map[key] = values[index];
     });
     return map;
-};
-
-/**
- * Build a (methodname, args) transport bound to Moodle's core/ajax.
- *
- * @returns {function(string, Object): Promise<*>} The transport.
- */
-const buildTransport = () => (methodname, args) => {
-    const [promise] = fetchMany([{methodname, args}], true, true, false, REQUEST_TIMEOUT);
-    return promise;
 };
 
 /**
@@ -111,7 +93,9 @@ export const init = async(cmid) => {
     }
 
     try {
-        const [strings, editor] = await Promise.all([loadStrings(), loadViewer(['mountRevision', 'mountPlayer'])]);
+        const [strings, editor, callService] = await Promise.all([
+            loadStrings(), loadViewer(['mountRevision', 'mountPlayer']), loadTransport(),
+        ]);
         const getString = (key) => strings[key] ?? key;
 
         buttons.forEach((button) => {
@@ -122,7 +106,7 @@ export const init = async(cmid) => {
                     cmid,
                     workspaceid,
                     revision,
-                    callService: buildTransport(),
+                    callService,
                     getString,
                 });
                 container.scrollIntoView({behavior: 'smooth', block: 'nearest'});
@@ -138,7 +122,7 @@ export const init = async(cmid) => {
                     workspaceid,
                     revision: maxRevision,
                     maxRevision,
-                    callService: buildTransport(),
+                    callService,
                     getString,
                 });
                 container.scrollIntoView({behavior: 'smooth', block: 'nearest'});
