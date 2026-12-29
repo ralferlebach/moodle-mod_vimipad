@@ -95,6 +95,10 @@ class add_journal_entry extends external_api {
             !empty($instance->journalallowprivate),
             (int) $workspace->currentrevision
         );
+        // That there is a private entry is nobody's business either.
+        if (!$params['private'] || empty($instance->journalallowprivate)) {
+            \mod_vimipad\event\journal_entry_created::create(['context' => $context, 'objectid' => $id])->trigger();
+        }
 
         return ['id' => $id];
     }

@@ -330,6 +330,92 @@ final class grading_panel_test extends \advanced_testcase {
     }
 
     /**
+     * Each step is logged once, without what was written. Nothing is logged if nothing has changed.
+     */
+    public function test_steps_in_the_log(): void {
+        global $DB;
+        $this->prepare();
+        $snapshotid = (int) $this->snapshot()->id;
+        $sink = $this->redirectEvents();
+        $news = function () use ($sink): array {
+            $steps = array_filter(
+                $sink->get_events(),
+                static fn(\core\event\base $one): bool => $one instanceof local\activity_event
+            );
+            $sink->clear();
+            return array_values(array_map(function (\core\event\base $one): array {
+                $this->assertEquals($this->teacher->id, $one->userid);
+                $this->assertEquals($this->context->id, $one->contextid);
+                $this->assertStringNotContainsString('Secret', json_encode($one->get_data()) . $one->get_description());
+                return [substr($one->eventname, strlen('\\mod_vimipad\\event\\')), (int) $one->objectid];
+            }, $steps));
+        };
+        $this->send(['addannotation' => 1, 'commenttext' => 'Secret']);
+        $this->assertSame([['annotation_created', (int) $DB->get_field('vimipad_annotation', 'id', [])]], $news());
+        $this->send(['addannotation' => 1, 'commenttext' => ' ']);
+        $this->assertSame([], $news());
+
+        $this->send(['setreference' => 1, 'makeref' => 0]);
+        $this->assertSame([], $news());
+        $this->send(['setreference' => 1, 'makeref' => 1]);
+        $this->assertSame([['reference_set', $snapshotid]], $news());
+        $this->send(['setreference' => 1, 'makeref' => 1]);
+        $this->assertSame([], $news());
+        $this->send(['setreference' => 1, 'makeref' => 0]);
+        $this->assertSame([['reference_removed', $snapshotid]], $news());
+
+        $this->ai('Secret. SCORE: 70', 2);
+        $this->send(['genai' => 1, 'ainotes' => 'Secret']);
+        $draftid = (int) $DB->get_field('vimipad_aifeedback', 'id', []);
+        $this->assertSame([['ai_draft_created', $draftid]], $news());
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret']);
+        $this->assertSame([['ai_draft_accepted', $draftid]], $news());
+        $this->page_with_ai_score();
+        $this->assertSame([['ai_assessment_run', $snapshotid]], $news());
+        [$_GET, $_POST] = [[], []];
+        $this->page();
+        $this->assertSame([], $news());
+
+        $DB->delete_records('ai_policy_register');
+        $this->ai(new \moodle_exception('error'), 1);
+        $this->send(['genai' => 1]);
+        $this->assertSame([], $news());
+        $this->send(['reopen' => 1]);
+        $this->assertSame([['submission_reopened', (int) $this->workspace->id]], $news());
+        $this->send(['reopen' => 1]);
+        $this->assertSame([], $news());
+    }
+
+    /**
+     * A long journal comes page by page.
+     */
+    public function test_long_journal(): void {
+        global $DB;
+        $this->prepare();
+        $add = fn(int $number, int $visibility) => $DB->insert_record('vimipad_journalentry', (object) [
+            'workspaceid' => $this->workspace->id, 'userid' => $this->student->id, 'entrytext' => "Entry $number.",
+            'entryformat' => FORMAT_PLAIN, 'visibility' => $visibility, 'timecreated' => 1000 + $number, 'timemodified' => 1,
+        ]);
+        for ($i = 1; $i <= 50; $i++) {
+            $add($i, 0);
+        }
+        $add(99, 1);
+        $page = $this->page();
+        $this->assertSame(50, substr_count($page, 'Entry '));
+        $this->assertStringNotContainsString('journalpage=', $page);
+        $add(51, 0);
+        $first = [50, 'Entry 51.'];
+        foreach ([0 => $first, 1 => [1, 'Entry 1.'], 2 => $first, -1 => $first] as $number => $want) {
+            $_GET = ['journalpage' => $number];
+            $page = $this->page();
+            $this->assertSame($want[0], substr_count($page, 'Entry '), (string) $number);
+            $this->assertStringContainsString($want[1], $page);
+            $this->assertStringContainsString('journalpage=', $page);
+            $this->assertStringNotContainsString('Entry 99.', $page);
+        }
+    }
+
+    /**
      * What a teacher writes is kept as it is, and is only text wherever it is shown.
      */
     public function test_texts_are_kept(): void {

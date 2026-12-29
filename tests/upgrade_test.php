@@ -179,4 +179,24 @@ final class upgrade_test extends \advanced_testcase {
         $this->assertEquals($before, $DB->get_records('vimipad'));
         $this->assertEquals(7, $before[$instance->id]->grade);
     }
+
+    /**
+     * Maps that were opened again are no submissions any more, all others stay as they are.
+     *
+     * @return void
+     */
+    public function test_reopened_submissions(): void {
+        global $DB;
+        $ids = [];
+        $this->upgrade(2026122901, static fn(\database_manager $manager) => null, function () use ($DB, &$ids): void {
+            foreach (['in' => [1, 7], 'reopened' => [0, 8], 'open' => [0, null]] as $name => [$locked, $snapshotid]) {
+                $ids[$name] = $DB->insert_record('vimipad_workspace', (object) [
+                    'vimipadid' => 1, 'userid' => count($ids) + 5, 'locked' => $locked, 'submittedsnapshotid' => $snapshotid,
+                    'timecreated' => 1, 'timemodified' => 1,
+                ]);
+            }
+        });
+        $now = array_map(fn(int $id) => $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $id]), $ids);
+        $this->assertEquals(['in' => 7, 'reopened' => null, 'open' => null], $now);
+    }
 }

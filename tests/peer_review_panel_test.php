@@ -170,9 +170,18 @@ final class peer_review_panel_test extends \advanced_testcase {
         $this->assertSame('Good', $stored()->reviewcomment);
         $this->assertStringContainsString(get_string('peerreviewdone', 'mod_vimipad'), $this->page('Reviewer'));
 
-        // The comment is kept as it is, and is only text.
+        // The comment is kept as it is, and is only text. The log does not say whose map it is about.
         $text = 'a<b & <script>alert(1)</script>';
+        $sink = $this->redirectEvents();
         $this->assertTrue($this->send('Reviewer', ['peercomment' => $text]));
+        $events = $sink->get_events();
+        $sink->close();
+        $this->assertCount(1, $events);
+        $this->assertInstanceOf(event\peer_review_saved::class, $events[0]);
+        $this->assertEquals(
+            [$this->review->id, $this->users['Reviewer']->id, null, null],
+            [$events[0]->objectid, $events[0]->userid, $events[0]->relateduserid, $events[0]->other]
+        );
         $this->assertSame($text, $stored()->reviewcomment);
         $page = $this->page('Reviewer', (int) $this->review->id);
         $this->assertStringContainsString(s($text), $page);

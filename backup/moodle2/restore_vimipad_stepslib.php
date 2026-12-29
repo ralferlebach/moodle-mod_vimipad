@@ -195,7 +195,8 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
 
         $data = (object) $data;
         $oldid = $data->id;
-        $oldsubmitted = !empty($data->submittedsnapshotid) ? (int) $data->submittedsnapshotid : 0;
+        // In backups from before build 2026122902 a map that was opened again still has its submission.
+        $oldsubmitted = !empty($data->submittedsnapshotid) && !empty($data->locked) ? (int) $data->submittedsnapshotid : 0;
 
         $data->vimipadid = $this->get_new_parentid('vimipad');
         $data->submittedsnapshotid = null;

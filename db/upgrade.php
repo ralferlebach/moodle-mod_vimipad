@@ -505,5 +505,11 @@ function xmldb_vimipad_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026122502, 'vimipad');
     }
 
+    if ($oldversion < 2026122902) {
+        // A submission that was opened again is no submission any more, not even in the lists.
+        $DB->set_field_select('vimipad_workspace', 'submittedsnapshotid', null, 'locked = 0 AND submittedsnapshotid IS NOT NULL');
+        upgrade_mod_savepoint(true, 2026122902, 'vimipad');
+    }
+
     return true;
 }

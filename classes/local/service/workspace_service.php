@@ -299,14 +299,19 @@ class workspace_service {
         // Hold the workspace write lock so a reopen cannot race a submission.
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire($workspaceid);
         try {
+            if (!$DB->record_exists('vimipad_workspace', ['id' => $workspaceid, 'locked' => 1])) {
+                return;
+            }
             $DB->update_record('vimipad_workspace', (object) [
                 'id' => $workspaceid,
                 'locked' => 0,
+                'submittedsnapshotid' => null,
                 'timemodified' => time(),
             ]);
             // Lifecycle contract: reopening withdraws the submitted state of
             // not-yet-graded snapshots (submitted / in review), so completion
-            // and listings revert until a fresh submission. Graded snapshots
+            // reverts until a fresh submission. No list shows the map as handed
+            // in until then, graded or not. Graded snapshots
             // keep their status: the awarded grade and an achieved completion
             // remain as history until a regrade replaces them.
             $DB->execute(
@@ -329,6 +334,10 @@ class workspace_service {
             (int) $workspace->vimipadid,
             (new grading_service())->resolve_recipients($workspace, \context_module::instance($cm->id))
         );
+        \mod_vimipad\event\submission_reopened::create([
+            'context' => \context_module::instance($cm->id),
+            'objectid' => $workspaceid,
+        ])->trigger();
     }
 
     /**

@@ -165,4 +165,31 @@ final class add_journal_entry_capability_test extends externallib_advanced_testc
         $this->expectException(\moodle_exception::class);
         add_journal_entry::execute($this->cm->id, $ownerws, 'hello', false);
     }
+
+    /**
+     * An entry for teachers is logged, without its text. That there is a private one stays private.
+     *
+     * @return void
+     */
+    public function test_log(): void {
+        global $DB;
+        $user = $this->enrol_with_role();
+        $this->setUser($user);
+        $wsid = $this->workspace_for($user);
+        // Where the activity does not allow private entries, there are none.
+        foreach ([[0, false, true], [0, true, true], [1, false, true], [1, true, false]] as [$allowed, $private, $logged]) {
+            $DB->set_field('vimipad', 'journalallowprivate', $allowed, ['id' => $this->instance->id]);
+            $sink = $this->redirectEvents();
+            $id = add_journal_entry::execute($this->cm->id, $wsid, 'Secret', $private)['id'];
+            $events = $sink->get_events();
+            $sink->close();
+            $this->assertCount($logged ? 1 : 0, $events);
+            $this->assertEquals($logged ? 0 : 1, $DB->get_field('vimipad_journalentry', 'visibility', ['id' => $id]));
+            foreach ($events as $event) {
+                $this->assertInstanceOf(event\journal_entry_created::class, $event);
+                $this->assertEquals([$id, $user->id], [$event->objectid, $event->userid]);
+                $this->assertStringNotContainsString('Secret', json_encode($event->get_data()));
+            }
+        }
+    }
 }

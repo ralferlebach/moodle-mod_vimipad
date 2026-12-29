@@ -397,6 +397,11 @@ class view_page {
             && optional_param('allocatereviews', 0, PARAM_BOOL) && confirm_sesskey()
         ) {
             $allocated = (new peer_review_service())->allocate($this->instance);
+            if ($allocated > 0) {
+                \mod_vimipad\event\peer_reviews_allocated::create([
+                    'context' => $this->context, 'objectid' => (int) $this->instance->id, 'other' => ['count' => $allocated],
+                ])->trigger();
+            }
             redirect(
                 new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => 'grade']),
                 get_string('peerreviewallocated', 'mod_vimipad', $allocated)

@@ -22,6 +22,7 @@ use html_writer;
 use html_table;
 use moodle_url;
 use stdClass;
+use mod_vimipad\event;
 use mod_vimipad\local\policy\points_input;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\ai_feedback_service;
@@ -32,6 +33,7 @@ use mod_vimipad\local\service\assess_service;
 use mod_vimipad\local\service\grading_service;
 use mod_vimipad\local\service\journal_service;
 use mod_vimipad\local\service\peer_review_service;
+use mod_vimipad\local\service\snapshot_service;
 use mod_vimipad\local\service\workspace_service;
 use mod_vimipad\form\grade_form;
 
@@ -122,7 +124,7 @@ class grading_panel {
                 'annotation'
             );
             if (trim($commenttext) !== '') {
-                $DB->insert_record('vimipad_annotation', (object) [
+                $annotationid = $DB->insert_record('vimipad_annotation', (object) [
                     'snapshotid' => $snapshotid,
                     'targettype' => $targettype,
                     'targetstableid' => $targetstableid !== '' ? $targetstableid : null,
@@ -132,6 +134,7 @@ class grading_panel {
                     'timecreated' => time(),
                     'timemodified' => time(),
                 ]);
+                event\annotation_created::create(['context' => $context, 'objectid' => $annotationid])->trigger();
             }
             redirect($pageurl, get_string('annotationadded', 'mod_vimipad'));
         }
@@ -149,6 +152,12 @@ class grading_panel {
                 $makeref ? $snapshot->snapshotjson : null,
                 ['id' => $instance->id]
             );
+            $before = (int) ($instance->referencesnapshotid ?? 0);
+            if ($makeref && $before !== $snapshotid) {
+                event\reference_set::create(['context' => $context, 'objectid' => $snapshotid])->trigger();
+            } else if (!$makeref && $before > 0) {
+                event\reference_removed::create(['context' => $context, 'objectid' => $before])->trigger();
+            }
             redirect(
                 $pageurl,
                 get_string($makeref ? 'referenceset' : 'referencecleared', 'mod_vimipad')
@@ -177,7 +186,7 @@ class grading_panel {
                 );
             }
             try {
-                (new ai_feedback_service())->generate_draft(
+                $draftid = (new ai_feedback_service())->generate_draft(
                     $context,
                     $instance,
                     $snapshot,
@@ -185,10 +194,11 @@ class grading_panel {
                     $points,
                     (int) $USER->id
                 );
-                redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
             } catch (\moodle_exception $e) {
                 redirect($pageurl, s($e->getMessage()), null, \core\output\notification::NOTIFY_ERROR);
             }
+            event\ai_draft_created::create(['context' => $context, 'objectid' => $draftid])->trigger();
+            redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
         }
 
         if (optional_param('acceptai', 0, PARAM_BOOL) && confirm_sesskey()) {
@@ -196,10 +206,13 @@ class grading_panel {
             $aifeedbackid = required_param('aifeedbackid', PARAM_INT);
             $acceptedtext = required_param('acceptedtext', PARAM_RAW);
             (new ai_feedback_service())->accept_draft($aifeedbackid, $snapshotid, $acceptedtext);
+            event\ai_draft_accepted::create(['context' => $context, 'objectid' => $aifeedbackid])->trigger();
             redirect($pageurl, get_string('ai:draftaccepted', 'mod_vimipad'));
         }
 
-        $advanced = self::resolve_advanced($cm, $context, $instance, $snapshot);
+        // A submission that was opened again is none any more. It waits for the next one.
+        $withdrawn = (int) $snapshot->status === snapshot_service::STATUS_REOPENED;
+        $advanced = $withdrawn ? null : self::resolve_advanced($cm, $context, $instance, $snapshot);
         if ($advanced !== null) {
             [$form, $gradinginstance, $itemid] = $advanced;
             $data = $form->get_data();
@@ -220,7 +233,7 @@ class grading_panel {
                     get_string('gradesaved', 'mod_vimipad')
                 );
             }
-        } else if (optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
+        } else if (!$withdrawn && optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
             // Without points the form has no field for them.
             $rawgrade = points_input::read('grade', (float) $instance->grade, $pageurl);
             $feedback = optional_param('feedback', '', PARAM_RAW);
@@ -331,8 +344,42 @@ class grading_panel {
             echo html_writer::tag('ul', implode('', $list));
         }
 
-        // Teacher-visible learner journal for this workspace.
-        $journal = (new journal_service())->get_teacher_visible((int) $snapshot->workspaceid);
+        self::render_journal((int) $snapshot->workspaceid, $pageurl);
+        self::render_annotation_form($pageurl, $data, $labels);
+        $acceptedforfeedback = self::render_ai_assistance($context, $instance, $snapshot, $pageurl);
+        self::render_assessment($cm, $context, $instance, $snapshot, $pageurl);
+        self::render_peer_summary($instance, $snapshot);
+        if ((int) $snapshot->status === snapshot_service::STATUS_REOPENED) {
+            return;
+        }
+        // Opening the page changes nothing, so no action has prepared the form then.
+        self::resolve_advanced($cm, $context, $instance, $snapshot);
+        if (self::$advancedform !== null) {
+            echo html_writer::tag('h4', get_string('gradingmethod', 'mod_vimipad'), ['class' => 'mt-4']);
+            self::$advancedform->display();
+        } else {
+            self::render_grade_form($instance, $workspace, $pageurl, $acceptedforfeedback);
+        }
+    }
+
+    /**
+     * Render what the learners have written for teachers along the way, page by page.
+     *
+     * @param int $workspaceid The map.
+     * @param moodle_url $pageurl The detail page URL.
+     * @return void
+     */
+    private static function render_journal(int $workspaceid, moodle_url $pageurl): void {
+        global $DB, $OUTPUT;
+
+        $perpage = 50;
+        $service = new journal_service();
+        $total = $service->count_teacher_visible($workspaceid);
+        $page = optional_param('journalpage', 0, PARAM_INT);
+        if ($page < 0 || $page * $perpage >= $total) {
+            $page = 0;
+        }
+        $journal = $service->get_teacher_visible($workspaceid, $page * $perpage, $perpage);
         if ($journal) {
             echo html_writer::tag('h4', get_string('journal:teacherheading', 'mod_vimipad'), ['class' => 'mt-4']);
             $authorids = [];
@@ -352,19 +399,9 @@ class grading_panel {
                 );
             }
             echo html_writer::tag('ul', implode('', $jitems), ['class' => 'list-unstyled']);
-        }
-
-        self::render_annotation_form($pageurl, $data, $labels);
-        $acceptedforfeedback = self::render_ai_assistance($context, $instance, $snapshot, $pageurl);
-        self::render_assessment($cm, $context, $instance, $snapshot, $pageurl);
-        self::render_peer_summary($instance, $snapshot);
-        // Opening the page changes nothing, so no action has prepared the form then.
-        self::resolve_advanced($cm, $context, $instance, $snapshot);
-        if (self::$advancedform !== null) {
-            echo html_writer::tag('h4', get_string('gradingmethod', 'mod_vimipad'), ['class' => 'mt-4']);
-            self::$advancedform->display();
-        } else {
-            self::render_grade_form($instance, $workspace, $pageurl, $acceptedforfeedback);
+            if ($total > $perpage) {
+                echo $OUTPUT->paging_bar($total, $page, $perpage, $pageurl, 'journalpage');
+            }
         }
     }
 
@@ -520,6 +557,7 @@ class grading_panel {
             echo html_writer::div(get_string('scoreunavailable', 'mod_vimipad'), 'text-muted small');
             return;
         }
+        event\ai_assessment_run::create(['context' => $context, 'objectid' => (int) $snapshot->id])->trigger();
         self::render_result($instance, $result);
     }
 

@@ -155,8 +155,9 @@ class peer_review_service {
                JOIN {vimipad_snapshot} s ON s.id = pr.snapshotid
                JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
               WHERE ws.vimipadid = :vid AND pr.reviewerid = :reviewerid AND $shared
+                    AND (pr.status = :done OR s.id = ws.submittedsnapshotid)
            ORDER BY pr.timeallocated ASC, pr.id ASC",
-            $params + ['vid' => (int) $instance->id, 'reviewerid' => $reviewerid]
+            $params + ['vid' => (int) $instance->id, 'reviewerid' => $reviewerid, 'done' => self::STATUS_SUBMITTED]
         );
     }
 
@@ -205,7 +206,8 @@ class peer_review_service {
     }
 
     /**
-     * Take back the allocations between separate groups that nobody has answered yet.
+     * Take back the allocations that nobody has answered yet between separate groups, and those
+     * of maps that were opened again or handed in anew.
      *
      * @param stdClass $instance The activity instance.
      */
@@ -218,7 +220,8 @@ class peer_review_service {
                FROM {vimipad_peerreview} pr
                JOIN {vimipad_snapshot} s ON s.id = pr.snapshotid
                JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-              WHERE ws.vimipadid = :vid AND pr.status = :allocated AND NOT ($shared)",
+              WHERE ws.vimipadid = :vid AND pr.status = :allocated
+                    AND (NOT ($shared) OR ws.submittedsnapshotid IS NULL OR ws.submittedsnapshotid <> s.id)",
             $params + ['vid' => (int) $instance->id, 'allocated' => self::STATUS_ALLOCATED]
         );
         $DB->delete_records_list('vimipad_peerreview', 'id', $ids);

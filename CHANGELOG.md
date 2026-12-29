@@ -8,7 +8,7 @@
 
 
 
-## 1.1.1, build 2026122901
+## 1.1.1, build 2026122902
 
 A maintenance release after an external review. Nothing has to be done after the update.
 
@@ -38,11 +38,22 @@ A maintenance release after an external review. Nothing has to be done after the
   name of a missing text.
 - When a group hands in together through the web services, the submission is logged and the
   others get the same messages as from the page.
+- A submission that a teacher has opened again is no submission any more. It leaves the list of
+  submissions, live galleries and the peer reviews still to be written, until the map is handed
+  in again. A gallery with stored copies follows with its next refresh. Without a grade it cannot
+  be graded in the meantime. Grades that were given stay, and so do reviews.
 - Points for parts of a map that a scorer from somebody else gives are shown with their name.
   Reviewers no longer see "0%" where such a scorer gives no score.
 
+### Added
+- The log shows annotations, setting and removing the reference solution, drafts and assessments
+  by the AI service, reopened submissions, journal entries for teachers, allocated and saved peer
+  reviews, and exports. It contains no texts, does not say whose map a review is about, and does
+  not mention private journal entries.
+
 ### Changed
 - The editor contains React 19.3.1 instead of 18.3.1.
+- A long journal is shown page by page where a teacher grades, as in the journal tab.
 
 ### Build and tests
 - Updates of the build tools, the test tools and the GitHub actions.

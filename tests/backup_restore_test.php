@@ -140,7 +140,9 @@ final class backup_restore_test extends \advanced_testcase {
             'workspaceid' => $workspaceid, 'revision' => 2, 'snapshotjson' => '{"nodes":2}',
             'submittedby' => $USER->id, 'status' => 1, 'timecreated' => $now,
         ]);
-        $DB->set_field('vimipad_workspace', 'submittedsnapshotid', $snapshotid, ['id' => $workspaceid]);
+        $DB->update_record('vimipad_workspace', (object) [
+            'id' => $workspaceid, 'submittedsnapshotid' => $snapshotid, 'locked' => 1,
+        ]);
         $DB->insert_record('vimipad_annotation', (object) [
             'snapshotid' => $snapshotid, 'targettype' => 'node', 'targetstableid' => 'node_aaaaaaaaaaaa',
             'commenttext' => 'Good starting point', 'commentformat' => FORMAT_HTML,

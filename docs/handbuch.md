@@ -332,6 +332,13 @@ abgelehnt, und nichts ändert sich. Feedback ohne Punkte ist möglich und erreic
 Lernenden. Bei einer gemeinsamen Map bekommen nur Mitglieder eine Bewertung, die abgeben
 dürfen; wer eine Gruppe nur betreut, bekommt keine.
 
+**Wieder öffnen:** Öffnet eine Lehrkraft eine Abgabe wieder, ist sie keine Abgabe mehr. Sie
+fehlt in der Abgabenliste, in Live-Galerien und bei den offenen Peer-Reviews, bis die Map neu
+abgegeben wird. Eine Galerie mit gespeicherten Kopien folgt bei der nächsten Aktualisierung.
+Ohne Note lässt sie sich so lange nicht bewerten; eine vergebene Note bleibt und lässt sich
+berichtigen. Jede Abgabe wird mit ihrem Zeitpunkt für sich gespeichert, auch frühere bleiben
+erhalten. Als Abgabe zählt immer nur die letzte.
+
 **Gesperrte Elemente (Vorlagen):** Lehrende können Elemente sperren, zum Beispiel in
 einer vorgegebenen Map. Lernende können gesperrte Elemente nicht ändern und die Sperre
 nicht aufheben, auch nicht über einen Import. Ein Element mit einer gesperrten

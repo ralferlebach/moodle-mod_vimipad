@@ -165,6 +165,12 @@ class export_service {
             'xml' => $this->export_xml($instance, $workspace, $profile),
             default => throw new \moodle_exception('error:unknownexportformat', 'mod_vimipad', '', $format),
         };
+        $cm = get_coursemodule_from_instance('vimipad', (int) $instance->id, (int) $instance->course, false, MUST_EXIST);
+        \mod_vimipad\event\map_exported::create([
+            'context' => \context_module::instance($cm->id),
+            'objectid' => (int) $workspace->id,
+            'other' => ['format' => $format],
+        ])->trigger();
         return ['content' => $content, 'name' => $this->filename($instance, $profile, $format), 'type' => "application/$format"];
     }
 }

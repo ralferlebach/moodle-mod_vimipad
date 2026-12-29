@@ -357,7 +357,7 @@ final class group_access_test extends \advanced_testcase {
         // Reopened and changed: what was handed in and the current map now differ.
         (new workspace_service())->reopen((int) $workspace->id);
         $current = $DB->get_record('vimipad_workspace', ['id' => $workspace->id]);
-        $this->assertEquals($snapshot->id, $current->submittedsnapshotid);
+        $this->assertNull($current->submittedsnapshotid);
         (new local\service\operation_service())->apply(
             (int) $workspace->id,
             (int) $current->currentrevision,

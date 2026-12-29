@@ -336,7 +336,13 @@ final class pages_test extends \advanced_testcase {
         $this->refused('invalidrecord', 'export.php', ['workspaceid' => 0] + $params);
         $service = new local\service\export_service();
         foreach (['json', 'xml'] as $format) {
+            $sink = $this->redirectEvents();
             $file = $service->file($this->instance, $workspace, $format);
+            $events = $sink->get_events();
+            $sink->close();
+            $this->assertCount(1, $events);
+            $this->assertInstanceOf(event\map_exported::class, $events[0]);
+            $this->assertEquals([$workspace->id, ['format' => $format]], [$events[0]->objectid, $events[0]->other]);
             $this->assertSame("application/$format", $file['type']);
             $this->assertStringEndsWith(".$format", $file['name']);
             $this->assertStringNotContainsString('<', $file['name']);
@@ -590,9 +596,17 @@ final class pages_test extends \advanced_testcase {
         }
         $DB->set_field('vimipad_snapshot', 'status', 1, ['id' => $workspace->snapshotid]);
         $this->act(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid, 'reopen' => 1]);
+        // Then it is no submission any more, until the map is handed in again.
         $page = $this->view(['tab' => 'grade']);
-        $this->assertStringContainsString(get_string('phase_reopened', 'mod_vimipad'), $page);
+        $this->assertStringNotContainsString('snapshotid=' . $workspace->snapshotid, $page);
+        $this->assertStringNotContainsString('Ada X', $page);
         $this->assertStringNotContainsString('[[', $page);
+        $this->setUser($this->people['Ada']);
+        $this->act(['tab' => 'journal', 'dosubmit' => 1]);
+        $this->setUser($this->people['Teacher']);
+        $workspace->snapshotid = $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $workspace->id]);
+        $page = $this->view(['tab' => 'grade']);
+        $this->assertStringContainsString('snapshotid=' . $workspace->snapshotid, $page);
 
         // The details, with the way the map came about.
         $page = $this->view(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid]);
@@ -609,8 +623,18 @@ final class pages_test extends \advanced_testcase {
         $DB->update_record('vimipad_workspace', (object) [
             'id' => $other->id, 'userid' => $this->people['Ben']->id, 'groupid' => null,
         ]);
+        $sink = $this->redirectEvents();
         $this->act(['tab' => 'grade', 'allocatereviews' => 1]);
         $this->assertGreaterThan(0, $DB->count_records('vimipad_peerreview'));
+        // A second time there is nothing left to give out, and nothing to log.
+        $this->act(['tab' => 'grade', 'allocatereviews' => 1]);
+        $events = array_values(array_filter(
+            $sink->get_events(),
+            static fn(\core\event\base $one): bool => $one instanceof event\peer_reviews_allocated
+        ));
+        $sink->close();
+        $this->assertCount(1, $events);
+        $this->assertSame(['count' => $DB->count_records('vimipad_peerreview')], $events[0]->other);
 
         for ($i = 0; $i < 50; $i++) {
             $id = $DB->insert_record('vimipad_workspace', (object) [
