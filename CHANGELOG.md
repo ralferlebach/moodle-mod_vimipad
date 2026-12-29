@@ -8,6 +8,16 @@
 
 
 
+## 1.2.0-dev, build 2026122907
+
+No changes to the plugin itself. A state for development, not for real use.
+
+### Build and tests
+- If the database breaks down while a grade is saved, nothing is logged and nobody's activity is complete, and saving
+  once more brings it to an end. The same goes for a peer review and an accepted AI draft. Tests with a database that
+  refuses to write show this. (#45, #48)
+- A browser story for saving something twice, for a request that is lost and for the next attempt. (#45)
+
 ## 1.2.0-dev, build 2026122906
 
 A state for development, not for real use.

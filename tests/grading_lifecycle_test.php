@@ -41,14 +41,15 @@ final class grading_lifecycle_test extends \advanced_testcase {
     /**
      * Create a course and a group-mode activity with two group members.
      *
+     * @param array $settings More settings of the activity.
      * @return array{0: \stdClass, 1: \stdClass, 2: \stdClass, 3: \stdClass, 4: \stdClass, 5: \stdClass}
      *     [course, instance, group, membera, memberb, workspace]
      */
-    private function setup_group_activity(): array {
+    private function setup_group_activity(array $settings = []): array {
         global $DB;
         $gen = $this->getDataGenerator();
-        $course = $gen->create_course();
-        $instance = $gen->create_module('vimipad', [
+        $course = $gen->create_course(['enablecompletion' => 1]);
+        $instance = $gen->create_module('vimipad', $settings + [
             'course' => $course->id, 'grade' => 100, 'collaborationmode' => workspace_service::MODE_GROUP,
         ]);
         $membera = $gen->create_user();
@@ -125,6 +126,64 @@ final class grading_lifecycle_test extends \advanced_testcase {
         $this->assertSame(0, $save(null, ''));
         $this->assertEquals([[null, ''], [null, ''], [null, '']], $book());
         $this->assertCount(2, $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id]));
+    }
+
+    /**
+     * If the database breaks down, nobody is told that a grade has been saved, and no activity is complete.
+     *
+     * Before the grades are stored, nothing of them is there. After that, saving once more brings it to an end.
+     */
+    public function test_a_grade_that_is_cut_off(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once($CFG->libdir . '/completionlib.php');
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $this->resetAfterTest();
+        $this->preventResetByRollback();
+        [$course, $instance, , $membera, $memberb, $workspace] = $this->setup_group_activity([
+            'completion' => COMPLETION_TRACKING_AUTOMATIC, 'completiongraded' => 1,
+        ]);
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        $cm = get_coursemodule_from_instance('vimipad', $instance->id);
+        $ids = [(int) $membera->id, (int) $memberb->id];
+        $sink = $this->redirectEvents();
+        $save = fn(float $grade) => (new grading_service())
+            ->save_grade($instance, $workspace, $snapshotid, $grade, 'Good', FORMAT_PLAIN, 2);
+        // The grades here, those in the gradebook, whether it counts as graded, who is done, how often it was logged.
+        $state = function () use ($DB, $course, $instance, $ids, $cm, $snapshotid, $sink): array {
+            $book = grade_get_grades($course->id, 'mod', 'vimipad', $instance->id, $ids)->items[0]->grades;
+            $completion = new \completion_info($course);
+            $logged = array_filter($sink->get_events(), static fn($one) => $one instanceof \mod_vimipad\event\snapshot_graded);
+            $sink->clear();
+            return [
+                array_map('floatval', $DB->get_fieldset_select('vimipad_grade', 'grade', '1 = 1 ORDER BY userid')),
+                array_map(static fn(int $id): ?float => $book[$id]->grade === null ? null : (float) $book[$id]->grade, $ids),
+                (int) $DB->get_field('vimipad_snapshot', 'status', ['id' => $snapshotid]) === snapshot_service::STATUS_GRADED,
+                array_map(static fn(int $id): int => (int) $completion->get_data($cm, false, $id)->completionstate, $ids),
+                count($logged),
+            ];
+        };
+        $nothing = [[], [null, null], false, [0, 0], 0];
+        $this->assertSame($nothing, $state());
+
+        // With the second person's grade here: all or nothing.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('vimipad_grade', 1, fn() => $save(80.0)));
+        $this->assertSame($nothing, $state());
+
+        // With the second person's grade in the gradebook: it lacks that one, and nothing is said to be graded.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('grade_grades', 1, fn() => $save(80.0)));
+        $this->assertSame([[80.0, 80.0], [80.0, null], false, [0, 0], 0], $state());
+
+        $save(80.0);
+        $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 1], $state());
+        $save(80.0);
+        $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 0], $state());
+
+        // A correction that is cut off leaves the old grade.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('vimipad_grade', 1, fn() => $save(60.0)));
+        $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 0], $state());
+        $save(60.0);
+        $this->assertSame([[60.0, 60.0], [60.0, 60.0], true, [1, 1], 1], $state());
     }
 
     /**

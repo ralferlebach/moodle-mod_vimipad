@@ -24,12 +24,12 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version = 2026122906;
+$plugin->version = 2026122907;
 $plugin->requires = 2024100700; // Moodle 4.5.
 $plugin->component = 'vimipadassess_sms';
 $plugin->maturity = MATURITY_ALPHA;
 $plugin->release = '1.2.0-dev';
 
 $plugin->dependencies = [
-    'mod_vimipad' => 2026122906,
+    'mod_vimipad' => 2026122907,
 ];

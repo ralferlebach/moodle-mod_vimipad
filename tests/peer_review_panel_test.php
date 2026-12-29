@@ -202,6 +202,22 @@ final class peer_review_panel_test extends \advanced_testcase {
         $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '0']));
         $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '250']));
 
+        // If the database breaks down there is no review and nothing in the log, and the next attempt counts.
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $before = $stored();
+        $changed = ['peercomment' => $text, 'peerscore' => '45'];
+        $sink = $this->redirectEvents();
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during(
+            'vimipad_peerreview',
+            0,
+            fn() => $this->send('Reviewer', $changed)
+        ));
+        $sink->close();
+        $this->assertSame([], $sink->get_events());
+        $this->assertEquals($before, $stored());
+        $this->assertSame(1, $news($changed));
+        $this->assertSame(0, $news($changed));
+
         $page = $this->page('Reviewer', (int) $this->review->id);
         $this->assertStringContainsString(s($text), $page);
         $this->assertStringNotContainsString($text, $page);

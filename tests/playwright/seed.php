@@ -159,6 +159,7 @@ $peerinfo->completion = 0;
 $peerinfo->completiongraded = 0;
 $peerinfo->peerreviewmode = 1;
 $peerinfo->peerreviewcount = 1;
+$peerinfo->aienabled = 1;
 $peercreated = add_moduleinfo($peerinfo, $course);
 $peerinstance = $DB->get_record('vimipad', ['id' => $peercreated->instance], '*', MUST_EXIST);
 $peercontext = context_module::instance($peercreated->coursemodule);
@@ -169,8 +170,11 @@ foreach ([$usera, $userb] as $author) {
     (new \mod_vimipad\local\service\operation_service())
         ->apply((int) $workspace->id, 0, 'node_create', ['type' => 'concept', 'label' => $label], (int) $author->id);
     $workspace = $workspaces->find_for_user($peerinstance, (int) $author->id);
-    (new \mod_vimipad\local\service\snapshot_service())
+    $submission = (new \mod_vimipad\local\service\snapshot_service())
         ->create_submission($peerinstance, $workspace, $peercontext, (int) $author->id);
+    // A draft as an AI service would have left it. The stories need no service.
+    (new \mod_vimipad\local\service\ai_feedback_service())
+        ->store_draft((int) $submission['snapshot']->id, (int) $teacher->id, '', 'Draft for ' . $author->firstname, 'Seed');
 }
 (new \mod_vimipad\local\service\peer_review_service())->allocate($peerinstance);
 $peerpath = '/mod/vimipad/view.php?id=' . $peercreated->coursemodule;

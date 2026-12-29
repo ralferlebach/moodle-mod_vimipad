@@ -16,15 +16,14 @@
 /**
  * User-story browser tests for mod_vimipad, grouped by role (Admin, Teacher,
  * Student). Each test records a video on every run - see playwright.config.ts.
- * The stories are specified in ViMi_User_Stories.md.
  *
  * Requires a seeded, running site - see seed.php and README.md.
  */
 
-import {test, expect} from '@playwright/test';
+import {test, expect, Page} from '@playwright/test';
 import {readEnv} from './support/env';
 import {
-    login, openEditor, addConcept, openListView, saveMap, openCourse, openTab, callService, canvasNode,
+    login, openEditor, addConcept, openListView, saveMap, openCourse, openTab, callService, canvasNode, scriptsReady,
 } from './support/vimipad';
 
 const env = readEnv();
@@ -178,6 +177,90 @@ test.describe('mod_vimipad - Teacher stories', () => {
 
         await learner.context().close();
         await teacher.context().close();
+    });
+
+    // T4: saving something twice is one step, and one that did not arrive is none. The learner's part, a
+    // review, follows the same rule. The log of the course, which teachers read, is what counts.
+    test('T4 - the same once more is not logged, and a failed attempt can be repeated', async ({browser}) => {
+        test.setTimeout(120_000);
+        const cmid = new URLSearchParams(env.peerPath.split('?')[1]).get('id')!;
+        const stamp = Date.now().toString(36);
+        const teacher = await (await browser.newContext()).newPage();
+        const reviewer = await (await browser.newContext()).newPage();
+        await login(teacher, env.baseURL, env.teacher);
+        await login(reviewer, env.baseURL, env.userB);
+        const log = await teacher.context().newPage();
+        const logged = async(event: string) => {
+            await log.goto(`${env.baseURL}/report/log/index.php?chooselog=1&id=${env.courseId}&modid=${cmid}&perpage=1000&lang=en`);
+            await expect(log.locator('#region-main')).toContainText('Peer review');
+            return log.locator('#region-main').getByRole('cell', {name: event, exact: true}).count();
+        };
+        // The request never arrives. The browser shows its own page, and whoever comes back finds the state from before.
+        const cutOff = async(page: Page, press: () => Promise<void>) => {
+            const lost = page.waitForEvent('requestfailed', request => request.method() === 'POST');
+            await page.route('**/mod/vimipad/view.php**', route =>
+                (route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.fallback()));
+            await press().catch(() => undefined);
+            await lost;
+            await page.unroute('**/mod/vimipad/view.php**');
+        };
+
+        const review = async() => {
+            await openTab(reviewer, env.baseURL, env.peerPath, {tab: 'peer'});
+            await reviewer.getByRole('link', {name: /^(Review|Edit)/}).click();
+            await expect(reviewer.locator('#region-main')).toContainText('a<b of Ada');
+        };
+        const submission = async() => {
+            await openTab(teacher, env.baseURL, env.peerPath, {tab: 'grade'});
+            await teacher.getByRole('row', {name: new RegExp(env.userA.fullname)}).getByRole('link', {name: 'View and grade'}).click();
+            await scriptsReady(teacher);
+        };
+        const steps = [{
+            event: 'Your review', page: reviewer, open: review, done: 'Your review was saved.',
+            fields: {'#vimipad-peerscore': '64', '#vimipad-peercomment': `Review ${stamp}`}, button: 'Save review',
+        }, {
+            event: 'Edit and accept the feedback', page: teacher, open: submission, done: 'Feedback accepted.',
+            fields: {'#vimipad-ai-accepted': `Draft, revised ${stamp}`}, button: 'Accept as feedback',
+        }, {
+            event: 'Snapshot graded', page: teacher, open: submission, done: 'Grade saved.',
+            fields: {'input[name="grade"]': '73', 'textarea[name="feedback"]': `Feedback ${stamp}`}, button: 'Save grade',
+        }];
+        for (const {event, page, open, done, fields, button} of steps) {
+            const entries = Object.entries(fields);
+            const values = async() => Promise.all(entries.map(([field]) => page.locator(field).inputValue()));
+            const press = () => page.locator('#region-main').getByRole('button', {name: button}).click();
+            const fill = async() => {
+                for (const [field, value] of entries) {
+                    await page.locator(field).fill(value);
+                }
+            };
+            const before = await logged(event);
+            await open();
+            const old = await values();
+            await fill();
+            await cutOff(page, press);
+            await open();
+            expect(await values(), event).toEqual(old);
+            expect(await logged(event), event).toBe(before);
+
+            // The next attempt arrives, and is there after opening the page again.
+            await fill();
+            await press();
+            await expect(page.getByText(done).first()).toBeVisible();
+            await open();
+            const stored = await values();
+            expect(stored.map((value, i) => (/^\d/.test(value) ? String(Number(value)) : value) === entries[i][1])).not.toContain(false);
+            expect(await logged(event), event).toBe(before + 1);
+
+            // Once more without a change: the page says the same, the log does not.
+            await press();
+            await expect(page.getByText(done).first()).toBeVisible();
+            await open();
+            expect(await values(), event).toEqual(stored);
+            expect(await logged(event), event).toBe(before + 1);
+        }
+        await teacher.context().close();
+        await reviewer.context().close();
     });
 });
 

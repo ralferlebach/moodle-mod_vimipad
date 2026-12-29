@@ -382,7 +382,13 @@ final class grading_panel_test extends \advanced_testcase {
         $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret']);
         $this->assertSame([], $news());
         $this->assertEquals($accepted, $DB->get_record('vimipad_aifeedback', ['id' => $draftid]));
-        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret, too']);
+        // Neither is one that the database did not take.
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $another = ['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret, too'];
+        $this->assertTrue(fixtures\failing_database::during('vimipad_aifeedback', 0, fn() => $this->send($another)));
+        $this->assertSame([], $news());
+        $this->assertEquals($accepted, $DB->get_record('vimipad_aifeedback', ['id' => $draftid]));
+        $this->send($another);
         $this->assertSame([['ai_draft_accepted', $draftid]], $news());
         try {
             $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => str_repeat('x', 20001)]);
