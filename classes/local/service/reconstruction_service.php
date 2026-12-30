@@ -110,6 +110,15 @@ class reconstruction_service {
         array &$relations,
         array &$containers
     ): void {
+        if ($type === operation_type::ARRANGE) {
+            foreach (is_array($payload['containers'] ?? null) ? $payload['containers'] : [] as $entry) {
+                if (is_array($entry) && is_string($entry['stableid'] ?? null) && isset($containers[$entry['stableid']])) {
+                    $containers[$entry['stableid']]->geometryjson = $entry['geometryjson'] ?? null;
+                }
+            }
+            return;
+        }
+
         $stableid = $payload['stableid'] ?? null;
         if (!is_string($stableid) || !operation_type::is_stored_id($stableid)) {
             // No element has such an id. Only a backup that was changed by hand can contain one.

@@ -132,6 +132,9 @@ und keine gespeicherte vimipad-Instanz.
 
 - `profiles::all(): string[]` - alle bekannten Profil-Keys.
 - `profiles::exists(string $profile): bool`
+- `profiles::form_configs(string $expected, string ...$maps): array` - die Formkonfigurationen zu den Maps, die
+  gleich gezeigt werden, nach Profil. Jede Map wird damit nach ihrer eigenen Form gezeichnet, auch wenn der
+  Host eine andere erwartet hat (seit 1.2.0).
 - `profiles::form_config(string $profile): array` - vollständige Formkonfig
   (`profile`, `name`, `allowedshapes`, `defaultshape`, `line`, `bifurcation`);
   für unbekannte Profile ein sicherer Fallback.

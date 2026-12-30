@@ -144,9 +144,12 @@ export class PollClient {
             const poll = raw as PollResult;
             const rttMs = clock() - started;
 
-            const hasOperations = poll.operations.length > 0;
+            // A request of the timer and one after a hint can be under way at the same time. What the other
+            // one has brought already is not applied again: an older change would undo a later one.
+            const operations = poll.operations.filter(operation => operation.revision > this.revision);
+            const hasOperations = operations.length > 0;
             if (hasOperations && this.opts.onOperations) {
-                this.opts.onOperations(poll.operations);
+                this.opts.onOperations(operations);
             }
             if (this.opts.onPresence) {
                 this.opts.onPresence(poll.leases);
@@ -157,7 +160,8 @@ export class PollClient {
             // with a layout of our own is left out: it would undo on the screen what the
             // person has just moved. The next poll brings the layout as it is then.
             if (!this.opts.layoutMark || (mark !== null && this.opts.layoutMark() === mark)) {
-                if (poll.layoutjson && this.opts.onLayout) {
+                const outdated = typeof poll.layouttime === 'number' && poll.layouttime < this.layoutTime;
+                if (poll.layoutjson && !outdated && this.opts.onLayout) {
                     this.opts.onLayout(poll.layoutjson);
                 }
                 if (typeof poll.layouttime === 'number' && poll.layouttime > this.layoutTime) {
@@ -174,8 +178,8 @@ export class PollClient {
             // last received operation so a later batch is not skipped; otherwise
             // catch up to the workspace's current revision.
             if (hasOperations) {
-                this.revision = poll.operations[poll.operations.length - 1].revision;
-            } else if (poll.revision > this.revision) {
+                this.revision = operations[operations.length - 1].revision;
+            } else if (poll.operations.length === 0 && poll.revision > this.revision) {
                 this.revision = poll.revision;
             }
 

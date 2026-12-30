@@ -24,20 +24,12 @@
 
 import React from 'react';
 import {EditorState} from '../store/reducer';
-import {CanvasGeometry, connectionEnds} from '../canvas/connection_route';
-import {freeConnectorPath, labelPoint, offsetAnchors} from '../canvas/connection_geometry';
+import {CanvasGeometry} from '../canvas/connection_route';
+import {drawRelation} from '../canvas/relation_path';
 import {LineStyle} from '../canvas/form_config';
 import {InteractionState, isEditing, isSelected} from '../canvas/interaction';
-import {orthogonalRoute, relLinePath, treeBusPath} from '../canvas/node_geometry';
 import {relationTypeStyle} from '../relation_types';
 import {vdbg} from '../debug';
-
-/**
- * Straight run at each connector end, in canvas units. Covers the arrow marker
- * (markerWidth 7 scaled by the stroke width) so the head sits on a straight
- * piece and therefore points the way the connection really goes.
- */
-const ARROW_STUB = 12;
 
 /** The colour of what is selected. */
 const selColor = 'var(--vimipad-selected, #2563eb)';
@@ -58,6 +50,8 @@ interface Props {
     onSelect: (event: React.PointerEvent, stableid: string) => void;
     /** Begin to edit a label. */
     onEdit: (stableid: string, label: string) => void;
+    /** The id of the arrowhead of this drawing. */
+    arrow: string;
 }
 
 /**
@@ -67,32 +61,14 @@ interface Props {
  * @returns The two layers.
  */
 export function CanvasConnections(props: Props): React.ReactElement {
-    const {state, interaction, geometry, line, tree, editValue, onEditValue, onEditKeyDown, onSelect, onEdit} = props;
+    const {state, interaction, geometry, line, tree, editValue, onEditValue, onEditKeyDown, onSelect, onEdit, arrow} = props;
+    const drawings = state.relations.map(rel => drawRelation(rel, state.nodes, geometry, line, tree));
 
     return (
         <>
             {/* Layer 1 (bottom): connector lines and their hit targets. */}
-            {state.relations.map(rel => {
-                const {fromC, toC, fromSize, toSize, fromShape, toShape, station, slotOffset, baseFrom, baseTo}
-                    = connectionEnds(rel, state.nodes, geometry, tree);
-                // Multiple relations between the same pair are shifted symmetrically
-                // perpendicular to the direct line, so they run parallel.
-                // Right-angled connectors pick their axis first and anchor on
-                // the edge they actually meet, so the last segment arrives
-                // perpendicular to that edge and the arrowhead points into the
-                // node rather than along its side.
-                const ortho = (!tree && line === 'orthogonal' && !station)
-                    ? orthogonalRoute(
-                        fromC, fromSize, fromShape, toC, toSize, toShape,
-                        geometry.edgeSlots.get(`${rel.stableid}\u0000s`) ?? slotOffset,
-                        geometry.edgeSlots.get(`${rel.stableid}\u0000t`) ?? slotOffset
-                    )
-                    : null;
-                const shifted = tree || ortho
-                    ? {from: ortho ? ortho.from : baseFrom, to: ortho ? ortho.to : baseTo}
-                    : offsetAnchors(baseFrom, baseTo, slotOffset);
-                const from = shifted.from;
-                const to = shifted.to;
+            {state.relations.map((rel, index) => {
+                const {from, to, d: path} = drawings[index];
                 const selected = isSelected(interaction, 'relation', rel.stableid);
                 const d = rel.direction ?? 0;
                 // Typed relations (argument/causal maps) get a colour and, for
@@ -100,21 +76,14 @@ export function CanvasConnections(props: Props): React.ReactElement {
                 const relStyle = relationTypeStyle(rel.type);
                 const typeColor = relStyle?.color ?? 'currentColor';
                 const relDash = relStyle?.dash;
-                const path = tree
-                    ? treeBusPath(fromC, fromSize, toC, toSize)
-                    : (ortho
-                        ? ortho.d
-                        : (line === 'curved'
-                            ? freeConnectorPath(from, to, ARROW_STUB)
-                            : relLinePath(from, to, line)));
                 const stroke = selected ? selColor : typeColor;
                 // A typed relation may ask for more or less weight than the
                 // default, which is how a flow reads stronger than an influence.
                 const strokeWidth = (selected ? 2.5 : 1.5) * (relStyle?.weight ?? 1);
-                const markerStart = d === -1 || d === 2 ? 'url(#vimipad-arrow)' : undefined;
-                const markerEnd = d === 1 || d === 2 ? 'url(#vimipad-arrow)' : undefined;
+                const markerStart = d === -1 || d === 2 ? `url(#${arrow})` : undefined;
+                const markerEnd = d === 1 || d === 2 ? `url(#${arrow})` : undefined;
                 return (
-                    <g key={`line-${rel.stableid}`} className="vimipad-canvas-relation">
+                    <g key={`line-${rel.stableid}`} className="vimipad-canvas-relation" data-vimipad-id={rel.stableid}>
                         {path ? (
                             <path
                                 d={path}
@@ -164,17 +133,9 @@ export function CanvasConnections(props: Props): React.ReactElement {
             })}
 
             {/* Layer 2 (middle): connector labels, inline editors and the direction dock. */}
-            {state.relations.map(rel => {
-                // Anchor the label on the same routed connection as the line layer,
-                // including the parallel-sibling offset, so multi-relation labels
-                // follow their own connector instead of piling on the centre line.
-                const {slotOffset, baseFrom, baseTo} = connectionEnds(rel, state.nodes, geometry, tree);
-                const anchors = tree ? {from: baseFrom, to: baseTo} : offsetAnchors(baseFrom, baseTo, slotOffset);
-                // The label sits at the curve peak: the midpoint lifted perpendicular
-                // by the sibling offset, matching freeConnectorPath's own bulge.
-                const peak = labelPoint(anchors.from, anchors.to, slotOffset);
-                const midX = peak.x;
-                const midY = peak.y;
+            {state.relations.map((rel, index) => {
+                // The label belongs to its own line, also where several run side by side.
+                const {x: midX, y: midY} = drawings[index].label;
                 const editing = isEditing(interaction, 'relation', rel.stableid);
                 return (
                     <g key={`lbl-${rel.stableid}`} className="vimipad-canvas-relation">

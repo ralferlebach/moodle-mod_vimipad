@@ -45,6 +45,7 @@ export type EditorAction =
     | {kind: 'updateContainer'; stableid: string; label?: string; type?: string;
         geometryjson?: string; metadatajson?: string}
     | {kind: 'deleteContainer'; stableid: string}
+    | {kind: 'arrangeContainers'; containers: {stableid: string; geometryjson: string}[]}
     | {kind: 'setLocked'; locked: number}
     | {kind: 'setProfile'; profile: string};
 
@@ -146,6 +147,14 @@ export function reduce(state: EditorState, action: EditorState | EditorAction): 
                         metadatajson: act.metadatajson ?? c.metadatajson,
                     }
                     : c),
+            };
+        }
+        case 'arrangeContainers': {
+            const boxes = new Map(act.containers.map(c => [c.stableid, c.geometryjson]));
+            return {
+                ...state,
+                containers: (state.containers ?? []).map(c => boxes.has(c.stableid)
+                    ? {...c, geometryjson: boxes.get(c.stableid)} : c),
             };
         }
         case 'deleteContainer': {

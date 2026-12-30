@@ -28,6 +28,8 @@ const baseURL = process.env.VIMIPAD_BASE_URL ?? 'http://localhost:8000';
 export default defineConfig({
     testDir: '.',
     testMatch: '**/*.spec.ts',
+    // One set of pictures for every system. What may differ between systems is in the stories.
+    snapshotPathTemplate: 'pictures/{arg}{ext}',
     // Collaboration relies on polling, so give assertions time to converge.
     timeout: 60_000,
     expect: {timeout: 15_000},
@@ -46,7 +48,8 @@ export default defineConfig({
         // Record everything on every run - success included - so the report
         // shows real usage, not just pass/fail rows. This was the reason the
         // previous report looked empty: video and trace were off for green runs.
-        video: 'on',
+        // At the size of the window: scaled down as usual, nobody can read it.
+        video: {mode: 'on', size: {width: 1280, height: 720}},
         trace: 'on',
         screenshot: 'on',
     },

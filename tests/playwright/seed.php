@@ -410,11 +410,48 @@ foreach (['viewer' => 'viewallgroups', 'helper' => 'editallgroups'] as $kind => 
     role_assign($roleid, $tutor->id, context_course::instance($course->id)->id);
 }
 
+// Every reference map in an activity of its own, as an import of a teacher leaves it.
+$referencedir = __DIR__ . '/../fixtures/representation';
+$referencepaths = [];
+foreach (json_decode(file_get_contents($referencedir . '/maps.json'), true) as $map) {
+    $referenceinfo = clone $moduleinfo;
+    $referenceinfo->name = 'Reference ' . $map['id'];
+    $referenceinfo->intro = 'Reference map';
+    $referenceinfo->defaultprofile = $map['profile'];
+    $referencecreated = add_moduleinfo($referenceinfo, $course);
+    $referenceinstance = $DB->get_record('vimipad', ['id' => $referencecreated->instance], '*', MUST_EXIST);
+    $workspace = $workspaces->get_or_create_for_user(
+        $referenceinstance,
+        context_module::instance($referencecreated->coursemodule),
+        (int) $usera->id
+    );
+    (new \mod_vimipad\local\service\import_service())->import_json(
+        json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'profile' => $map['profile'], 'data' => $map['stored']]),
+        $workspace,
+        (int) $usera->id,
+        'replace'
+    );
+    $referencepaths[$map['id']] = '/mod/vimipad/view.php?id=' . $referencecreated->coursemodule;
+}
+
+// Fresh activities for the stories about the canvas, tidying up, states and the player.
+$freshpaths = [];
+foreach (['canvas', 'touch', 'tidy', 'conflict', 'states', 'player'] as $name) {
+    $freshinfo = clone $moduleinfo;
+    $freshinfo->name = 'Story ' . $name;
+    $freshinfo->grade = 100;
+    $freshcreated = add_moduleinfo($freshinfo, $course);
+    $freshpaths[$name] = '/mod/vimipad/view.php?id=' . $freshcreated->coursemodule;
+}
+
 // Print shell exports for the Playwright run. The base URL is derived from the
 // site's own wwwroot, so `eval "$(php seed.php)"` sets everything the run needs
 // and works for any install location (root or subdirectory) without a manual
 // VIMIPAD_BASE_URL. The specs still allow overriding it via the environment.
 echo "export VIMIPAD_BASE_URL='{$CFG->wwwroot}'\n";
+echo "export VIMIPAD_REFERENCE_DIR='" . realpath($referencedir) . "'\n";
+echo "export VIMIPAD_REFERENCE_PATHS='" . json_encode($referencepaths) . "'\n";
+echo "export VIMIPAD_STORY_PATHS='" . json_encode($freshpaths) . "'\n";
 echo "export VIMIPAD_FLOW_PATH='{$flowpath}'\n";
 echo "export VIMIPAD_FISHBONE_PATH='{$fishpath}'\n";
 echo "export VIMIPAD_STOCKFLOW_PATH='{$stockflowpath}'\n";

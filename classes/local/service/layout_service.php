@@ -55,6 +55,7 @@ class layout_service {
      *     position yet (first placement) is not pinned. Empty by default (no
      *     enforcement — e.g. the import path or a bypassing manager). Null for
      *     whichever are locked once it is this layout's turn.
+     * @param string $origin 'undo' or 'redo' if it takes back or repeats an earlier change, otherwise 'edit'.
      * @return void
      * @throws \moodle_exception If the layout is being written concurrently and the lock times out.
      */
@@ -65,9 +66,10 @@ class layout_service {
         string $viewportjson,
         int $userid,
         string $mode = 'replace',
-        ?array $pinnedstableids = []
+        ?array $pinnedstableids = [],
+        string $origin = 'edit'
     ): void {
-        self::assert_valid($layoutjson, $viewportjson);
+        self::assert_valid($layoutjson, $viewportjson, $mode === 'merge');
         // Positions are part of what is handed in, and say what is in which container. So a
         // layout takes turns with every other change and with the submission. Whether a vote
         // is under way is asked only then: asked before, one could begin in between.
@@ -87,7 +89,8 @@ class layout_service {
                         $viewportjson,
                         $userid,
                         $mode,
-                        $pinnedstableids
+                        $pinnedstableids,
+                        $origin
                     )
                 );
             } finally {
@@ -178,6 +181,8 @@ class layout_service {
      * @param int $userid The acting user id.
      * @param string $mode 'replace' or 'merge'.
      * @param array $pinnedstableids Node stable ids to pin to their stored geometry.
+     * @param string $origin How it came about, see operation_type::ORIGINS.
+     * @param int $batch The step it is a part of, or 0 if it is one by itself.
      * @return void
      * @throws \moodle_exception If the layout is too large or malformed.
      */
@@ -188,10 +193,12 @@ class layout_service {
         string $viewportjson,
         int $userid,
         string $mode,
-        array $pinnedstableids = []
+        array $pinnedstableids = [],
+        string $origin = 'edit',
+        int $batch = 0
     ): void {
-        self::assert_valid($layoutjson, $viewportjson);
-        $this->write($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+        self::assert_valid($layoutjson, $viewportjson, $mode === 'merge');
+        $this->write($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids, $origin, $batch);
     }
 
     /**
@@ -200,14 +207,15 @@ class layout_service {
      *
      * @param string $layoutjson The layout JSON payload.
      * @param string $viewportjson The viewport JSON payload.
+     * @param bool $patch Whether the layout is a change to the stored one, in which null takes an entry away.
      * @return void
      * @throws \moodle_exception If the layout is too large or malformed.
      */
-    public static function assert_valid(string $layoutjson, string $viewportjson = ''): void {
+    public static function assert_valid(string $layoutjson, string $viewportjson = '', bool $patch = false): void {
         $max = \mod_vimipad\local\policy\limits::MAX_LAYOUT_BYTES;
         \mod_vimipad\local\policy\limits::check_bytes($layoutjson, $max, 'layout');
         \mod_vimipad\local\policy\limits::check_bytes($viewportjson, $max, 'viewport');
-        \mod_vimipad\local\policy\layout_policy::validate_layout($layoutjson);
+        \mod_vimipad\local\policy\layout_policy::validate_layout($layoutjson, $patch);
         \mod_vimipad\local\policy\layout_policy::validate_viewport($viewportjson);
     }
 
@@ -221,6 +229,8 @@ class layout_service {
      * @param int $userid The acting user id.
      * @param string $mode 'replace' or 'merge'.
      * @param array $pinnedstableids Node stable ids to pin to their stored geometry.
+     * @param string $origin How it came about.
+     * @param int $batch The step it is a part of, or 0.
      * @return void
      */
     private function write(
@@ -230,7 +240,9 @@ class layout_service {
         string $viewportjson,
         int $userid,
         string $mode,
-        array $pinnedstableids = []
+        array $pinnedstableids,
+        string $origin,
+        int $batch
     ): void {
         global $DB;
 
@@ -240,9 +252,11 @@ class layout_service {
             ['workspaceid' => $workspaceid, 'profile' => $profile]
         );
 
-        if ($mode === 'merge' && $existing && $existing->layoutjson !== null && $existing->layoutjson !== '') {
-            $layoutjson = self::merge_layout($existing->layoutjson, $layoutjson);
-            if ($viewportjson === '' && $existing->viewportjson !== null) {
+        if ($mode === 'merge') {
+            $layoutjson = layout_history::encode(
+                layout_history::apply(layout_history::decode((string) ($existing->layoutjson ?? '')), $layoutjson)
+            );
+            if ($viewportjson === '' && $existing && $existing->viewportjson !== null) {
                 $viewportjson = $existing->viewportjson;
             }
         }
@@ -274,7 +288,7 @@ class layout_service {
                 'timemodified' => $now,
                 'layoutrevision' => $revision,
             ]);
-            $this->append_history($workspaceid, $profile, $layoutjson, $userid);
+            layout_history::add($workspaceid, $profile, $layoutjson, $userid, $origin, $batch);
             return;
         }
 
@@ -287,84 +301,13 @@ class layout_service {
             'timemodified' => $now,
             'layoutrevision' => $revision,
         ]);
-        $this->append_history($workspaceid, $profile, $layoutjson, $userid);
-    }
-
-    /** Maximum layout-history rows kept per workspace/profile. */
-    private const MAX_HISTORY = 400;
-
-    /**
-     * Append the current layout to the append-only history, so a past revision
-     * can later be replayed with the topology it actually had.
-     *
-     * The row is tagged with the workspace's semantic revision at this moment;
-     * a replay of revision N picks the newest history row with revision <= N.
-     * Consecutive identical layouts are de-duplicated, and the history is capped
-     * per workspace/profile (oldest rows pruned) to bound growth.
-     *
-     * @param int $workspaceid The workspace id.
-     * @param string $profile The diagram profile.
-     * @param string $layoutjson The layout JSON just written.
-     * @param int $userid The acting user id.
-     * @return void
-     */
-    private function append_history(int $workspaceid, string $profile, string $layoutjson, int $userid): void {
-        global $DB;
-
-        // The semantic revision current right now (positions are non-revisioned,
-        // so we correlate them to the op-log by the workspace revision at save
-        // time). A missing workspace row (shouldn't happen) means revision 0.
-        $revision = (int) ($DB->get_field('vimipad_workspace', 'currentrevision', ['id' => $workspaceid]) ?: 0);
-
-        // De-duplicate: skip if the newest history row for this profile already
-        // holds an identical layout (e.g. an idempotent re-save).
-        $last = $DB->get_records(
-            'vimipad_layouthist',
-            ['workspaceid' => $workspaceid, 'profile' => $profile],
-            'revision DESC, id DESC',
-            'id, layoutjson',
-            0,
-            1
-        );
-        $lastrow = $last ? reset($last) : null;
-        if ($lastrow && (string) $lastrow->layoutjson === (string) $layoutjson) {
-            return;
-        }
-
-        $DB->insert_record('vimipad_layouthist', (object) [
-            'workspaceid' => $workspaceid,
-            'profile' => $profile,
-            'revision' => $revision,
-            'layoutjson' => $layoutjson,
-            'modifiedby' => $userid,
-            'timecreated' => clock::now(),
-        ]);
-
-        // Cap the history: prune the oldest rows beyond the budget.
-        $count = $DB->count_records('vimipad_layouthist', ['workspaceid' => $workspaceid, 'profile' => $profile]);
-        if ($count > self::MAX_HISTORY) {
-            $excess = $count - self::MAX_HISTORY;
-            $oldest = $DB->get_records(
-                'vimipad_layouthist',
-                ['workspaceid' => $workspaceid, 'profile' => $profile],
-                'revision ASC, id ASC',
-                'id',
-                0,
-                $excess
-            );
-            if ($oldest) {
-                $DB->delete_records_list('vimipad_layouthist', 'id', array_keys($oldest));
-            }
-        }
+        layout_history::add($workspaceid, $profile, $layoutjson, $userid, $origin, $batch);
     }
 
     /**
      * The stored layout JSON as it was at (or before) a given revision.
      *
-     * Returns the newest history row whose revision is <= the target, so a
-     * replay shows the topology that was current at that revision. An empty
-     * string means no layout was recorded that early (the caller falls back to
-     * an automatic layout).
+     * An empty string means no layout was recorded that early.
      *
      * @param int $workspaceid The workspace id.
      * @param string $profile The diagram profile.
@@ -372,76 +315,23 @@ class layout_service {
      * @return string The layout JSON, or '' when none applies.
      */
     public function layout_at_revision(int $workspaceid, string $profile, int $revision): string {
-        global $DB;
-
-        $rows = $DB->get_records_select(
-            'vimipad_layouthist',
-            'workspaceid = :wsid AND profile = :profile AND revision <= :rev',
-            ['wsid' => $workspaceid, 'profile' => $profile, 'rev' => $revision],
-            'revision DESC, id DESC',
-            'id, layoutjson',
-            0,
-            1
-        );
-        $row = $rows ? reset($rows) : null;
-        return $row && $row->layoutjson !== null ? (string) $row->layoutjson : '';
+        return layout_history::at($workspaceid, $profile, layout_history::newest_id($workspaceid, $profile, $revision));
     }
 
     /**
      * The full layout history for a workspace/profile, as {revision, layoutjson}
-     * entries in ascending revision order. Used by the replay player to pick the
-     * layout for each frame client-side.
+     * entries in the order in which they were saved, each of them whole.
      *
      * @param int $workspaceid The workspace id.
      * @param string $profile The diagram profile.
      * @return array[] List of ['revision' => int, 'layoutjson' => string].
      */
     public function layout_history(int $workspaceid, string $profile): array {
-        global $DB;
-
-        $rows = $DB->get_records(
-            'vimipad_layouthist',
-            ['workspaceid' => $workspaceid, 'profile' => $profile],
-            'revision ASC, id ASC',
-            'id, revision, layoutjson'
-        );
         $out = [];
-        foreach ($rows as $row) {
-            $out[] = [
-                'revision' => (int) $row->revision,
-                'layoutjson' => $row->layoutjson !== null ? (string) $row->layoutjson : '',
-            ];
+        foreach (layout_history::all($workspaceid, $profile) as $revision => $layoutjson) {
+            $out[] = ['revision' => $revision, 'layoutjson' => $layoutjson];
         }
         return $out;
-    }
-
-    /**
-     * Merge a layout patch (per-node positions and sizes) into a stored layout.
-     *
-     * @param string $storedjson The stored layout JSON.
-     * @param string $patchjson The incoming patch layout JSON.
-     * @return string The merged layout JSON.
-     */
-    private static function merge_layout(string $storedjson, string $patchjson): string {
-        $stored = json_decode($storedjson, true);
-        $patch = json_decode($patchjson, true);
-        if (!is_array($patch)) {
-            return $storedjson;
-        }
-        if (!is_array($stored)) {
-            return $patchjson;
-        }
-
-        $merged = $stored;
-        $merged['v'] = $patch['v'] ?? ($stored['v'] ?? 1);
-        if (isset($patch['pos']) && is_array($patch['pos'])) {
-            $merged['pos'] = array_merge(is_array($stored['pos'] ?? null) ? $stored['pos'] : [], $patch['pos']);
-        }
-        if (isset($patch['size']) && is_array($patch['size'])) {
-            $merged['size'] = array_merge(is_array($stored['size'] ?? null) ? $stored['size'] : [], $patch['size']);
-        }
-
-        return json_encode($merged);
     }
 
     /**

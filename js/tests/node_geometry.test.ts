@@ -22,7 +22,7 @@
  */
 
 import {
-    clampSize, clampView, edgePoint, MAX_H, MAX_W, MIN_H, MIN_W,
+    clampSize, edgePoint, MAX_H, MAX_W, MIN_H, MIN_W,
     nodeHeight, nodeWidth, profileLine, relLinePath, treeBusPath,
 } from '../src/canvas/node_geometry';
 
@@ -44,13 +44,6 @@ describe('node geometry helpers', () => {
         expect(clampSize(5, 5)).toEqual({w: MIN_W, h: MIN_H});
         expect(clampSize(9999, 9999)).toEqual({w: MAX_W, h: MAX_H});
         expect(clampSize(100.4, 80.6)).toEqual({w: 100, h: 81});
-    });
-
-    test('clampView keeps the viewport within the canvas', () => {
-        const v = clampView({x: -50, y: -50, w: 200, h: 100});
-        expect(v.x).toBe(0);
-        expect(v.y).toBe(0);
-        expect(v.w).toBe(200);
     });
 
     test('profileLine maps display types to line styles', () => {

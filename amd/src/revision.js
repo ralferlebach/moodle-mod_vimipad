@@ -43,7 +43,14 @@ const STRING_KEYS = [
     'revision:play', 'revision:pause', 'revision:playtitle', 'revision:scrubber',
     'revision:speed',
     'revision:historyincomplete',
-    'revision:historytruncated',
+    'revision:from', 'revision:to', 'revision:start', 'revision:now', 'revision:refresh',
+    'revision:first', 'revision:back', 'revision:forward', 'revision:last', 'revision:restart', 'revision:step',
+    'revision:pauses', 'revision:pauseflexible', 'revision:pauseshint',
+    'revision:still', 'revision:contentgap', 'revision:layoutgap',
+    'revision:person', 'revision:elements',
+    'revision:act_create', 'revision:act_change', 'revision:act_delete', 'revision:act_layout',
+    'revision:act_arrange', 'revision:act_import', 'revision:act_undo', 'revision:act_redo',
+    'states:kept', 'states:submission',
 ];
 
 /**
@@ -79,55 +86,47 @@ const loadViewer = (needed) => new Promise((resolve, reject) => {
 });
 
 /**
- * Wire the journal revision buttons on the page.
+ * Wire the buttons that show a state of a map or play how it came about.
  *
  * @param {number} cmid The course module id.
  * @returns {Promise<void>}
  */
 export const init = async(cmid) => {
     const buttons = Array.prototype.slice.call(document.querySelectorAll('[data-vimipad-revision]'));
-    const playButtons = Array.prototype.slice.call(document.querySelectorAll('[data-vimipad-play-revision]'));
+    const playButtons = Array.prototype.slice.call(document.querySelectorAll('[data-vimipad-play]'));
     const container = document.getElementById('vimipad-revision-viewer');
     if ((buttons.length === 0 && playButtons.length === 0) || !container) {
         return;
     }
 
+    // The buttons react from the start. What they need is on its way, and a click waits for it.
+    const loaded = Promise.all([loadStrings(), loadViewer(['mountRevision', 'mountPlayer']), loadTransport()]);
+    const onClick = (button, mount) => button.addEventListener('click', async() => {
+        try {
+            const [strings, editor, callService] = await loaded;
+            mount(editor, {
+                cmid,
+                workspaceid: parseInt(button.dataset.workspaceid || '0', 10),
+                callService,
+                getString: (key) => strings[key] ?? key,
+            });
+            container.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+        } catch (error) {
+            Notification.exception(error);
+        }
+    });
+
+    buttons.forEach((button) => onClick(button, (editor, options) => editor.mountRevision(container, {
+        ...options,
+        revision: parseInt(button.dataset.vimipadRevision || '0', 10),
+    })));
+    playButtons.forEach((button) => onClick(button, (editor, options) => editor.mountPlayer(container, {
+        ...options,
+        from: button.dataset.vimipadPlayFrom,
+        to: button.dataset.vimipadPlay,
+    })));
     try {
-        const [strings, editor, callService] = await Promise.all([
-            loadStrings(), loadViewer(['mountRevision', 'mountPlayer']), loadTransport(),
-        ]);
-        const getString = (key) => strings[key] ?? key;
-
-        buttons.forEach((button) => {
-            button.addEventListener('click', () => {
-                const workspaceid = parseInt(button.dataset.workspaceid || '0', 10);
-                const revision = parseInt(button.dataset.vimipadRevision || '0', 10);
-                editor.mountRevision(container, {
-                    cmid,
-                    workspaceid,
-                    revision,
-                    callService,
-                    getString,
-                });
-                container.scrollIntoView({behavior: 'smooth', block: 'nearest'});
-            });
-        });
-
-        playButtons.forEach((button) => {
-            button.addEventListener('click', () => {
-                const workspaceid = parseInt(button.dataset.workspaceid || '0', 10);
-                const maxRevision = parseInt(button.dataset.vimipadPlayRevision || '0', 10);
-                editor.mountPlayer(container, {
-                    cmid,
-                    workspaceid,
-                    revision: maxRevision,
-                    maxRevision,
-                    callService,
-                    getString,
-                });
-                container.scrollIntoView({behavior: 'smooth', block: 'nearest'});
-            });
-        });
+        await loaded;
     } catch (error) {
         Notification.exception(error);
     }

@@ -240,26 +240,6 @@ final class edge_cases_test extends \advanced_testcase {
     }
 
     /**
-     * The history of positions keeps the newest entries and no more than its limit.
-     */
-    public function test_history_of_positions_is_limited(): void {
-        global $DB;
-        $limit = (new \ReflectionClassConstant(layout_service::class, 'MAX_HISTORY'))->getValue();
-        $rows = [];
-        for ($revision = -$limit; $revision < 0; $revision++) {
-            $rows[] = (object) [
-                'workspaceid' => $this->workspace->id, 'profile' => 'conceptmap', 'revision' => $revision, 'timecreated' => 1,
-            ];
-        }
-        $DB->insert_records('vimipad_layouthist', $rows);
-        (new layout_service())
-            ->save((int) $this->workspace->id, 'conceptmap', '{"v":1,"pos":{},"size":{}}', '', (int) $this->learner->id, 'replace');
-        $this->assertSame($limit, $DB->count_records('vimipad_layouthist'));
-        $this->assertFalse($DB->record_exists('vimipad_layouthist', ['revision' => -$limit]));
-        $this->assertTrue($DB->record_exists('vimipad_layouthist', ['revision' => -1]));
-    }
-
-    /**
      * Without the right to view there is no map, whatever else a role allows, and a web
      * service creates none for those who may only look.
      */

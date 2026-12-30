@@ -26,7 +26,7 @@ The parts
 | Access rules | `classes/local/access.php` | the only place that decides about maps and submissions |
 | Services | `classes/local/service/` | the work itself: operations, layout, locks, import, snapshots, grading, journal, reviews |
 | Editor | `js/src/`, built into `amd/build/editor_lazy.min.js` | canvas and list view, React |
-| Diagram forms | `form/`, subplugins `vimipadform_*` | shapes, connectors and relation types of a form |
+| Diagram forms | `form/`, subplugins `vimipadform_*` | shapes, connectors and relation types of a form, and how it is tidied up |
 | Scorers | `assess/`, subplugins `vimipadassess_*` | compare a map with a reference or describe it |
 | Interface for other plugins | `classes/api/`, `classes/profile/` | see [design/public-api.md](design/public-api.md) |
 
@@ -40,7 +40,23 @@ A change, from the browser to the others
 4. The others ask for news every few seconds, or are told by the push service that there are some. They get
    the logged operation. The history of a map is replayed from the same log.
 
-Positions and sizes are not revisions. They are saved apart, with a history of their own.
+Positions, sizes and routes of lines are not revisions. They are saved apart, with a history of their own. A row of it
+says which revision it belongs to and how it came about: edited, undone, redone, imported or tidied up. What
+belongs together has the same `batch` in both logs.
+
+Tidying up is worked out in the browser and stored by `apply_arrangement` in one transaction, containers included. The
+server refuses it if the map has changed since, or if somebody holds one of the elements. See [design/tidying-up.md](design/tidying-up.md).
+
+States and the player
+---------------------
+
+A state is a place in both histories: a revision, and a row of the layout. Interim states (`vimipad_savepoint`) and
+submissions know theirs. `history_service` hands out the steps between two of them in the order in which they
+happened, in portions, and the player goes through the pictures that follow from them. The first and the last picture are
+the stored states themselves, so gaps in an old history can never change them. Names are looked up when
+the player asks, with the rights of that moment.
+
+`contribution_service` counts the same steps for whoever grades a submission, up to that submission. It stores nothing.
 
 A submission is a copy: `snapshot_service` freezes elements, layout and, for a group, its members. It locks
 the map. What is graded, scored, reviewed and shown in galleries is this copy. If a teacher opens it again, it is
@@ -55,6 +71,14 @@ stays as a marked row, so that undoing brings back the same one. Elements have i
 (`node_` and twelve hexadecimal digits); export, backup and the other plugins refer to them.
 
 The time comes from `\mod_vimipad\local\clock`, which asks the clock of Moodle. Tests can stop it.
+
+How a map looks
+---------------
+
+There is one drawing component, `CanvasView`, for the editor and for everything that shows a map, in all four plugins.
+Where a map is only shown, the page brings the forms along that its maps need (`form_configs()`), because an activity may have
+another form by now than a map from last week. `tests/fixtures/representation/` has maps with every shape, connector and form
+and what they have to look like, and PHPUnit, Jest and Playwright compare every way to the screen with it.
 
 Interfaces to the outside
 -------------------------

@@ -33,25 +33,21 @@
  */
 
 import React, {useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
-import {CANVAS_HEIGHT, CANVAS_WIDTH, clampToCanvas} from '../graph/autolayout';
+import {withinReach} from '../graph/autolayout';
 import {EditorState} from '../store/reducer';
-import {LayoutMap, Point, Size, SizeMap, FormConfig, VimiNode} from '../types';
-import {NodeShape} from '../canvas/shape_catalog';
-import {formClampShape, formLine, formShared, LineStyle} from '../canvas/form_config';
-import {fishboneRouting} from '../canvas/fishbone_geometry';
-import {fishboneTopology} from '../graph/fishbone_topology';
-import {
-    clampSize, clampView, nodeHeight, nodeWidth, profileLine,
-} from '../canvas/node_geometry';
+import {LayoutMap, Point, RouteMap, Size, SizeMap, FormConfig} from '../types';
+import {clampSize} from '../canvas/node_geometry';
+import {Bounds, drawnBounds} from '../canvas/content_bounds';
+import {placeMap} from '../canvas/map_geometry';
+import {Attribution} from '../canvas/attribution';
+import {CanvasAttribution} from './CanvasAttribution';
 import {labelBox, shapeElement} from '../canvas/shapes';
 import {useFullview} from '../hooks/use_fullview';
+import {useViewport} from '../hooks/use_viewport';
 import {parseNodeStyle} from '../canvas/node_style';
 import {BoxCorner, boxFromDrag, ContainerBox, isDrawable, moveBox, parseGeometry, resizeBoxCorner, serializeGeometry} from '../canvas/container_geometry';
 import {isLocked, readGroupLocks, writeGroupLocks, LockGroup, isGroupLocked} from '../canvas/element_lock';
-import {screenToViewBox} from '../canvas/viewport';
-import {computeContentBounds} from '../canvas/svg_export';
 import {editableToText} from '../canvas/editable_text';
-import {slotsAlongEdges, slotsOfSiblings} from '../canvas/connection_route';
 import {NodeFormatToolbar} from './NodeFormatToolbar';
 import {RelationMenu} from './RelationMenu';
 import {CanvasConnections} from './CanvasConnections';
@@ -79,7 +75,18 @@ interface Props {
     formconfig?: FormConfig;
     /** Stored manual node sizes; nodes without one use a label-derived size. */
     sizes: SizeMap;
+    /** The ways of relations that have been led around something. */
+    routes?: RouteMap;
+    /**
+     * What has to be in sight while the map is only read, if that is more than the map itself:
+     * a player keeps its picture still for a whole film.
+     */
+    scene?: Bounds | null;
+    /** Who has touched what with the step that is shown, in a player. */
+    attribution?: Attribution | null;
     disabled: boolean;
+    /** An edit is on its way to the server. The canvas is disabled, but this is no map to be read only. */
+    busy?: boolean;
     onNodeMoved: (stableid: string, point: Point) => void;
     /** Commit a manual resize (layout channel, like move). */
     onNodeResized?: (stableid: string, size: Size) => void;
@@ -111,7 +118,8 @@ interface Props {
     onRedo?: () => void;
     canUndo?: boolean;
     canRedo?: boolean;
-    onReArrange?: () => void;
+    /** Tidy up the map, or what is selected: the ids of nodes and containers. */
+    onTidy?: (mode: 'gentle' | 'rebuild', selection: Set<string> | null) => void;
     /** True while an arrange is in flight; disables the button for feedback. */
     arrangeBusy?: boolean;
     /** Embedded mode: hide the graphic export control. */
@@ -151,13 +159,11 @@ interface Props {
 const HANDLE = 9;
 /** Finger-friendly hit area around each corner handle (touch targets). */
 const HANDLE_HIT = 26;
-// Pan/zoom viewport limits: view width can shrink to a 4x zoom-in, grow to full canvas.
-const MIN_VIEW_W = CANVAS_WIDTH * 0.25;
-const MAX_VIEW_W = CANVAS_WIDTH;
-const VIEW_ASPECT = CANVAS_HEIGHT / CANVAS_WIDTH;
-// Open on a comfortable window centred on the canvas middle (where new content is
-// placed) rather than the whole large canvas, which would appear zoomed far out.
-const INITIAL_VIEW_W = Math.min(CANVAS_WIDTH, 1100);
+/** Tells the drawings on one page apart. */
+let drawings = 0;
+
+/** The fewest pixels that make a click a drag, so that a trembling hand moves nothing. */
+const DRAG_START = 3;
 
 /**
  * Render the SVG canvas.
@@ -171,7 +177,7 @@ export function CanvasView(props: Props): React.ReactElement {
         onDeleteNode, onDeleteRelation, onRenameNode, onRenameRelation, t,
         isLockedByOther, beginEdit, endEdit, onSelectionChange, onChangeStyle, onDuplicateNode,
         onCreateRelation, onChangeDirection, onChangeRelationType,
-        onUndo, onRedo, canUndo, canRedo, onReArrange, arrangeBusy,
+        onUndo, onRedo, canUndo, canRedo, onTidy, arrangeBusy,
         onExportSvg, onExportPng, onExportPdf,
     } = props;
 
@@ -187,68 +193,21 @@ export function CanvasView(props: Props): React.ReactElement {
         const next = {...current, [group]: !current[group]};
         props.onSetElementLock?.(kind, stableid, writeGroupLocks(metadatajson, next));
     };
-    // Rendering rules for the active display type: prefer the backend form config,
-    // fall back to the built-in profile defaults when it is absent.
-    const relLine: LineStyle = formLine(formconfig, profileLine(profile));
-    const sharedBifurcation = formShared(formconfig, profile === 'tree');
     const svgRef = useRef<SVGSVGElement>(null);
     // Manual double-click detection: pointer capture on nodes swallows native dblclick.
     const lastNodeClick = useRef<{id: string; t: number}>({id: '', t: 0});
-    // Pan/zoom viewport (SVG viewBox) plus a ref mirror for use inside gesture handlers.
-    const [view, setView] = useState({
-        x: (CANVAS_WIDTH - INITIAL_VIEW_W) / 2,
-        y: (CANVAS_HEIGHT - INITIAL_VIEW_W * VIEW_ASPECT) / 2,
-        w: INITIAL_VIEW_W,
-        h: INITIAL_VIEW_W * VIEW_ASPECT,
-    });
-    const viewRef = useRef(view);
-    useEffect(() => { viewRef.current = view; }, [view]);
-
-    // In read-only views (revision viewer, journal replay, player) the node
-    // positions come from the saved layout and can sit anywhere on the large
-    // canvas, so the fixed, canvas-centred starting viewport would clip content
-    // that lies outside it — nodes appear to be missing and containers look
-    // misplaced. Fit the viewport to the actual content instead, until the user
-    // pans or zooms (then their framing is respected).
-    const userPannedRef = useRef(false);
-    useEffect(() => {
-        if (!disabled || userPannedRef.current) {
-            return;
-        }
-        const hasContent = state.nodes.length > 0 || (state.containers?.length ?? 0) > 0;
-        if (!hasContent) {
-            return;
-        }
-        const bounds = computeContentBounds(
-            state.nodes, layout, sizes, 120, view, state.containers ?? []
-        );
-        // Grow the content box to the viewport aspect ratio, keep it centred, and
-        // clamp its size and position to the canvas.
-        let w = Math.max(bounds.w, bounds.h / VIEW_ASPECT);
-        w = Math.min(MAX_VIEW_W, Math.max(MIN_VIEW_W, w));
-        let h = w * VIEW_ASPECT;
-        if (h < bounds.h) {
-            h = bounds.h;
-            w = h / VIEW_ASPECT;
-        }
-        const cx = bounds.x + bounds.w / 2;
-        const cy = bounds.y + bounds.h / 2;
-        setView(clampView({x: cx - w / 2, y: cy - h / 2, w, h}));
-        // Intentionally not depending on `view`: this fits on content changes
-        // (e.g. scrubbing the player to a new revision), not on its own updates.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [disabled, state.nodes, state.containers, layout, sizes]);
-
+    // The references inside a drawing go by id, and the browser takes the first element of that
+    // name on the page: two maps side by side would share an arrowhead, and lose it as soon as
+    // the first one is folded away.
+    const [uid] = useState(() => { drawings += 1; return `vimipad-canvas-${drawings}`; });
     const wrapRef = useRef<HTMLDivElement>(null);
     const {expanded, fallback: fallbackFs, toggle: toggleFullview} = useFullview(wrapRef);
 
-    // Active pointers on the background, for one-finger pan and two-finger pinch.
-    const pointers = useRef<Map<number, {x: number; y: number}>>(new Map());
-    const panStart = useRef<{cx: number; cy: number; vx: number; vy: number} | null>(null);
-    const pinchDist = useRef<number | null>(null);
     const [dragId, setDragId] = useState<string | null>(null);
     const [dragPos, setDragPos] = useState<Point | null>(null);
     const [moved, setMoved] = useState(false);
+    // Where a dragged node is held: from the pointer to its middle, and where the pointer was.
+    const grip = useRef({x: 0, y: 0, clientX: 0, clientY: 0});
     const [resizeId, setResizeId] = useState<string | null>(null);
     const [resizeSize, setResizeSize] = useState<Size | null>(null);
     // Refs mirror the drag state so the async lock callback and the
@@ -288,6 +247,29 @@ export function CanvasView(props: Props): React.ReactElement {
     // Dragging a new connection out of a node's connector dock.
     const [connectFrom, setConnectFrom] = useState<string | null>(null);
     const [connectTo, setConnectTo] = useState<Point | null>(null);
+
+    // Several elements at once, for tidying up a part of the map. They are added by a click with
+    // Shift or Ctrl, by drawing a frame around them, or one by one while the tool is on.
+    const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
+    const [selecting, setSelecting] = useState(false);
+    const [lasso, setLasso] = useState<{start: Point; box: ContainerBox} | null>(null);
+    const selection = useMemo(() => {
+        const known = new Set([...state.nodes, ...state.containers ?? []].map(el => el.stableid));
+        const one = interaction.selected && interaction.selected.kind !== 'relation' ? [interaction.selected.id] : [];
+        return new Set([...(marked.size > 0 ? marked : one)].filter(id => known.has(id)));
+    }, [marked, interaction.selected, state.nodes, state.containers]);
+    const mark = useCallback((stableid: string) => setMarked(before => {
+        const next = new Set(before.size > 0 || interaction.selected === null || interaction.selected.kind === 'relation'
+            ? before : [interaction.selected.id]);
+        if (!next.delete(stableid)) {
+            next.add(stableid);
+        }
+        return next;
+    }), [interaction.selected]);
+    /** Whether a click adds to the selection rather than beginning a new one. */
+    const adds = useCallback((event: React.PointerEvent): boolean =>
+        !disabled && onTidy !== undefined && (selecting || event.shiftKey || event.ctrlKey || event.metaKey),
+    [disabled, onTidy, selecting]);
 
     // Surface the current selection so the host can show a format bar for it.
     useEffect(() => {
@@ -333,33 +315,16 @@ export function CanvasView(props: Props): React.ReactElement {
         enforcementActive && isGroupLocked(containerMetaById.get(stableid), 'move'),
         [enforcementActive, containerMetaById]);
 
-    const positionOf = useCallback((stableid: string): Point => {
-        if (dragId === stableid && dragPos) {
-            return dragPos;
-        }
-        return layout[stableid] ?? {x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2};
-    }, [dragId, dragPos, layout]);
-
-    /**
-     * The shape a node is drawn with, clamped to what the profile permits.
-     *
-     * Connector anchoring needs the same shape the renderer uses, otherwise an
-     * arrow ends on a boundary that was never drawn.
-     *
-     * @param node The node, or undefined when a relation dangles.
-     * @returns The resolved node shape.
-     */
-    const shapeOfNode = useCallback((node: VimiNode | undefined): NodeShape =>
-        formClampShape(formconfig, profile, node ? parseNodeStyle(node.metadatajson).shape : undefined),
-    [formconfig, profile]);
-
-    const sizeOf = useCallback((stableid: string, label: string): Size => {
-        if (resizeId === stableid && resizeSize) {
-            return resizeSize;
-        }
-        const width = nodeWidth(label);
-        return sizes[stableid] ?? {w: width, h: nodeHeight(label, width)};
-    }, [resizeId, resizeSize, sizes]);
+    // The map as it is drawn at this moment, with what is being dragged where it is.
+    const shown = useMemo(() => placeMap({
+        nodes: state.nodes, relations: state.relations, containers: state.containers, profile, formconfig,
+        positions: dragId !== null && dragPos ? {...layout, [dragId]: dragPos} : layout,
+        sizes: resizeId !== null && resizeSize ? {...sizes, [resizeId]: resizeSize} : sizes,
+        routes: props.routes,
+    }), [state.nodes, state.relations, state.containers, profile, formconfig, layout, sizes, props.routes,
+        dragId, dragPos, resizeId, resizeSize]);
+    const {positionOf, sizeOf, shapeOfNode} = shown.geometry;
+    const {fishbone} = shown;
 
     // First node whose box contains the given canvas point, if any.
     const nodeAt = useCallback((point: Point): string | null => {
@@ -373,67 +338,19 @@ export function CanvasView(props: Props): React.ReactElement {
         return null;
     }, [state.nodes, positionOf, sizeOf]);
 
-    const toSvgPoint = useCallback((clientX: number, clientY: number): Point => {
-        const svg = svgRef.current;
-        if (!svg) {
-            return {x: 0, y: 0};
-        }
-        // Prefer the browser's own matrix: it accounts for the viewBox, for
-        // preserveAspectRatio letterboxing and for any CSS transform on an
-        // ancestor (e.g. the full-view wrapper).
-        const ctm = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
-        if (ctm) {
-            const pt = svg.createSVGPoint();
-            pt.x = clientX;
-            pt.y = clientY;
-            const local = pt.matrixTransform(ctm.inverse());
-            return {x: local.x, y: local.y};
-        }
-        // Fallback (no CTM available, e.g. in jsdom): replicate "xMidYMid meet".
-        const rect = svg.getBoundingClientRect();
-        return screenToViewBox({x: clientX, y: clientY}, rect, viewRef.current);
-    }, []);
-
-    // Only right-angled connectors need a place of their own along an edge. The other styles
-    // fan out from the centre already.
-    const edgeSlots = useMemo(
-        () => relLine === 'orthogonal' ? slotsAlongEdges(state.relations, positionOf) : new Map<string, number>(),
-        [relLine, state.relations, positionOf]
-    );
-    const siblingSlots = useMemo(() => slotsOfSiblings(state.relations), [state.relations]);
-
-    // A fishbone is routed rather than drawn edge by edge: every main category
-    // meets one shared backbone at its own station. Resolving this once per
-    // render keeps the spine a single element instead of one overpainted
-    // segment per category relation.
-    const fishbone = useMemo(() => {
-        if (profile !== 'fishbone') {
-            return null;
-        }
-        const positions: LayoutMap = {};
-        for (const node of state.nodes) {
-            positions[node.stableid] = positionOf(node.stableid);
-        }
-        const topology = fishboneTopology(state.nodes, state.relations, positions);
-        if (topology.head === '') {
-            return null;
-        }
-        return fishboneRouting(topology, positions, state.relations);
-    }, [profile, state.nodes, state.relations, positionOf]);
-
-    /**
-     * The station a category relation should stop at, if it is one.
-     *
-     * @param relationid The relation's stable id.
-     * @returns The station point, or null when the relation is drawn normally.
-     */
-    const boneStation = useCallback((relationid: string): Point | null => {
-        const route = fishbone?.routes.find(r => r.relationid === relationid);
-        if (!route || route.kind !== 'bone' || route.points.length < 2) {
-            return null;
-        }
-        return route.points[route.points.length - 1];
-    }, [fishbone]);
+    // Read-only views show the whole map as soon as they have it: its places come from the saved
+    // layout and can be anywhere.
+    const {scene} = props;
+    const sceneRef = useRef(scene);
+    sceneRef.current = scene;
+    const abortRef = useRef<() => void>(() => undefined);
+    const viewport = useViewport({
+        svgRef, wrapRef,
+        bounds: () => sceneRef.current ?? drawnBounds(shown),
+        follow: disabled && !props.busy ? (scene ? `${scene.x} ${scene.y} ${scene.w} ${scene.h}` : shown) : undefined,
+        onInterrupt: () => abortRef.current(),
+    });
+    const {view, toWorld: toSvgPoint, dragTo, dragEnd} = viewport;
 
     // Container drawing (isolated from the node/connect pointer state machine:
     // a dedicated overlay captures these events only while the tool is active).
@@ -456,8 +373,9 @@ export function CanvasView(props: Props): React.ReactElement {
             return;
         }
         event.stopPropagation();
-        setDrawBox(boxFromDrag(drawStart, toSvgPoint(event.clientX, event.clientY)));
-    }, [props.drawingContainer, drawStart, toSvgPoint]);
+        dragTo({x: event.clientX, y: event.clientY},
+            at => setDrawBox(boxFromDrag(drawStart, toSvgPoint(at.x, at.y))));
+    }, [props.drawingContainer, drawStart, toSvgPoint, dragTo]);
 
     const onDrawUp = useCallback((event: React.PointerEvent) => {
         if (!props.drawingContainer || !drawStart) {
@@ -465,13 +383,14 @@ export function CanvasView(props: Props): React.ReactElement {
         }
         event.stopPropagation();
         const box = drawBox;
+        dragEnd();
         setDrawStart(null);
         setDrawBox(null);
         if (box && isDrawable(box) && props.onCreateContainer) {
             props.onCreateContainer(serializeGeometry(box));
         }
         props.onFinishDrawContainer?.();
-    }, [props.drawingContainer, drawStart, drawBox, props.onCreateContainer, props.onFinishDrawContainer]);
+    }, [props.drawingContainer, drawStart, drawBox, dragEnd, props.onCreateContainer, props.onFinishDrawContainer]);
 
     // Container move/resize via title-bar and corner-handle drags (pointer
     // capture keeps this out of the node/connect pointer state machine).
@@ -502,13 +421,15 @@ export function CanvasView(props: Props): React.ReactElement {
             return;
         }
         event.stopPropagation();
-        const p = toSvgPoint(event.clientX, event.clientY);
-        const dx = p.x - containerDrag.start.x;
-        const dy = p.y - containerDrag.start.y;
-        setContainerPreview(containerDrag.mode === 'move'
-            ? moveBox(containerDrag.startBox, dx, dy)
-            : resizeBoxCorner(containerDrag.startBox, containerDrag.corner ?? 'se', dx, dy));
-    }, [containerDrag, toSvgPoint]);
+        dragTo({x: event.clientX, y: event.clientY}, at => {
+            const p = toSvgPoint(at.x, at.y);
+            const dx = p.x - containerDrag.start.x;
+            const dy = p.y - containerDrag.start.y;
+            setContainerPreview(containerDrag.mode === 'move'
+                ? moveBox(containerDrag.startBox, dx, dy)
+                : resizeBoxCorner(containerDrag.startBox, containerDrag.corner ?? 'se', dx, dy));
+        });
+    }, [containerDrag, toSvgPoint, dragTo]);
 
     const onContainerDragUp = useCallback((event: React.PointerEvent) => {
         if (!containerDrag) {
@@ -518,6 +439,7 @@ export function CanvasView(props: Props): React.ReactElement {
         const box = containerPreview;
         const start = containerDrag.startBox;
         const dragged = containerDrag.stableid;
+        dragEnd();
         setContainerDrag(null);
         setContainerPreview(null);
         // A click that only selects is a drag of no distance. Saving it would raise the
@@ -530,7 +452,7 @@ export function CanvasView(props: Props): React.ReactElement {
         if (box && changed && props.onUpdateContainer) {
             props.onUpdateContainer(dragged, serializeGeometry(box));
         }
-    }, [containerDrag, containerPreview, props.onUpdateContainer]);
+    }, [containerDrag, containerPreview, props.onUpdateContainer, dragEnd]);
 
     const startRenameContainer = useCallback((stableid: string, current: string) => {
         if (disabled) {
@@ -546,6 +468,16 @@ export function CanvasView(props: Props): React.ReactElement {
     }, [containerName, props.onRenameContainer]);
 
     const onNodePointerDown = useCallback(async (event: React.PointerEvent, stableid: string, label: string) => {
+        if (event.button > 0) {
+            return;
+        }
+        if (adds(event)) {
+            event.stopPropagation();
+            event.preventDefault();
+            mark(stableid);
+            return;
+        }
+        setMarked(new Set());
         // Manual double-click: two quick clicks on the same node open the text editor.
         const now = Date.now();
         const prev = lastNodeClick.current;
@@ -579,7 +511,11 @@ export function CanvasView(props: Props): React.ReactElement {
         event.preventDefault();
         (event.target as Element).setPointerCapture(event.pointerId);
         setDragId(stableid);
-        setDragPos(clampToCanvas(positionOf(stableid)));
+        const at = positionOf(stableid);
+        const held = toSvgPoint(event.clientX, event.clientY);
+        // The node stays where it has been taken hold of. It does not jump to the pointer.
+        grip.current = {x: at.x - held.x, y: at.y - held.y, clientX: event.clientX, clientY: event.clientY};
+        setDragPos(at);
         setMoved(false);
         if (beginEdit) {
             const dragToken = stableid;
@@ -591,7 +527,7 @@ export function CanvasView(props: Props): React.ReactElement {
                 }
             });
         }
-    }, [disabled, lockedByOther, nodeMoveLockedForMe, beginEdit, positionOf]);
+    }, [disabled, adds, mark, lockedByOther, nodeMoveLockedForMe, beginEdit, positionOf, toSvgPoint]);
 
     const onHandlePointerDown = useCallback(async (
         event: React.PointerEvent, stableid: string, label: string
@@ -617,72 +553,46 @@ export function CanvasView(props: Props): React.ReactElement {
     }, [disabled, lockedByOther, nodeMoveLockedForMe, onNodeResized, beginEdit, sizeOf]);
 
     const onPointerMove = useCallback((event: React.PointerEvent) => {
-        // Background gesture: one-finger pan, two-finger pinch-zoom.
-        if (pointers.current.has(event.pointerId)) {
-            pointers.current.set(event.pointerId, {x: event.clientX, y: event.clientY});
-            const svg = svgRef.current;
-            if (pointers.current.size >= 2 && svg) {
-                const pts = [...pointers.current.values()];
-                const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-                const midX = (pts[0].x + pts[1].x) / 2;
-                const midY = (pts[0].y + pts[1].y) / 2;
-                if (pinchDist.current && dist > 0) {
-                    const ratio = pinchDist.current / dist;
-                    const rect = svg.getBoundingClientRect();
-                    userPannedRef.current = true;
-                    setView(v => {
-                        const fx = (midX - rect.left) / rect.width;
-                        const fy = (midY - rect.top) / rect.height;
-                        const cx = v.x + fx * v.w;
-                        const cy = v.y + fy * v.h;
-                        const nw = Math.min(MAX_VIEW_W, Math.max(MIN_VIEW_W, v.w * ratio));
-                        const nh = nw * VIEW_ASPECT;
-                        return clampView({x: cx - fx * nw, y: cy - fy * nh, w: nw, h: nh});
-                    });
-                }
-                pinchDist.current = dist;
-                return;
-            }
-            if (panStart.current && svg) {
-                const rect = svg.getBoundingClientRect();
-                const v = viewRef.current;
-                const dx = (event.clientX - panStart.current.cx) / rect.width * v.w;
-                const dy = (event.clientY - panStart.current.cy) / rect.height * v.h;
-                const start = panStart.current;
-                userPannedRef.current = true;
-                setView(cur => clampView({...cur, x: start.vx - dx, y: start.vy - dy}));
-                return;
-            }
+        if (viewport.onPointerMove(event)) {
+            return;
+        }
+        const client = {x: event.clientX, y: event.clientY};
+        if (lasso !== null) {
+            dragTo(client, at => setLasso({...lasso, box: boxFromDrag(lasso.start, toSvgPoint(at.x, at.y))}));
+            return;
         }
         if (connectFrom !== null) {
-            setConnectTo(toSvgPoint(event.clientX, event.clientY));
+            dragTo(client, at => setConnectTo(toSvgPoint(at.x, at.y)));
             return;
         }
         if (resizeId !== null) {
             // Centre-anchored resize: the box grows symmetrically about its
             // position, so a drag from any corner behaves the same.
             const centre = positionOf(resizeId);
-            const p = toSvgPoint(event.clientX, event.clientY);
-            setResizeSize(clampSize(2 * Math.abs(p.x - centre.x), 2 * Math.abs(p.y - centre.y)));
+            dragTo(client, at => {
+                const p = toSvgPoint(at.x, at.y);
+                setResizeSize(clampSize(2 * Math.abs(p.x - centre.x), 2 * Math.abs(p.y - centre.y)));
+            });
             return;
         }
         if (dragId === null) {
             return;
         }
+        const {current: held} = grip;
+        if (!movedRef.current && Math.hypot(client.x - held.clientX, client.y - held.clientY) < DRAG_START) {
+            return;
+        }
+        movedRef.current = true;
         setMoved(true);
-        setDragPos(clampToCanvas(toSvgPoint(event.clientX, event.clientY)));
-    }, [connectFrom, resizeId, dragId, positionOf, toSvgPoint]);
+        dragTo(client, at => {
+            const p = toSvgPoint(at.x, at.y);
+            setDragPos(withinReach({x: Math.round(p.x + held.x), y: Math.round(p.y + held.y)}));
+        });
+    }, [viewport, lasso, connectFrom, resizeId, dragId, positionOf, toSvgPoint, dragTo]);
 
     const onPointerUp = useCallback((event: React.PointerEvent) => {
-        // Release a background gesture pointer.
-        if (pointers.current.has(event.pointerId)) {
-            pointers.current.delete(event.pointerId);
-            if (pointers.current.size < 2) {
-                pinchDist.current = null;
-            }
-            if (pointers.current.size === 0) {
-                panStart.current = null;
-            }
+        dragEnd();
+        if (viewport.onPointerUp(event)) {
             return;
         }
         if (connectFrom !== null) {
@@ -714,7 +624,7 @@ export function CanvasView(props: Props): React.ReactElement {
         setDragId(null);
         setDragPos(null);
         setMoved(false);
-    }, [connectFrom, connectTo, nodeAt, onCreateRelation,
+    }, [viewport, dragEnd, connectFrom, connectTo, nodeAt, onCreateRelation,
         resizeId, resizeSize, onNodeResized, dragId, dragPos, moved, onNodeMoved, endEdit]);
 
     // Safety net: if the pointer capture is lost or the gesture is cancelled
@@ -722,6 +632,14 @@ export function CanvasView(props: Props): React.ReactElement {
     // was armed but never received its pointerup would otherwise stay latched and
     // the node would follow the bare cursor. Clear it and release any lock.
     const abortDrag = useCallback(() => {
+        dragEnd();
+        setConnectFrom(null);
+        setConnectTo(null);
+        setContainerDrag(null);
+        setContainerPreview(null);
+        setDrawStart(null);
+        setDrawBox(null);
+        setLasso(null);
         if (dragIdRef.current !== null) {
             if (endEdit) {
                 void endEdit('node', dragIdRef.current);
@@ -737,7 +655,8 @@ export function CanvasView(props: Props): React.ReactElement {
             setResizeId(null);
             setResizeSize(null);
         }
-    }, [endEdit]);
+    }, [endEdit, dragEnd]);
+    abortRef.current = abortDrag;
 
     // Begin dragging a new connection out of a node's connector dock.
     const startConnect = useCallback((event: React.PointerEvent, stableid: string) => {
@@ -751,48 +670,39 @@ export function CanvasView(props: Props): React.ReactElement {
         setConnectTo(toSvgPoint(event.clientX, event.clientY));
     }, [disabled, lockedByOther, onCreateRelation, toSvgPoint]);
 
-    // Pointer-down on empty canvas: clear selection and start a pan (or pinch if two fingers).
-    const onBackgroundPointerDown = useCallback((event: React.PointerEvent) => {
-        dispatchInteraction({kind: 'clear'});
-        const svg = svgRef.current;
-        if (!svg) {
+    // Pointer-down on free space: clear the selection and move the picture.
+    const onBackgroundPointerDown = (event: React.PointerEvent): void => {
+        if (adds(event)) {
+            const start = toSvgPoint(event.clientX, event.clientY);
+            svgRef.current?.setPointerCapture?.(event.pointerId);
+            setLasso({start, box: {...start, w: 0, h: 0}});
             return;
         }
-        svg.setPointerCapture(event.pointerId);
-        pointers.current.set(event.pointerId, {x: event.clientX, y: event.clientY});
-        if (pointers.current.size >= 2) {
-            panStart.current = null;
-            const pts = [...pointers.current.values()];
-            pinchDist.current = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        } else {
-            panStart.current = {cx: event.clientX, cy: event.clientY, vx: viewRef.current.x, vy: viewRef.current.y};
-        }
-    }, []);
+        dispatchInteraction({kind: 'clear'});
+        setMarked(new Set());
+        viewport.startPan(event);
+    };
 
-    // Wheel: zoom around the cursor. Registered natively so preventDefault is honoured.
-    useEffect(() => {
-        const svg = svgRef.current;
-        if (!svg) {
-            return undefined;
+    /** Add what lies completely in the frame that has been drawn. */
+    const endLasso = (): void => {
+        if (!lasso) {
+            return;
         }
-        const onWheel = (event: WheelEvent): void => {
-            event.preventDefault();
-            const rect = svg.getBoundingClientRect();
-            const factor = event.deltaY > 0 ? 1.1 : 1 / 1.1;
-            userPannedRef.current = true;
-            setView(v => {
-                const fx = (event.clientX - rect.left) / rect.width;
-                const fy = (event.clientY - rect.top) / rect.height;
-                const cx = v.x + fx * v.w;
-                const cy = v.y + fy * v.h;
-                const nw = Math.min(MAX_VIEW_W, Math.max(MIN_VIEW_W, v.w * factor));
-                const nh = nw * VIEW_ASPECT;
-                return clampView({x: cx - fx * nw, y: cy - fy * nh, w: nw, h: nh});
-            });
-        };
-        svg.addEventListener('wheel', onWheel, {passive: false});
-        return () => svg.removeEventListener('wheel', onWheel);
-    }, []);
+        const {box} = lasso;
+        const inside = (x: number, y: number, w: number, h: number): boolean =>
+            x >= box.x && y >= box.y && x + w <= box.x + box.w && y + h <= box.y + box.h;
+        const found = state.nodes.filter(node => {
+            const at = positionOf(node.stableid);
+            const {w, h} = sizeOf(node.stableid, node.label);
+            return inside(at.x - w / 2, at.y - h / 2, w, h);
+        }).map(node => node.stableid);
+        const boxes = (state.containers ?? []).filter(container => {
+            const own = parseGeometry(container.geometryjson);
+            return own !== null && inside(own.x, own.y, own.w, own.h);
+        }).map(container => container.stableid);
+        setMarked(new Set([...selection, ...found, ...boxes]));
+        setLasso(null);
+    };
 
     // Begin inline editing of a node's label (double-click on its text).
     const startNodeEdit = useCallback((stableid: string, label: string) => {
@@ -855,8 +765,17 @@ export function CanvasView(props: Props): React.ReactElement {
         if (interaction.editing) {
             return;
         }
+        if (viewport.onKeyDown(event)) {
+            return;
+        }
         if (event.key === 'Escape') {
             dispatchInteraction({kind: 'clear'});
+            setMarked(new Set());
+            return;
+        }
+        if (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey) && !disabled) {
+            event.preventDefault();
+            setMarked(new Set([...state.nodes, ...state.containers ?? []].map(el => el.stableid)));
             return;
         }
         if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -872,7 +791,7 @@ export function CanvasView(props: Props): React.ReactElement {
             }
             dispatchInteraction({kind: 'clear'});
         }
-    }, [interaction, disabled, onDeleteNode, onDeleteRelation]);
+    }, [viewport, interaction, disabled, onDeleteNode, onDeleteRelation, state.nodes, state.containers]);
 
     // Text keys while editing: Enter commits, Shift+Enter inserts a newline.
     const onEditKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
@@ -886,43 +805,31 @@ export function CanvasView(props: Props): React.ReactElement {
         }
     }, []);
 
-    // Escape during a move/resize cancels it and restores the original state
-    // (we simply drop the in-progress drag without committing it).
+    // Escape while something is dragged takes it back to where it was, without a word to the server.
+    const dragging = dragId !== null || resizeId !== null || containerDrag !== null || drawStart !== null
+        || connectFrom !== null || lasso !== null;
     useEffect(() => {
-        if (dragId === null && resizeId === null) {
+        if (!dragging) {
             return undefined;
         }
         const onKey = (event: KeyboardEvent): void => {
-            if (event.key !== 'Escape') {
-                return;
-            }
-            vdbg('operation-escape-cancel', {dragId, resizeId});
-            if (resizeId !== null) {
-                if (endEdit) {
-                    void endEdit('node', resizeId);
-                }
-                setResizeId(null);
-                setResizeSize(null);
-            }
-            if (dragId !== null) {
-                if (endEdit) {
-                    void endEdit('node', dragId);
-                }
-                setDragId(null);
-                setDragPos(null);
-                setMoved(false);
+            if (event.key === 'Escape') {
+                abortDrag();
             }
         };
         document.addEventListener('keydown', onKey, true);
         return () => document.removeEventListener('keydown', onKey, true);
-    }, [dragId, resizeId, endEdit]);
+    }, [dragging, abortDrag]);
 
     const selectRelation = useCallback((event: React.PointerEvent, stableid: string) => {
         event.stopPropagation();
+        setMarked(new Set());
         dispatchInteraction({kind: 'select', target: {kind: 'relation', id: stableid}});
     }, []);
 
     const selColor = 'var(--vimipad-selected, #2563eb)';
+    // The ground is wherever one looks, with plenty to spare for a frame of other proportions.
+    const ground = {x: view.x - 3 * view.w, y: view.y - 3 * view.h, width: 7 * view.w, height: 7 * view.h};
 
     return (
         <div
@@ -931,12 +838,17 @@ export function CanvasView(props: Props): React.ReactElement {
         >
             <CanvasToolbars
                 disabled={disabled}
+                readonly={disabled && !props.busy}
                 t={t}
                 onUndo={onUndo}
                 onRedo={onRedo}
                 canUndo={canUndo}
                 canRedo={canRedo}
-                onReArrange={onReArrange}
+                onTidy={onTidy ? (mode, reach) => onTidy(mode, reach === 'all' ? null : selection) : undefined}
+                tidyRules={formconfig?.layout?.tidy !== undefined}
+                selected={selection.size}
+                selecting={selecting}
+                onToggleSelecting={() => setSelecting(on => !on)}
                 arrangeBusy={arrangeBusy}
                 onToggleDrawContainer={props.canManage ? props.onToggleDrawContainer : undefined}
                 drawingContainer={props.drawingContainer}
@@ -946,30 +858,33 @@ export function CanvasView(props: Props): React.ReactElement {
                 onExportPdf={onExportPdf}
                 onToggleLockMode={props.canLock ? props.onToggleLockMode : undefined}
                 lockMode={props.lockMode}
+                onFit={viewport.fit}
+                onRegular={viewport.regular}
                 expanded={expanded}
                 onToggleFullview={toggleFullview}
             />
             <svg
                 ref={svgRef}
-                className="vimipad-canvas border rounded"
+                className={`vimipad-canvas border rounded${viewport.panning ? ' vimipad-canvas--panning' : ''}`}
             viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
             width="100%"
             role="img"
             tabIndex={0}
             style={{touchAction: 'none'}}
-            aria-labelledby="vimipad-canvas-title"
-            aria-describedby="vimipad-canvas-desc"
+            aria-labelledby={`${uid}-title`}
+            aria-describedby={`${uid}-desc`}
+            onPointerDownCapture={viewport.onPointerDownCapture}
             onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
+            onPointerUp={event => { endLasso(); onPointerUp(event); }}
             onPointerCancel={abortDrag}
             onLostPointerCapture={abortDrag}
             onKeyDown={onKeyDown}
         >
-            <title id="vimipad-canvas-title">{t('editor:canvasaria')}</title>
-            <desc id="vimipad-canvas-desc">{t('editor:canvashint')}</desc>
+            <title id={`${uid}-title`}>{t('editor:canvasaria')}</title>
+            <desc id={`${uid}-desc`}>{`${t('editor:canvashint')} ${t('editor:navigationhint')}`}</desc>
             <defs>
                 <marker
-                    id="vimipad-arrow"
+                    id={`${uid}-arrow`}
                     viewBox="0 0 10 10"
                     refX="9"
                     refY="5"
@@ -983,10 +898,8 @@ export function CanvasView(props: Props): React.ReactElement {
 
             {/* Background: pan/pinch surface; a tap also clears the selection. */}
             <rect
-                x={0}
-                y={0}
-                width={CANVAS_WIDTH}
-                height={CANVAS_HEIGHT}
+                className="vimipad-canvas-ground"
+                {...ground}
                 fill="transparent"
                 style={{touchAction: 'none', cursor: 'grab'}}
                 onPointerDown={onBackgroundPointerDown}
@@ -996,6 +909,7 @@ export function CanvasView(props: Props): React.ReactElement {
             <CanvasContainers
                 state={state}
                 interaction={interaction}
+                marked={marked}
                 disabled={disabled}
                 preview={containerDrag && containerPreview
                     ? {stableid: containerDrag.stableid, box: containerPreview} : null}
@@ -1005,7 +919,15 @@ export function CanvasView(props: Props): React.ReactElement {
                 onCommitName={commitRenameContainer}
                 onCancelName={() => setRenamingContainer(null)}
                 onStartRename={startRenameContainer}
-                onSelect={stableid => dispatchInteraction({kind: 'select', target: {kind: 'container', id: stableid}})}
+                onSelect={(event, stableid) => {
+                    if (adds(event)) {
+                        mark(stableid);
+                        return false;
+                    }
+                    setMarked(new Set());
+                    dispatchInteraction({kind: 'select', target: {kind: 'container', id: stableid}});
+                    return true;
+                }}
                 onDragStart={beginContainerDrag}
                 onDragMove={onContainerDragMove}
                 onDragEnd={onContainerDragUp}
@@ -1033,9 +955,10 @@ export function CanvasView(props: Props): React.ReactElement {
             <CanvasConnections
                 state={state}
                 interaction={interaction}
-                geometry={{positionOf, sizeOf, shapeOfNode, boneStation, edgeSlots, siblingSlots}}
-                line={relLine}
-                tree={sharedBifurcation}
+                geometry={shown.geometry}
+                line={shown.line}
+                tree={shown.tree}
+                arrow={`${uid}-arrow`}
                 editValue={editValue}
                 onEditValue={setEditValue}
                 onEditKeyDown={onEditKeyDown}
@@ -1051,26 +974,28 @@ export function CanvasView(props: Props): React.ReactElement {
                 const sizingLabel = editing ? editValue : node.label;
                 const {w, h} = sizeOf(node.stableid, sizingLabel);
                 const otherLock = lockedByOther(node.stableid);
-                const selected = isSelected(interaction, 'node', node.stableid);
+                const chosen = marked.has(node.stableid);
+                const selected = chosen || (marked.size === 0 && isSelected(interaction, 'node', node.stableid));
                 const style = parseNodeStyle(node.metadatajson);
-                const shape = formClampShape(formconfig, profile, style.shape);
+                const shape = shapeOfNode(node);
                 const fill = otherLock
                     ? 'var(--vimipad-node-locked-fill, #f3f4f6)'
                     : (style.fill ?? 'var(--vimipad-node-fill, #eef2ff)');
                 const hovered = hoveredId === node.stableid;
                 // Hover/selection reveals the quick affordances (resize corners, connector docks).
-                const affordances = (selected || hovered) && !disabled && !otherLock && !editing;
+                const affordances = (selected || hovered) && !disabled && !otherLock && !editing && marked.size === 0;
                 const canResize = !!onNodeResized && affordances;
                 return (
                     <g
                         key={node.stableid}
+                        data-vimipad-id={node.stableid}
                         className={`vimipad-canvas-node${otherLock ? ' vimipad-canvas-node-locked' : ''}`
                             + `${selected ? ' vimipad-canvas-node-selected' : ''}`}
                         transform={`translate(${pos.x}, ${pos.y})`}
                         onPointerDown={e => onNodePointerDown(e, node.stableid, node.label)}
                         onPointerEnter={() => setHoveredId(node.stableid)}
                         onPointerLeave={() => setHoveredId(cur => (cur === node.stableid ? null : cur))}
-                        style={{cursor: disabled || otherLock ? 'not-allowed' : 'move'}}
+                        style={{cursor: viewport.panning ? 'grab' : disabled || otherLock ? 'not-allowed' : 'move'}}
                         aria-disabled={otherLock}
                     >
                         {shapeElement(shape, w, h, {
@@ -1219,7 +1144,7 @@ export function CanvasView(props: Props): React.ReactElement {
                     stroke={selColor}
                     strokeWidth={2}
                     strokeDasharray="6 4"
-                    markerEnd="url(#vimipad-arrow)"
+                    markerEnd={`url(#${uid}-arrow)`}
                     style={{pointerEvents: 'none'}}
                 />
             )}
@@ -1274,7 +1199,7 @@ export function CanvasView(props: Props): React.ReactElement {
             {/* Layer 4 (top): exactly one menu, for the active (selected/edited) element. */}
             {(() => {
                 const active = interaction.editing ?? interaction.selected;
-                if (!active || disabled) {
+                if (!active || disabled || marked.size > 0) {
                     return null;
                 }
                 if (active.kind === 'container') {
@@ -1407,14 +1332,27 @@ export function CanvasView(props: Props): React.ReactElement {
                 );
             })()}
 
+            {lasso && (
+                <rect
+                    className="vimipad-canvas-lasso"
+                    {...{x: lasso.box.x, y: lasso.box.y, width: lasso.box.w, height: lasso.box.h}}
+                    fill="rgba(37, 99, 235, 0.08)"
+                    stroke={selColor}
+                    strokeDasharray="4 3"
+                    pointerEvents="none"
+                />
+            )}
+
+            {props.attribution && <CanvasAttribution
+                {...props.attribution}
+                unit={view.w / (svgRef.current?.clientWidth || view.w)}
+            />}
+
             {/* Container draw overlay (topmost): active only while the tool is on. */}
             {props.drawingContainer && (
                 <g className="vimipad-container-draw">
                     <rect
-                        x={0}
-                        y={0}
-                        width={CANVAS_WIDTH}
-                        height={CANVAS_HEIGHT}
+                        {...ground}
                         fill="rgba(38, 50, 56, 0.04)"
                         style={{touchAction: 'none', cursor: 'crosshair'}}
                         onPointerDown={onDrawDown}

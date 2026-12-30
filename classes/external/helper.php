@@ -383,4 +383,17 @@ class helper extends external_api {
             'pushtoken' => $pushtoken,
         ];
     }
+
+    /**
+     * A client can say that it takes something back or repeats it, and nothing else about where a change comes from.
+     *
+     * @param string $origin What it says.
+     * @return void
+     * @throws \invalid_parameter_exception If it says something else.
+     */
+    public static function require_client_origin(string $origin): void {
+        if (!in_array($origin, ['edit', 'undo', 'redo'], true)) {
+            throw new \invalid_parameter_exception('origin must be one of: edit, undo, redo');
+        }
+    }
 }

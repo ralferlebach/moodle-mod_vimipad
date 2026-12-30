@@ -24,17 +24,14 @@
 
 import React, {act} from 'react';
 import {ApiClient} from '../src/api/service';
-import {RevisionPlayer} from '../src/components/RevisionPlayer';
 import {RevisionViewer} from '../src/components/RevisionViewer';
 import editor from '../src/mount';
 import {MountConfig, ServiceTransport} from '../src/types';
+import {added, RecordedMap} from './support/history';
 import {Stage} from './support/stage';
 
 const t = (key: string): string => key;
 const node = (id: string, label = id): object => ({stableid: id, type: 'concept', label, content: '', metadatajson: ''});
-const create = (revision: number, id: string): object => ({
-    revision, operationtype: 'node_create', payloadjson: JSON.stringify({stableid: id, type: 'concept', label: id}),
-});
 const workspace = (revision: number, nodes: object[], over: object = {}): object => ({
     workspaceid: 1, revision, locked: 0, profile: 'conceptmap', nodes, relations: [], containers: [],
     layoutjson: '{"v":1,"pos":{"a":{"x":300,"y":300}},"size":{}}', ...over,
@@ -113,85 +110,8 @@ describe('one revision', () => {
     });
 });
 
-describe('the player', () => {
-    const play = (maxRevision: number): Promise<void> => stage.render(React.createElement(
-        RevisionPlayer, {api: new ApiClient(transport, 7, true), workspaceid: 1, maxRevision, t},
-    ));
-    const log = (operations: object[], more = 0): object => ({operations, hasmore: more > 0, nextrevision: more});
-
-    test('starts over at the end, at the speed chosen, and can be stopped', async () => {
-        jest.useFakeTimers();
-        replies.get_workspace = () => workspace(2, [node('a'), node('b')]);
-        replies.get_layout_history = () => ({history: [{revision: 1, layoutjson: '{"v":1,"pos":{"a":{"x":500,"y":500}},"size":{}}'}]});
-        replies.get_operations = ({fromrevision}) => fromrevision === 1 ? log([create(1, 'a')], 2) : log([create(2, 'b')]);
-        await play(2);
-        expect(labels()).toEqual(['a', 'b']);
-        await stage.click(stage.all('.vimipad-revision-speed button')[0]);
-        expect(stage.all('.vimipad-revision-speed [aria-pressed="true"]')).toHaveLength(1);
-        await stage.click(stage.named('revision:play'));
-        expect(labels()).toEqual(['a']);
-        expect(stage.one('.vimipad-canvas-node').getAttribute('transform')).toBe('translate(500, 500)');
-        await stage.click(stage.named('revision:pause'));
-        await act(async () => { jest.advanceTimersByTime(60000); });
-        expect(labels()).toEqual(['a']);
-        jest.useRealTimers();
-    });
-
-    test('shows what was loaded, and says so, where the log is too long', async () => {
-        replies.get_workspace = () => workspace(900, [node('a')], {relations: undefined, containers: undefined, nodes: undefined});
-        let request = 0;
-        replies.get_operations = () => log(request < 150 ? [create(++request, `n${request}`)] : [], request < 150 ? request + 1 : 151);
-        replies.get_layout_history = () => { throw new Error('not available'); };
-        await play(900);
-        await stage.wait(50);
-        expect(stage.all('.vimipad-revision-truncated')).toHaveLength(1);
-        expect(stage.one<HTMLInputElement>('.vimipad-revision-scrubber').max).toBe('150');
-    });
-
-    test('shows the current map where the log does not lead to it', async () => {
-        const shared = {type: 'x', label: 'x'};
-        replies.get_workspace = () => workspace(1, [{stableid: 'a', ...shared}], {
-            layoutjson: undefined, relations: [{stableid: 'r', sourceid: 'a', targetid: 'a', direction: 1, ...shared}],
-            containers: [{stableid: 'c', ...shared}],
-        });
-        replies.get_operations = () => log([]);
-        await play(0);
-        expect(stage.all('.vimipad-revision-incomplete')).toHaveLength(1);
-        expect(labels()).toEqual(['x']);
-    });
-
-    test('says why it cannot play', async () => {
-        replies.get_workspace = () => { throw new Error('no access'); };
-        await play(1);
-        expect(stage.host.textContent).toContain('no access');
-    });
-
-    test.each(['get_workspace', 'get_layout_history', 'get_operations'])(
-        'an answer of %s after leaving changes nothing', async late => {
-            const pending: ((value: unknown) => void)[] = [];
-            replies.get_workspace = () => workspace(1, [node('a')]);
-            replies.get_layout_history = () => ({history: []});
-            replies.get_operations = () => log([create(1, 'a')]);
-            const usual = replies[late];
-            replies[late] = () => new Promise(resolve => { pending.push(resolve); });
-            await play(1);
-            expect(pending).toHaveLength(1);
-            await stage.render(React.createElement('p', null, 'elsewhere'));
-            await act(async () => { pending[0](usual({})); });
-            expect(stage.host.textContent).toBe('elsewhere');
-        });
-
-    test('a failure after leaving is not reported', async () => {
-        let fail: (error: Error) => void = () => undefined;
-        replies.get_workspace = () => new Promise((_resolve, reject) => { fail = reject; });
-        await play(1);
-        await stage.render(React.createElement('p', null, 'elsewhere'));
-        await act(async () => { fail(new Error('late')); });
-        expect(stage.host.textContent).toBe('elsewhere');
-    });
-});
-
 describe('entry points', () => {
+    const film = new RecordedMap().add(...added('a', 100, 100), ...added('b', 300, 100)).mark('k1');
     const page = window as unknown as {M?: unknown};
     const hosts: HTMLElement[] = [];
     /** A place on the page; React says there is no way back out of these mounts. */
@@ -207,11 +127,11 @@ describe('entry points', () => {
         return host;
     };
     beforeEach(() => {
-        page.M = {str: {mod_vimipad: {'editor:norelations': 'No relations yet', 'revision:play': 'Play', 'editor:canvasview': 'Map'}},
+        page.M = {str: {mod_vimipad: {'editor:norelations': 'No relations yet', 'revision:pause': 'Hold', 'editor:canvasview': 'Map'}},
             cfg: {behatsiterunning: true}};
         replies.get_workspace = () => workspace(1, [node('a')]);
         replies.get_revision_state = () => workspace(1, [node('a')]);
-        replies.get_operations = () => ({operations: [create(1, 'a')], hasmore: false, nextrevision: 0});
+        replies.get_history = args => film.transport('mod_vimipad_get_history', args);
     });
     afterEach(() => {
         delete page.M;
@@ -234,10 +154,17 @@ describe('entry points', () => {
         const viewer = await put(host => editor.mountRevision(host, config));
         expect(viewer.textContent).toContain('Map');
         const player = await put(host => editor.mountPlayer(host, config));
-        expect(player.textContent).toContain('Play');
-        const words = {getString: (key: string) => key === 'revision:play' ? 'Go' : undefined as unknown as string};
-        const again = await put(host => editor.mountPlayer(host, {...config, ...words, maxRevision: 1}));
+        expect(player.textContent).toContain('Hold');
+        const words = {getString: (key: string) => key === 'revision:pause' ? 'Go' : undefined as unknown as string};
+        const again = await put(host => editor.mountPlayer(host, {...config, ...words, to: 'k1'}));
         expect(again.textContent).toContain('Go');
+        // Another film in the same place takes the place of the first one.
+        const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        await act(async () => { editor.mountPlayer(again, {...config, from: 'k1', to: 'k1'}); });
+        expect(again.querySelectorAll('.vimipad-revision-player')).toHaveLength(1);
+        expect(again.querySelectorAll('.vimipad-revision-still')).toHaveLength(1);
+        expect(errors).not.toHaveBeenCalled();
+        errors.mockRestore();
         const other = await put(host => editor.mountRevision(host, {...config, ...words}));
         expect(other.textContent).toContain('Map');
     });
@@ -247,7 +174,7 @@ describe('entry points', () => {
         for (const mount of [
             (host: HTMLElement) => editor.mount(host, {cmid: 7}),
             (host: HTMLElement) => editor.mountRevision(host, {cmid: 7, workspaceid: 1, revision: 1}),
-            (host: HTMLElement) => editor.mountPlayer(host, {cmid: 7, workspaceid: 1, revision: 1}),
+            (host: HTMLElement) => editor.mountPlayer(host, {cmid: 7, workspaceid: 1}),
         ]) {
             expect((await put(mount)).textContent).toContain('Moodle configuration is not available');
         }

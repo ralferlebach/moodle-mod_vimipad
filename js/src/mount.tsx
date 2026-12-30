@@ -27,12 +27,12 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {createRoot} from 'react-dom/client';
+import {createRoot, Root} from 'react-dom/client';
 import {ApiClient, createFetchTransport} from './api/service';
 import {EditorApp} from './components/EditorApp';
 import {RevisionViewer} from './components/RevisionViewer';
 import {RevisionPlayer} from './components/RevisionPlayer';
-import {MountConfig, RevisionConfig} from './types';
+import {MountConfig, PlayerConfig, RevisionConfig} from './types';
 import {createValueTransport, ValueTransportHandle} from './value_transport';
 
 /**
@@ -56,6 +56,24 @@ function resolveString(key: string): string {
     // surfaces as its raw key, so gaps are visible in CI and testing instead
     // of silently rendering mixed-language UI.
     return key;
+}
+
+/** The places on the page where a viewer or player has been shown. */
+const roots = new WeakMap<HTMLElement, Root>();
+
+/** Counts the films, so that each is a new one. */
+let films = 0;
+
+/**
+ * The place for a viewer or player. Whatever was shown there before ends, with its timers.
+ *
+ * @param element The container element.
+ * @returns The root to render into.
+ */
+function rootOf(element: HTMLElement): Root {
+    const root = roots.get(element) ?? createRoot(element);
+    roots.set(element, root);
+    return root;
 }
 
 /**
@@ -99,6 +117,8 @@ export interface ValueMountConfig {
     profile?: string;
     /** The profile form config (node/relation types, shapes) from the activity. */
     formconfig?: Record<string, unknown>;
+    /** The form configs by profile, for a host that does not know the profile of the map beforehand. */
+    formconfigs?: Record<string, Record<string, unknown>>;
     /** Show an in-editor Map/List toggle. */
     showViewToggle?: boolean;
     /** View-only when true (submitted attempts, teacher inspection). */
@@ -127,6 +147,7 @@ export function mountValue(element: HTMLElement, config: ValueMountConfig): Valu
         onChange: config.onChange,
         readonly: config.readonly,
         formconfig: config.formconfig,
+        formconfigs: config.formconfigs,
     });
     mount(element, {
         cmid: 0,
@@ -159,8 +180,7 @@ export function mountRevision(element: HTMLElement, config: RevisionConfig): voi
     const provided = config.getString;
     const t = provided ? (key: string): string => provided(key) ?? resolveString(key) : resolveString;
 
-    const root = createRoot(element);
-    root.render(<RevisionViewer
+    rootOf(element).render(<RevisionViewer
         api={api}
         workspaceid={config.workspaceid}
         revision={config.revision}
@@ -169,23 +189,24 @@ export function mountRevision(element: HTMLElement, config: RevisionConfig): voi
 }
 
 /**
- * Mount the revision player (animated replay) into the given element.
+ * Mount the player, which shows how a map came about, into the given element.
  *
  * @param element The container element.
- * @param config The revision configuration; `maxRevision` bounds the replay
- *     (defaults to `revision`).
+ * @param config The map and the two states between which to play.
  */
-export function mountPlayer(element: HTMLElement, config: RevisionConfig): void {
+export function mountPlayer(element: HTMLElement, config: PlayerConfig): void {
     const transport = config.callService ?? createFetchTransport();
     const api = new ApiClient(transport, config.cmid, true);
     const provided = config.getString;
     const t = provided ? (key: string): string => provided(key) ?? resolveString(key) : resolveString;
 
-    const root = createRoot(element);
-    root.render(<RevisionPlayer
+    rootOf(element).render(<RevisionPlayer
+        // Another button means another film. Nothing of the one before is left.
+        key={`${config.workspaceid} ${config.from} ${config.to} ${++films}`}
         api={api}
         workspaceid={config.workspaceid}
-        maxRevision={config.maxRevision ?? config.revision}
+        from={config.from ?? 'start'}
+        to={config.to ?? 'now'}
         t={t}
     />);
 }

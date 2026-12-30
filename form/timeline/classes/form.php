@@ -73,29 +73,15 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Time flows left to right: directed edges are aligned along +x.
+     * Events stand on one line, from the earlier to the later.
      *
-     * @return array|null
+     * @return array
      */
-    public function get_layout_direction(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
-    }
-
-    /**
-     * Timelines treat relations as directed (earlier to later).
-     *
-     * @return bool
-     */
-    public function is_layout_directed(): bool {
-        return true;
-    }
-
-    /**
-     * Events are confined onto one horizontal line (parallel to +x).
-     *
-     * @return array|null
-     */
-    public function get_layout_line_axis(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'line',
+            'direction' => ['x' => 1.0, 'y' => 0.0],
+            'arrows' => true,
+        ];
     }
 }

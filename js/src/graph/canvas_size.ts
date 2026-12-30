@@ -14,7 +14,10 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * The size of the map canvas, in canvas units.
+ * The area around which a new map begins, in canvas units.
+ *
+ * It is no sheet with edges: a map reaches as far as somebody draws it, also above and to the
+ * left of the origin. Only MAX_COORDINATE ends it, which the server checks as well.
  *
  * Kept in a module with no imports of its own. autolayout imports the fishbone
  * layout, and the fishbone layout needs these sizes; while they lived in
@@ -27,8 +30,11 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-/** Width of the map canvas. */
+/** Width of the area a new map begins in. */
 export const CANVAS_WIDTH = 2400;
 
-/** Height of the map canvas. */
+/** Height of the area a new map begins in. */
 export const CANVAS_HEIGHT = 1600;
+
+/** The largest distance from the origin, see \mod_vimipad\local\policy\limits::MAX_COORDINATE. */
+export const MAX_COORDINATE = 1000000;

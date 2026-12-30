@@ -73,11 +73,13 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Members of each container cohere toward their cluster centroid.
+     * Notes stand in their groups, and groups and loose notes stand in rows.
      *
-     * @return bool
+     * @return array
      */
-    public function get_layout_clustered(): bool {
-        return true;
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'rows',
+        ];
     }
 }

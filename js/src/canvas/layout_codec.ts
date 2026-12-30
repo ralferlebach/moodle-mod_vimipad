@@ -28,12 +28,13 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {LayoutMap, Point, SizeMap} from '../types';
+import {LayoutMap, Point, RelationRoute, RouteMap, SizeMap} from '../types';
 
-/** The decoded layout: positions and sizes, each keyed by node stable id. */
+/** The decoded layout: positions and sizes by node, and the ways of relations around something. */
 export interface Layout {
     positions: LayoutMap;
     sizes: SizeMap;
+    routes: RouteMap;
 }
 
 /** The current envelope version. */
@@ -86,13 +87,31 @@ function readSizes(obj: Record<string, unknown>): SizeMap {
 }
 
 /**
+ * Read the routes from a plain object, keeping only complete ones.
+ *
+ * @param obj The source object.
+ * @returns A route map.
+ */
+function readRoutes(obj: Record<string, unknown>): RouteMap {
+    const out: RouteMap = {};
+    for (const [id, value] of Object.entries(obj)) {
+        const r = value as RelationRoute;
+        if (r && isPoint(r.a) && isPoint(r.b) && Array.isArray(r.p) && r.p.every(isPoint) && (!r.l || isPoint(r.l))) {
+            const copy = (p: Point): Point => ({x: p.x, y: p.y});
+            out[id] = {a: copy(r.a), b: copy(r.b), p: r.p.map(copy), ...(r.l && {l: copy(r.l)})};
+        }
+    }
+    return out;
+}
+
+/**
  * Decode a stored layoutjson into positions and sizes.
  *
  * @param json The stored layout JSON, possibly empty or in the legacy format.
  * @returns The decoded layout; empty maps if absent or malformed.
  */
 export function decodeLayout(json: string): Layout {
-    const empty: Layout = {positions: {}, sizes: {}};
+    const empty: Layout = {positions: {}, sizes: {}, routes: {}};
     if (!json) {
         return empty;
     }
@@ -112,11 +131,12 @@ export function decodeLayout(json: string): Layout {
         return {
             positions: readPositions((obj.pos as Record<string, unknown>) ?? {}),
             sizes: readSizes((obj.size as Record<string, unknown>) ?? {}),
+            routes: readRoutes((obj.route as Record<string, unknown>) ?? {}),
         };
     }
 
     // Legacy format: a bare id -> point map with no sizes.
-    return {positions: readPositions(obj), sizes: {}};
+    return {positions: readPositions(obj), sizes: {}, routes: {}};
 }
 
 /**
@@ -124,8 +144,51 @@ export function decodeLayout(json: string): Layout {
  *
  * @param positions The node positions.
  * @param sizes The node sizes.
+ * @param routes The routes of relations; a layout without any has no word about them.
  * @returns The serialised layout JSON.
  */
-export function encodeLayout(positions: LayoutMap, sizes: SizeMap): string {
-    return JSON.stringify({v: VERSION, pos: positions, size: sizes});
+export function encodeLayout(positions: LayoutMap, sizes: SizeMap, routes: RouteMap = {}): string {
+    return JSON.stringify({
+        v: VERSION, pos: positions, size: sizes, ...(Object.keys(routes).length > 0 && {route: routes}),
+    });
+}
+
+/** A change to a layout: only what is different, and null for what is to be taken away. */
+export interface LayoutPatch {
+    positions?: Record<string, Point | null>;
+    sizes?: Record<string, {w: number; h: number} | null>;
+}
+
+/**
+ * Write a change down as the server expects it.
+ *
+ * @param patch The change.
+ * @returns The change as JSON.
+ */
+export function encodePatch(patch: LayoutPatch): string {
+    return JSON.stringify({v: VERSION, pos: patch.positions ?? {}, size: patch.sizes ?? {}});
+}
+
+/**
+ * Carry out a change, as the server does.
+ *
+ * @param layout The layout.
+ * @param json The change as JSON.
+ * @returns The layout with the change.
+ */
+export function patchLayout(layout: Layout, json: string): Layout {
+    const change = decodeLayout(json);
+    let raw: Record<string, Record<string, unknown> | undefined> = {};
+    try {
+        raw = JSON.parse(json) ?? {};
+    } catch {
+        // Nothing to take away either.
+    }
+    const without = <T>(map: Record<string, T>, part: string): Record<string, T> =>
+        Object.fromEntries(Object.entries(map).filter(([id]) => raw[part]?.[id] !== null));
+    return {
+        positions: {...without(layout.positions, 'pos'), ...change.positions},
+        sizes: {...without(layout.sizes, 'size'), ...change.sizes},
+        routes: {...without(layout.routes, 'route'), ...change.routes},
+    };
 }

@@ -14,7 +14,8 @@ who look into it, change it or build on it. Some are in German.
 | [design/assessment_architecture.md](design/assessment_architecture.md) | The automatic scorers |
 | [design/connector-styles.md](design/connector-styles.md) | How the diagram forms draw connectors |
 | [design/template_constraint_policy.md](design/template_constraint_policy.md) | Templates, locks and conditions for a submission |
-| [design/potential-arrange-1.1.md](design/potential-arrange-1.1.md) | How Arrange works, with the mathematics in two PDF files |
+| [design/tidying-up.md](design/tidying-up.md) | How a map is tidied up, and what a diagram form declares for it |
+| [design/potential-arrange-1.1.md](design/potential-arrange-1.1.md) | How Arrange worked in version 1.1, with the mathematics in two PDF files. Replaced in 1.2.0. |
 | [design/barrierearmut.md](design/barrierearmut.md) | Accessibility |
 | [handbuch.md](handbuch.md) | Manual, step by step |
 | [dev/moodle-test-environment-setup.md](dev/moodle-test-environment-setup.md) | Setting up a test environment |

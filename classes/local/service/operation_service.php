@@ -64,10 +64,18 @@ class operation_service {
      * @param string $type The operation type (see operation_type).
      * @param array $payload The decoded, schema-validated payload.
      * @param int $userid The acting user id.
+     * @param string $origin 'undo' or 'redo' if it takes back or repeats an earlier one, otherwise 'edit'.
      * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
      * @throws \moodle_exception On lock, conflict, unknown type or invalid references.
      */
-    public function apply(int $workspaceid, int $baserevision, string $type, array $payload, int $userid): array {
+    public function apply(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid,
+        string $origin = 'edit'
+    ): array {
         // Serialize every semantic mutation on the shared per-workspace write
         // lock so operations cannot interleave with each other or with an
         // import/submission (which would otherwise let a snapshot capture a
@@ -75,7 +83,7 @@ class operation_service {
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire($workspaceid);
         try {
             \mod_vimipad\local\access::recheck_edit($workspaceid, $userid);
-            $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid);
+            $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid, $origin);
         } finally {
             $lock->release();
         }
@@ -99,11 +107,25 @@ class operation_service {
      * @param string $type The operation type (see operation_type).
      * @param array $payload The decoded, schema-validated payload.
      * @param int $userid The acting user id.
+     * @param string $origin How it came about, one of operation_type::ORIGINS.
+     * @param int $batch The step it is a part of, or 0 if it is one by itself.
      * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
      * @throws \moodle_exception On conflict, unknown type or invalid references.
      */
-    public function apply_locked(int $workspaceid, int $baserevision, string $type, array $payload, int $userid): array {
+    public function apply_locked(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid,
+        string $origin = 'edit',
+        int $batch = 0
+    ): array {
         global $DB;
+
+        if (!in_array($origin, operation_type::ORIGINS, true)) {
+            throw new \invalid_parameter_exception('Unknown origin: ' . $origin);
+        }
 
         if (!operation_type::is_known($type)) {
             throw new \invalid_parameter_exception('Unknown operation type: ' . $type);
@@ -115,7 +137,7 @@ class operation_service {
         // given its lock back, and an enclosing one could not be undone at all.
         $transaction = $DB->start_delegated_transaction();
         try {
-            $result = $this->write_operation($workspaceid, $baserevision, $type, $payload, $userid);
+            $result = $this->write_operation($workspaceid, $baserevision, $type, $payload, $userid, $origin, $batch);
             $transaction->allow_commit();
         } catch (\Throwable $e) {
             if ($transaction->is_disposed()) {
@@ -136,6 +158,8 @@ class operation_service {
      * @param string $type The operation type.
      * @param array $payload The validated operation payload.
      * @param int $userid The acting user id.
+     * @param string $origin How it came about.
+     * @param int $batch The step it is a part of, or 0.
      * @return array{revision: int, stableid: string|null} The new revision and affected stable id.
      * @throws \moodle_exception On conflict or invalid references.
      */
@@ -144,7 +168,9 @@ class operation_service {
         int $baserevision,
         string $type,
         array $payload,
-        int $userid
+        int $userid,
+        string $origin,
+        int $batch
     ): array {
         global $DB;
 
@@ -172,6 +198,8 @@ class operation_service {
             'revision' => $newrevision,
             'operationtype' => $type,
             'payloadjson' => json_encode(operation_type::canonical_payload($payload, $stableid)),
+            'origin' => $origin,
+            'batch' => $batch,
             'userid' => $userid,
             'timecreated' => clock::now(),
         ]);
@@ -453,6 +481,15 @@ class operation_service {
                     'itemtype' => $payload['itemtype'],
                     'itemstableid' => $payload['itemstableid'],
                 ]);
+                return null;
+
+            case operation_type::ARRANGE:
+                foreach ($payload['containers'] as $entry) {
+                    limits::check_geometry($entry['geometryjson']);
+                    $container = $this->get_live_container($workspaceid, $entry['stableid']);
+                    $this->assert_element_editable($container->metadatajson, 'update', $entry);
+                    $DB->set_field('vimipad_container', 'geometryjson', $entry['geometryjson'], ['id' => $container->id]);
+                }
                 return null;
 
             default:

@@ -8,6 +8,65 @@
 
 
 
+## 1.2.0-dev, build 2026123002
+
+A state for development, not for real use. Update all four plugins together.
+
+### Added
+- The canvas has no end. A map can be moved to in every direction, dragging something to the edge scrolls on, and
+  coordinates may be negative. Two buttons show the whole map or bring back the regular size of 100 %, keeping what is in
+  the middle of the picture where it is. They are there for maps to look at as well. Looking around changes neither the map
+  nor what others see. (#51)
+- Tidying up takes the place of "Arrange", in two ways: gently, which moves only what is in the way of something else, or anew,
+  from the structure of the diagram form. Either for the whole map or for what is selected. Several elements
+  can be selected with Shift, Ctrl or a button of its own, and with the keyboard. What is in a container stays in it, what is locked stays
+  where it is, lines are led around elements, and labels get a free place. If that is impossible, nothing changes and the
+  elements are named. Tidying up is one step that can be undone, and is stored completely or not at all. (#53)
+- Every diagram form says in its subplugin how it is tidied up (`get_tidy_rules()`). A form of others without
+  such rules is left alone, with a message. (#53)
+- "Keep the current state" in the tab "Journal & submission" stores an interim state of a map. It is no
+  submission: it locks nothing, needs no consent, is not graded and shows up in no gallery. At most 200 for a map. (#52)
+- Every state of a map can be looked at, and played from the beginning or from any other state. The player goes from
+  step to step, shows who has done it and marks what has changed. Up to 60 seconds between two steps are played at the chosen speed;
+  a longer time is replaced by a pause of 0, 1 or 3 seconds or one that follows its length. The first and the last picture are the
+  stored states themselves. If older arrangements are no longer known, the player says so. (#56)
+- Teachers who may grade a submission can call up who has done what to the map up to then: steps by kind, days, elements and texts of each
+  person, and a comparison with the group or the course. The figures say nothing about quality, and no grade follows
+  from them. (#54)
+
+### Changed
+- Every way to the screen draws a map the same: the editor, past states, the player, the grading page, galleries, answers and
+  entries. A map is always drawn by its own diagram form, also where the activity has another one by now. A set
+  of 20 reference maps with every form, shape and connector checks that. (#55)
+- A map to look at no longer shows greyed-out buttons for changes. (#51)
+- A click on "Show" or "Play" counts from the start. It got lost while the viewer was still being loaded. (#56)
+- The history of the arrangement has an origin (edited, undone, imported, tidied up), so that a step is a step in the
+  history as well. (#52, #56)
+
+### Fixed
+- With push switched on, a request of the timer and one after a hint could be under way together. Then a change was
+  applied twice, and if the older answer came last, it covered a later change or arrangement until the next one. (#58)
+- Moving one node no longer moves others that nobody had placed yet. They stay where they are shown, in the same step. (#55)
+- What a map looks like survives a submission, export, import, backup and restore completely: sizes, containers, routes
+  of lines, styles and negative places. (#55)
+
+### Database
+- New table `vimipad_savepoint`. New fields in `vimipad_operation` (`origin`, `batch`), in the history of the layout
+  (`origin`, `batch`, `isdelta`), in `vimipad_workspace` (`historyfrom`) and in `vimipad_snapshot` (`layouthistid`).
+- Backup, restore, privacy export, deletion, course reset and the check of the data know them.
+
+### For developers
+- New web services `mod_vimipad_get_history`, `mod_vimipad_apply_arrangement` and `mod_vimipad_get_contributions`.
+- `\mod_vimipad\profile\profiles::form_configs()` gives other plugins the forms for the maps that they are about to show.
+- The solver of "Arrange" from version 1.1 is gone, and with it `refine/`, `stockflow_layout.ts`, `player_timing.ts` and
+  `layout_history.ts` in `js/src/graph`. The limit for iterations still applies to nets, and whether containers may shrink applies as before.
+
+### Build and tests
+- `tests/fixtures/representation/` has the reference maps, their expected pictures and a comparison for PHPUnit, Jest and Playwright. (#55)
+- `tests/load/push.mjs` compares push with polling. The result and what follows from it is in `tests/load/README.md`. (#58)
+- `tests/playwright/ai.spec.ts` follows a suggestion of the AI from the submission to the gradebook, with a provider for tests that asks nobody. It
+  is not part of the released package. (#59)
+
 ## 1.2.0-dev, build 2026123000
 
 A state for development, not for real use.

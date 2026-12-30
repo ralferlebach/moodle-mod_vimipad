@@ -79,6 +79,11 @@ class provider implements
             'timecreated' => 'privacy:metadata:timecreated',
         ], 'privacy:metadata:vimipad_snapshot');
 
+        $collection->add_database_table('vimipad_savepoint', [
+            'createdby' => 'privacy:metadata:createdby',
+            'timecreated' => 'privacy:metadata:timecreated',
+        ], 'privacy:metadata:vimipad_savepoint');
+
         $collection->add_database_table('vimipad_annotation', [
             'userid' => 'privacy:metadata:vimipad_annotation:userid',
             'commenttext' => 'privacy:metadata:vimipad_annotation:commenttext',
@@ -209,6 +214,11 @@ class provider implements
             $base . $ws . "JOIN {vimipad_layouthist} lh ON lh.workspaceid = ws.id WHERE lh.modifiedby = :u",
             $mod + ['u' => $userid]
         );
+        // States kept while working.
+        $contextlist->add_from_sql(
+            $base . $ws . "JOIN {vimipad_savepoint} sp ON sp.workspaceid = ws.id WHERE sp.createdby = :u",
+            $mod + ['u' => $userid]
+        );
         // Element locks.
         $contextlist->add_from_sql(
             $base . $ws . "JOIN {vimipad_lock} lk ON lk.workspaceid = ws.id WHERE lk.userid = :u",
@@ -298,6 +308,12 @@ class provider implements
             'modifiedby',
             "SELECT lh.modifiedby $ws
             JOIN {vimipad_layouthist} lh ON lh.workspaceid = ws.id WHERE cm.id = :cmid AND lh.modifiedby IS NOT NULL",
+            $params
+        );
+        $userlist->add_from_sql(
+            'createdby',
+            "SELECT sp.createdby $ws
+            JOIN {vimipad_savepoint} sp ON sp.workspaceid = ws.id WHERE cm.id = :cmid AND sp.createdby IS NOT NULL",
             $params
         );
         $userlist->add_from_sql('userid', "SELECT lk.userid $ws
@@ -502,6 +518,13 @@ class provider implements
                   WHERE ws.vimipadid = :vid AND s.submittedby = :u",
                 ['vid' => $vid, 'u' => $userid]
             );
+            $savepoints = $DB->get_records_sql(
+                "SELECT sp.id, sp.revision, sp.timecreated
+                   FROM {vimipad_savepoint} sp
+                   JOIN {vimipad_workspace} ws ON ws.id = sp.workspaceid
+                  WHERE ws.vimipadid = :vid AND sp.createdby = :u",
+                ['vid' => $vid, 'u' => $userid]
+            );
             $handedinfor = submission_cohort::of_user((int) $vid, (int) $userid);
             $layouts = $DB->get_records_sql(
                 "SELECT l.id, l.profile, l.timemodified
@@ -524,7 +547,7 @@ class provider implements
                   WHERE ws.vimipadid = :vid AND si.userid = :u",
                 ['vid' => $vid, 'u' => $userid]
             );
-            if ($ops || $snapshots || $handedinfor || $layouts || $locks || $intents) {
+            if ($ops || $snapshots || $savepoints || $handedinfor || $layouts || $locks || $intents) {
                 writer::with_context($context)->export_data(
                     [get_string('privacy:path:involvement', 'mod_vimipad')],
                     (object) [
@@ -534,6 +557,9 @@ class provider implements
                         'submittedsnapshots' => array_values(array_map(static function ($s) {
                             return ['revision' => $s->revision, 'timecreated' => $s->timecreated];
                         }, $snapshots)),
+                        'keptstates' => array_values(array_map(static function ($s) {
+                            return ['revision' => $s->revision, 'timecreated' => $s->timecreated];
+                        }, $savepoints)),
                         'submissionsforme' => array_values(array_map(static function ($s) {
                             return ['revision' => $s->revision, 'timecreated' => $s->timecreated];
                         }, $handedinfor)),
@@ -847,6 +873,14 @@ class provider implements
             'modifiedby',
             0,
             "workspaceid $insql AND modifiedby = :userid",
+            array_merge($params, ['userid' => $userid])
+        );
+
+        $DB->set_field_select(
+            'vimipad_savepoint',
+            'createdby',
+            0,
+            "workspaceid $insql AND createdby = :userid",
             array_merge($params, ['userid' => $userid])
         );
 

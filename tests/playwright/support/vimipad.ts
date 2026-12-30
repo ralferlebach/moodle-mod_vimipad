@@ -263,3 +263,41 @@ export async function callService<T>(
         return answer.error ? {errorcode: answer.exception.errorcode} : {data: answer.data};
     }, [methodname, args] as [string, Record<string, unknown>]);
 }
+
+/**
+ * Tidy up the map through the menu, and wait until it is stored.
+ *
+ * @param page The browser page.
+ * @param mode Gently, or arranged anew.
+ * @param reach The whole map or what is selected.
+ */
+export async function tidyUp(page: Page, mode: 'gentle' | 'rebuild', reach: 'all' | 'selection' = 'all'): Promise<void> {
+    await page.getByRole('button', {name: 'Tidy up', exact: true}).click();
+    await page.locator(`.vimipad-tidy-${mode}-${reach}`).click();
+    await expect(page.locator('.vimipad-tidy > button')).toBeEnabled({timeout: 30_000});
+    await expect(page.locator('.vimipad-canvas')).toBeVisible();
+}
+
+/** A map as the server has it. */
+export interface StoredMap {
+    workspaceid: number;
+    revision: number;
+    locked: number;
+    layoutjson: string;
+    nodes: {stableid: string; label: string}[];
+    relations: {stableid: string}[];
+}
+
+/**
+ * What the server has stored of the map of this person.
+ *
+ * @param page A page of the logged-in user.
+ * @param path The path of the activity.
+ * @returns The map, and the places of the nodes by label.
+ */
+export async function storedMap(page: Page, path: string): Promise<StoredMap & {places: Record<string, {x: number; y: number}>}> {
+    const cmid = Number(new URLSearchParams(path.split('?')[1]).get('id'));
+    const map = (await callService<StoredMap>(page, 'mod_vimipad_get_workspace', {cmid})).data!;
+    const {pos} = JSON.parse(map.layoutjson || '{"pos":{}}') as {pos: Record<string, {x: number; y: number}>};
+    return {...map, places: Object.fromEntries(map.nodes.map(node => [node.label, pos[node.stableid]]))};
+}

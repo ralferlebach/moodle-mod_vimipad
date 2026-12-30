@@ -33,10 +33,13 @@ namespace mod_vimipad\local\policy;
  */
 class layout_policy {
     /** Allowed top-level fields in a layout envelope. */
-    private const ALLOWED_LAYOUT_KEYS = ['v', 'pos', 'size'];
+    private const ALLOWED_LAYOUT_KEYS = ['v', 'pos', 'size', 'route'];
 
     /** Allowed top-level fields in a viewport payload. */
     private const ALLOWED_VIEWPORT_KEYS = ['x', 'y', 'zoom', 'scale'];
+
+    /** Maximum number of bends in the way of one relation. */
+    public const MAX_ROUTE_POINTS = 64;
 
     /** Maximum number of positioned/sized objects in one layout. */
     public const MAX_LAYOUT_OBJECTS = 5000;
@@ -48,10 +51,11 @@ class layout_policy {
      * accepted (the caller may legitimately clear the layout).
      *
      * @param string $json The layout JSON.
+     * @param bool $patch Whether it is a change to a stored layout, in which null takes an entry away.
      * @return void
      * @throws \moodle_exception error:invalidlayout on a schema violation.
      */
-    public static function validate_layout(string $json): void {
+    public static function validate_layout(string $json, bool $patch = false): void {
         if ($json === '' || trim($json) === 'null') {
             return;
         }
@@ -64,6 +68,7 @@ class layout_policy {
         // The envelope has at least one of v/pos/size; anything else is treated
         // as a legacy bare map (stableid => {x,y}).
         $haswrapper = array_key_exists('pos', $decoded) || array_key_exists('size', $decoded)
+            || array_key_exists('route', $decoded)
             || array_key_exists('v', $decoded);
         if ($haswrapper) {
             // In envelope form, only the known top-level fields are allowed.
@@ -74,16 +79,28 @@ class layout_policy {
             }
             $positions = $decoded['pos'] ?? [];
             $sizes = $decoded['size'] ?? [];
+            $routes = $decoded['route'] ?? [];
         } else {
             // Legacy bare map: the whole object is the position map.
             $positions = $decoded;
             $sizes = [];
+            $routes = [];
+        }
+        if ($patch) {
+            [$positions, $sizes, $routes] = array_map(
+                static fn($map) => is_array($map) ? array_filter($map, static fn($entry) => $entry !== null) : $map,
+                [$positions, $sizes, $routes]
+            );
         }
 
         self::validate_point_map($positions, ['x', 'y']);
         self::validate_size_map($sizes);
+        self::validate_route_map($routes);
 
-        if (count($positions) > self::MAX_LAYOUT_OBJECTS || count($sizes) > self::MAX_LAYOUT_OBJECTS) {
+        if (
+            count($positions) > self::MAX_LAYOUT_OBJECTS || count($sizes) > self::MAX_LAYOUT_OBJECTS
+                || count($routes) > self::MAX_LAYOUT_OBJECTS
+        ) {
             self::reject();
         }
     }
@@ -179,6 +196,35 @@ class layout_policy {
                     self::reject();
                 }
             }
+        }
+    }
+
+    /**
+     * Every route must name the two places it was made for and hold a limited number of points.
+     *
+     * @param mixed $map The candidate route map.
+     * @return void
+     */
+    private static function validate_route_map($map): void {
+        if (!is_array($map) || (self::is_list($map) && $map !== [])) {
+            self::reject();
+        }
+        foreach ($map as $route) {
+            if (!is_array($route) || array_diff_key($route, ['a' => 1, 'b' => 1, 'p' => 1, 'l' => 1]) !== []) {
+                self::reject();
+            }
+            $bends = $route['p'] ?? null;
+            if (!is_array($bends) || count($bends) > self::MAX_ROUTE_POINTS || array_values($bends) !== $bends) {
+                self::reject();
+            }
+            $points = array_merge([$route['a'] ?? null, $route['b'] ?? null], $bends);
+            if (array_key_exists('l', $route)) {
+                $points[] = $route['l'];
+            }
+            self::validate_point_map(array_combine(
+                array_map(static fn($i) => 'p' . $i, array_keys($points)),
+                $points
+            ), ['x', 'y']);
         }
     }
 

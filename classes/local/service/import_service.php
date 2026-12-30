@@ -181,7 +181,15 @@ class import_service {
                     if ($revision !== (int) $workspace->currentrevision) {
                         $revisions[$id] = $revision;
                     }
-                    $this->write_layout($data, $id, self::default_profile($id), $idmap, $userid, $mode);
+                    $this->write_layout(
+                        $data,
+                        $id,
+                        self::default_profile($id),
+                        $idmap,
+                        $userid,
+                        $mode,
+                        (int) $workspace->currentrevision + 1
+                    );
                     foreach ($counts as $kind => $count) {
                         $totals[$kind] += $count;
                     }
@@ -416,6 +424,8 @@ class import_service {
 
         $operationservice = new operation_service($this->bypasslocks);
         $revision = (int) $workspace->currentrevision;
+        // However many elements there are, for whoever looks at the history it is one step.
+        $batch = $revision + 1;
         $wsid = (int) $workspace->id;
         $idmap = [];
         $nodecount = 0;
@@ -433,7 +443,15 @@ class import_service {
                 ['wsid' => $wsid]
             );
             foreach ($existing as $stableid) {
-                $result = $operationservice->apply_locked($wsid, $revision, 'node_delete', ['stableid' => $stableid], $userid);
+                $result = $operationservice->apply_locked(
+                    $wsid,
+                    $revision,
+                    'node_delete',
+                    ['stableid' => $stableid],
+                    $userid,
+                    'import',
+                    $batch
+                );
                 $revision = (int) $result['revision'];
             }
             $existingcontainers = $DB->get_fieldset_select(
@@ -448,7 +466,9 @@ class import_service {
                     $revision,
                     'container_delete',
                     ['stableid' => $stableid],
-                    $userid
+                    $userid,
+                    'import',
+                    $batch
                 );
                 $revision = (int) $result['revision'];
             }
@@ -466,7 +486,15 @@ class import_service {
                 $payload['metadatajson'] = $node['metadatajson'];
             }
 
-            $result = $operationservice->apply_locked($wsid, $revision, 'node_create', $payload, $userid);
+            $result = $operationservice->apply_locked(
+                $wsid,
+                $revision,
+                'node_create',
+                $payload,
+                $userid,
+                'import',
+                $batch
+            );
             $revision = (int) $result['revision'];
             if (isset($node['stableid'])) {
                 $idmap[$node['stableid']] = $result['stableid'];
@@ -490,7 +518,15 @@ class import_service {
                 $payload['metadatajson'] = $relation['metadatajson'];
             }
 
-            $result = $operationservice->apply_locked($wsid, $revision, 'relation_create', $payload, $userid);
+            $result = $operationservice->apply_locked(
+                $wsid,
+                $revision,
+                'relation_create',
+                $payload,
+                $userid,
+                'import',
+                $batch
+            );
             $revision = (int) $result['revision'];
             // Map the relation's old stable id to its new one, so memberships
             // referencing a relation can be remapped (node and relation stable
@@ -513,7 +549,15 @@ class import_service {
                     $payload[$field] = $container[$field];
                 }
             }
-            $result = $operationservice->apply_locked($wsid, $revision, 'container_create', $payload, $userid);
+            $result = $operationservice->apply_locked(
+                $wsid,
+                $revision,
+                'container_create',
+                $payload,
+                $userid,
+                'import',
+                $batch
+            );
             $revision = (int) $result['revision'];
             if (isset($container['stableid'])) {
                 $containeridmap[$container['stableid']] = $result['stableid'];
@@ -537,7 +581,15 @@ class import_service {
             if (isset($membership['sortorder'])) {
                 $payload['sortorder'] = (int) $membership['sortorder'];
             }
-            $result = $operationservice->apply_locked($wsid, $revision, 'membership_add', $payload, $userid);
+            $result = $operationservice->apply_locked(
+                $wsid,
+                $revision,
+                'membership_add',
+                $payload,
+                $userid,
+                'import',
+                $batch
+            );
             $revision = (int) $result['revision'];
             $membershipcount++;
         }
@@ -661,22 +713,27 @@ class import_service {
      * the document. Importing the elements without it would look like success.
      *
      * @param mixed $layout The layout as found in the document.
-     * @return array The layout with 'v', 'pos' and 'size'.
+     * @return array The layout with 'v', 'pos', 'size' and 'route'.
      * @throws \moodle_exception If the layout is malformed.
      */
     private static function normalise_layout(mixed $layout): array {
         if ($layout === null || $layout === []) {
-            return ['v' => 1, 'pos' => [], 'size' => []];
+            return ['v' => 1, 'pos' => [], 'size' => [], 'route' => []];
         }
         if (!is_array($layout)) {
             throw new \moodle_exception('error:invalidlayout', 'mod_vimipad');
         }
         layout_service::assert_valid(json_encode($layout));
-        if (!array_intersect_key($layout, ['v' => 1, 'pos' => 1, 'size' => 1])) {
+        if (!array_intersect_key($layout, ['v' => 1, 'pos' => 1, 'size' => 1, 'route' => 1])) {
             // The oldest exports hold the bare positions.
             $layout = ['pos' => $layout];
         }
-        return ['v' => $layout['v'] ?? 1, 'pos' => $layout['pos'] ?? [], 'size' => $layout['size'] ?? []];
+        return [
+            'v' => $layout['v'] ?? 1,
+            'pos' => $layout['pos'] ?? [],
+            'size' => $layout['size'] ?? [],
+            'route' => $layout['route'] ?? [],
+        ];
     }
 
     /**
@@ -694,6 +751,7 @@ class import_service {
      * @param array $idmap Old stable id => new stable id.
      * @param int $userid The acting user id.
      * @param string $mode 'append' or 'replace'.
+     * @param int $batch The step it is a part of.
      * @return void
      */
     private function write_layout(
@@ -702,20 +760,25 @@ class import_service {
         string $profile,
         array $idmap,
         int $userid,
-        string $mode
+        string $mode,
+        int $batch
     ): void {
         $pos = self::remap_layout_map($data['layout']['pos'], $idmap);
         $size = self::remap_layout_map($data['layout']['size'], $idmap);
+        $route = self::remap_layout_map($data['layout']['route'], $idmap);
         if ($mode !== 'replace' && empty($pos) && empty($size)) {
             return;
         }
         $this->layouts->save_locked(
             $workspaceid,
             $profile,
-            json_encode(['v' => $data['layout']['v'], 'pos' => $pos, 'size' => $size]),
+            json_encode(['v' => $data['layout']['v'], 'pos' => $pos, 'size' => $size] + ($route ? ['route' => $route] : [])),
             '',
             $userid,
-            $mode === 'replace' ? 'replace' : 'merge'
+            $mode === 'replace' ? 'replace' : 'merge',
+            [],
+            'import',
+            $batch
         );
     }
 

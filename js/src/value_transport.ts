@@ -34,7 +34,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {decodeLayout, encodeLayout} from './canvas/layout_codec';
+import {decodeLayout, encodeLayout, patchLayout} from './canvas/layout_codec';
 import {operationToAction} from './collab/apply_remote';
 import {reduce} from './store/reducer';
 import {PolledOperation, ServiceTransport, WorkspaceState} from './types';
@@ -47,8 +47,10 @@ export interface ValueTransportOptions {
     onChange?: (valuejson: string) => void;
     /** When true, operations and layout writes are ignored (view-only). */
     readonly?: boolean;
-    /** The profile form config (node/relation types, shapes) from the activity. */
+    /** The form config of the profile that the host expects. A map of another profile does not get it. */
     formconfig?: Record<string, unknown>;
+    /** The form configs by profile, for a host that shows maps of any profile. */
+    formconfigs?: Record<string, Record<string, unknown>>;
 }
 
 /** The handle returned by {@link createValueTransport}. */
@@ -87,7 +89,7 @@ function emptyState(profile: string): WorkspaceState {
  * @param profile The profile to use when the value carries none.
  * @returns The seeded workspace state.
  */
-function stateFromValue(valuejson: string, profile: string): WorkspaceState {
+export function stateFromValue(valuejson: string, profile: string): WorkspaceState {
     const base = emptyState(profile);
     if (!valuejson || valuejson.trim() === '') {
         return base;
@@ -182,6 +184,11 @@ export function createValueTransport(
 ): ValueTransportHandle {
     const profile = options.profile ?? 'conceptmap';
     let state = stateFromValue(valuejson, profile);
+    // The map says which form it has. Drawn by the rules of another one it would have other
+    // symbols and other lines, and nobody would notice.
+    const fits = options.formconfig && (options.formconfig.profile ?? state.profile) === state.profile;
+    const formconfig = options.formconfigs?.[state.profile] ?? (fits ? options.formconfig : undefined);
+    const formunknown = formconfig === undefined && (options.formconfig ?? options.formconfigs) !== undefined;
 
     const emit = (): void => {
         if (options.onChange) {
@@ -197,7 +204,8 @@ export function createValueTransport(
             case 'mod_vimipad_get_workspace':
                 return {
                     ...state,
-                    formconfig: options.formconfig,
+                    formconfig,
+                    formunknown,
                     canmanage: false,
                 };
             case 'mod_vimipad_get_constraint_status':
@@ -249,6 +257,20 @@ export function createValueTransport(
                 emit();
                 return {};
             }
+            case 'mod_vimipad_apply_arrangement': {
+                if (options.readonly) {
+                    return {revision: state.revision};
+                }
+                const containers = (Array.isArray(args.containers) ? args.containers : []) as
+                    {stableid: string; geometryjson: string}[];
+                state = reduce(state, {kind: 'arrangeContainers', containers});
+                state = {
+                    ...state, layoutjson: String(args.layoutjson ?? ''),
+                    revision: state.revision + (containers.length > 0 ? 1 : 0),
+                };
+                emit();
+                return {revision: state.revision};
+            }
             case 'mod_vimipad_acquire_lock':
             case 'mod_vimipad_renew_lock':
                 // A value has a single author, so every lease is granted. Without
@@ -284,9 +306,8 @@ export function createValueTransport(
  * @returns The merged layout JSON.
  */
 function mergeLayout(stored: string, patch: string): string {
-    const base = decodeLayout(stored);
-    const change = decodeLayout(patch);
-    return encodeLayout({...base.positions, ...change.positions}, {...base.sizes, ...change.sizes});
+    const {positions, sizes, routes} = patchLayout(decodeLayout(stored), patch);
+    return encodeLayout(positions, sizes, routes);
 }
 
 /** Stable id prefix per create operation, as the server's stable_id class uses. */

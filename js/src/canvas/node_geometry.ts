@@ -23,7 +23,6 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {CANVAS_HEIGHT, CANVAS_WIDTH} from '../graph/autolayout';
 import {Point, Size} from '../types';
 import {LineStyle} from './form_config';
 import {NodeShape} from './shape_catalog';
@@ -42,23 +41,6 @@ export const MAX_W = 360;
 
 /** Maximum node box height. */
 export const MAX_H = 240;
-
-/**
- * Clamp a viewport rectangle so it stays within the canvas bounds.
- *
- * @param v The viewport rectangle.
- * @returns The clamped rectangle.
- */
-export function clampView(
-    v: {x: number; y: number; w: number; h: number}
-): {x: number; y: number; w: number; h: number} {
-    return {
-        w: v.w,
-        h: v.h,
-        x: Math.min(Math.max(0, v.x), Math.max(0, CANVAS_WIDTH - v.w)),
-        y: Math.min(Math.max(0, v.y), Math.max(0, CANVAS_HEIGHT - v.h)),
-    };
-}
 
 /**
  * Default width of a node box: from the longest line, capped to the max width.

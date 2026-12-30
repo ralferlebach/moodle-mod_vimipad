@@ -28,12 +28,14 @@ use mod_vimipad\local\output\feedback_panel;
 use mod_vimipad\local\output\grading_panel;
 use mod_vimipad\local\output\journal_panel;
 use mod_vimipad\local\output\peer_review_panel;
+use mod_vimipad\local\output\states_panel;
 use mod_vimipad\local\output\submission_list;
 use mod_vimipad\local\output\submission_panel;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\consensus_service;
 use mod_vimipad\local\service\grading_service;
 use mod_vimipad\local\service\peer_review_service;
+use mod_vimipad\local\service\savepoint_service;
 use mod_vimipad\local\service\snapshot_service;
 use mod_vimipad\local\service\workspace_service;
 use moodle_url;
@@ -226,6 +228,9 @@ class view_page {
             $this->handle_submission();
             $this->handle_consensus();
         }
+        if ($this->may_keep_states() && request_policy::is_mutating_request()) {
+            $this->handle_state();
+        }
         $this->handle_grading();
         if ($this->tab === 'peer') {
             peer_review_panel::handle_action($this->cm, $this->context, $this->instance, (int) $USER->id);
@@ -237,6 +242,34 @@ class view_page {
      */
     private function may_hand_in(): bool {
         return $this->tab === 'journal' && $this->canedit && $this->cansubmit && !$this->readonly && !$this->isforeigngroup;
+    }
+
+    /**
+     * Whether this person may keep a state of the open map. It takes no more than being allowed to work on it.
+     */
+    private function may_keep_states(): bool {
+        return $this->tab === 'journal' && $this->canedit && !$this->readonly && !$this->isforeigngroup;
+    }
+
+    /**
+     * Keep the state of the map that was on the page.
+     */
+    private function handle_state(): void {
+        global $USER;
+
+        $requestid = optional_param('keepstate', '', PARAM_ALPHANUM);
+        if ($requestid === '' || strlen($requestid) > 32 || !confirm_sesskey()) {
+            return;
+        }
+        try {
+            (new savepoint_service())->keep($this->own_workspace(), $this->instance->defaultprofile, (int) $USER->id, [
+                'revision' => required_param('revision', PARAM_INT),
+                'layoutid' => required_param('layoutid', PARAM_INT),
+            ], $requestid);
+        } catch (\moodle_exception $e) {
+            redirect($this->journal_url(), s($e->getMessage()), null, notification::NOTIFY_ERROR);
+        }
+        redirect($this->journal_url(), get_string('states:done', 'mod_vimipad'), null, notification::NOTIFY_SUCCESS);
     }
 
     /**
@@ -555,23 +588,23 @@ class view_page {
             $this->gradeworkspace
         );
 
-        // Let the grader replay how the submitted map developed, up to the
-        // revision the snapshot was taken at.
-        if ((int) $this->gradesnapshot->revision > 0) {
-            echo html_writer::start_div('vimipad-revision-buttons mt-3');
-            echo html_writer::tag('button', get_string('revision:playtitle', 'mod_vimipad'), [
-                'type' => 'button',
-                'class' => 'btn btn-sm btn-outline-secondary vimipad-playstate',
-                'data-vimipad-play-revision' => (int) $this->gradesnapshot->revision,
-                'data-workspaceid' => (int) $this->gradeworkspace->id,
-            ]);
-            echo html_writer::end_div();
-            echo html_writer::div('', '', [
-                'id' => 'vimipad-revision-viewer',
-                'class' => 'vimipad-revision-viewer-host mt-3',
-            ]);
-            $PAGE->requires->js_call_amd('mod_vimipad/revision', 'init', [$this->cm->id]);
-        }
+        echo html_writer::div(states_panel::play_button(
+            (int) $this->gradeworkspace->id,
+            'start',
+            's' . (int) $this->gradesnapshot->id,
+            get_string('revision:playtitle', 'mod_vimipad')
+        ), 'vimipad-revision-buttons mt-3');
+        echo html_writer::div('', 'vimipad-revision-viewer-host mt-3', ['id' => 'vimipad-revision-viewer']);
+        $PAGE->requires->js_call_amd('mod_vimipad/revision', 'init', [$this->cm->id]);
+
+        // The figures about the people come only when somebody asks for them.
+        echo html_writer::tag('h4', get_string('contributions:heading', 'mod_vimipad'), ['class' => 'mt-4']);
+        echo html_writer::tag('button', get_string('contributions:show', 'mod_vimipad'), [
+            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary mb-2',
+            'data-vimipad-contributions' => (int) $this->gradesnapshot->id, 'data-cmid' => $this->cm->id,
+        ]);
+        echo html_writer::div('', '', ['id' => 'vimipad-contributions', 'aria-live' => 'polite']);
+        $PAGE->requires->js_call_amd('mod_vimipad/contributions', 'init');
     }
 
     /**
@@ -623,8 +656,9 @@ class view_page {
         if ($this->may_hand_in()) {
             (new submission_panel($this->instance, $this->context, $this->journal_url(), $this->isgroup))->render($ws);
         }
+        // What a map looked like is for those who may look at the map.
+        (new states_panel($this->instance, $this->context, $this->journal_url()))->render($ws, $this->may_keep_states());
         (new journal_panel(
-            (int) $this->cm->id,
             $this->journal_url(),
             $this->readonly,
             $this->isforeigngroup,

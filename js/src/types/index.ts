@@ -76,6 +76,8 @@ export interface WorkspaceState {
     profile: string;
     /** Active form (display type) config from the backend registry, if present. */
     formconfig?: FormConfig;
+    /** The host has no rules for the form of this map, so that it may look different. */
+    formunknown?: boolean;
     layoutjson: string;
     nodes: VimiNode[];
     relations: VimiRelation[];
@@ -88,6 +90,23 @@ export interface WorkspaceState {
     /** Whether learners may mark journal entries as private (hidden from teachers). */
     journalallowprivate?: boolean;
     collab?: CollabConfig;
+}
+
+/**
+ * How maps of a form are tidied up, as its subplugin declares it.
+ *
+ * See \\mod_vimipad\\local\\form\\base::get_tidy_rules().
+ */
+export interface TidyRules {
+    structure: 'layers' | 'radial' | 'spine' | 'line' | 'rows' | 'network';
+    /** Where levels, a line or a backbone lead. */
+    direction?: {x: number; y: number};
+    /** The relation types that make the structure. None: all of them. */
+    types: string[];
+    /** Whether the arrow says where a relation leads. Otherwise it leads from its source to its target. */
+    arrows: boolean;
+    /** Whether containers may overlap on purpose. */
+    overlap: boolean;
 }
 
 /**
@@ -112,30 +131,14 @@ export interface FormConfig {
     bifurcation: string;
     /** Relation types this display type offers (e.g. ['support','attack']). */
     relationtypes?: string[];
-    /** Per-relation-type layout hints (directed / rest scale) for typed forms. */
-    relationlayout?: {type: string; directed?: boolean; restscale?: number}[];
-    /**
-     * Layout-potential parameters for the arrange refiner, supplied by the
-     * form's PHP subplugin. Absent for legacy transports; the refiner then
-     * falls back to its built-in per-profile defaults.
-     */
+    /** How long the relations of a type should be, compared with others. */
+    relationlayout?: {type: string; restscale?: number}[];
+    /** What the form says about the arrangement of its maps. */
     layout?: {
-        /** Whether relations are treated as directed for alignment. */
-        directed: boolean;
-        /** Preferred flow direction for directed edges (absent = none). */
-        direction?: {x: number; y: number};
-        /** Cross-axis along which sibling order is preserved (absent = none). */
-        orderaxis?: {x: number; y: number};
-        /** Preserve the cyclic order of a hub's neighbours (radial forms). */
-        cyclicorder?: boolean;
-        /** Confine nodes onto a line parallel to this axis (linear forms). */
-        lineaxis?: {x: number; y: number};
-        /** Enforce discrete rank layers for directed edges (flow/process). */
-        ranklayered?: boolean;
-        /** Cluster container members toward their centroid (affinity boards). */
-        clustered?: boolean;
-        /** Alternating per-branch diagonal bone directions (fishbone). */
+        /** Whether the relations are drawn along one common backbone. */
         fishbone?: boolean;
+        /** How maps of this form are tidied up. Without it they are not. */
+        tidy?: TidyRules;
     };
 }
 
@@ -156,6 +159,26 @@ export interface Size {
 
 /** Map of node stable id to its stored canvas size (manual resize). */
 export type SizeMap = Record<string, Size>;
+
+/**
+ * The way a relation takes around something, and where its label stands.
+ *
+ * It belongs to the two places it was made for, so that it needs nobody to throw it away: once
+ * a node has moved, it does not fit any more. See canvas/relation_path.
+ */
+export interface RelationRoute {
+    /** Where the source stood. */
+    a: Point;
+    /** Where the target stood. */
+    b: Point;
+    /** The points in between. None: the relation is drawn directly. */
+    p: Point[];
+    /** The place of the label, if it is not the usual one. */
+    l?: Point;
+}
+
+/** Routes by the stable id of the relation. */
+export type RouteMap = Record<string, RelationRoute>;
 
 /** An active editing lease held by a collaborator (presence). */
 export interface Lease {
@@ -248,10 +271,14 @@ export interface RevisionConfig {
     workspaceid: number;
     /** The revision to reconstruct. */
     revision: number;
-    /** For the player: the highest revision to replay up to. */
-    maxRevision?: number;
     /** Optional injected transport; if absent, the built-in fetch client is used. */
     callService?: ServiceTransport;
     /** Optional string getter for i18n; if absent, keys are echoed. */
     getString?: (key: string) => string | undefined;
+}
+
+/** Configuration for the player: the two states between which it plays, see ApiClient.getHistory. */
+export interface PlayerConfig extends Omit<RevisionConfig, 'revision'> {
+    from?: string;
+    to?: string;
 }

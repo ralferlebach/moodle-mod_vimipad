@@ -59,6 +59,32 @@ describe('PollClient', () => {
         expect(client.getRevision()).toBe(4);
     });
 
+    test('two requests at the same time, by the timer and by a hint, apply every change once and in order', async () => {
+        const op = (revision: number): {revision: number; operationtype: string; payloadjson: string; userid: number} => ({revision, operationtype: 'node_update', payloadjson: '{}', userid: 9});
+        const answers: ((value: unknown) => void)[] = [];
+        const received: number[][] = [];
+        const layouts: string[] = [];
+        const client = new PollClient({
+            cmid: 1, workspaceid: 2, transport: () => new Promise(resolve => { answers.push(resolve); }),
+            adaptive: {min: 500, max: 10000, base: 1000, adaptive: true},
+            onOperations: operations => received.push(operations.map(({revision}) => revision)),
+            onLayout: json => layouts.push(json),
+        });
+        client.setRevision(3);
+        const [timer, hint, late] = [client.pollOnce(), client.pollOnce(), client.pollOnce()];
+        answers[1](result({revision: 5, operations: [op(4), op(5)], layoutjson: 'new', layouttime: 20}));
+        await hint;
+        // The one that has been asked first answers last, and knows less.
+        answers[0](result({revision: 4, operations: [op(4)], layoutjson: 'old', layouttime: 10}));
+        await timer;
+        expect(client.getRevision()).toBe(5);
+        answers[2](result({revision: 9, operations: [op(4), op(5), op(6)], hasmore: true}));
+        await late;
+        expect(received).toEqual([[4, 5], [6]]);
+        expect(layouts).toEqual(['new']);
+        expect(client.getRevision()).toBe(6);
+    });
+
     test('with a batch backlog, advances only to the last op and polls at min', async () => {
         const ops = [
             {revision: 11, operationtype: 'node_create', payloadjson: '{}', userid: 9},

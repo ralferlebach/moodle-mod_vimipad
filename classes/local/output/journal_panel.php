@@ -36,15 +36,12 @@ class journal_panel {
     /**
      * The journal of the map that is open.
      *
-     * @param int $cmid The course module.
      * @param moodle_url $pageurl The journal tab.
      * @param bool $readonly Whether the map may only be looked at.
      * @param bool $foreigngroup Whether it belongs to a group this person is not in.
      * @param bool $cangrade Whether this person may grade.
      */
     public function __construct(
-        /** @var int The course module. */
-        private readonly int $cmid,
         /** @var moodle_url The journal tab. */
         private readonly moodle_url $pageurl,
         /** @var bool Whether the map may only be looked at. */
@@ -62,7 +59,7 @@ class journal_panel {
      * @param stdClass|null $ws The map, or null if nobody has begun.
      */
     public function render(?stdClass $ws): void {
-        global $OUTPUT, $PAGE, $USER;
+        global $OUTPUT, $USER;
 
         echo $OUTPUT->heading(get_string('tab:journal', 'mod_vimipad'), 4);
         // Being allowed to look at a group's map, or to help with it, does not open
@@ -98,7 +95,6 @@ class journal_panel {
 
         $authors = self::authors($entries);
         $buckets = journal_buckets::bucketise($entries, clock::now());
-        $hasrevisionbuttons = false;
 
         foreach ($buckets as $bucketkey => $group) {
             echo html_writer::start_tag('details', ['class' => 'vimipad-journal-bucket', 'open' => 'open']);
@@ -108,18 +104,12 @@ class journal_panel {
             );
             foreach ($group as $entry) {
                 $this->render_entry($entry, $authors[$entry->userid] ?? null, (int) $ws->id);
-                $hasrevisionbuttons = $hasrevisionbuttons || !empty($entry->revisionref);
             }
             echo html_writer::end_tag('details');
         }
 
         if ($total > self::PER_PAGE) {
             echo $OUTPUT->paging_bar($total, $page, self::PER_PAGE, $this->pageurl, 'journalpage');
-        }
-
-        if ($hasrevisionbuttons) {
-            echo html_writer::div('', '', ['id' => 'vimipad-revision-viewer', 'class' => 'vimipad-revision-viewer-host mt-3']);
-            $PAGE->requires->js_call_amd('mod_vimipad/revision', 'init', [$this->cmid]);
         }
     }
 
@@ -159,12 +149,12 @@ class journal_panel {
                 'data-vimipad-revision' => (int) $entry->revisionref,
                 'data-workspaceid' => $workspaceid,
             ]);
-            echo html_writer::tag('button', get_string('revision:playtitle', 'mod_vimipad'), [
-                'type' => 'button',
-                'class' => 'btn btn-sm btn-outline-secondary vimipad-playstate',
-                'data-vimipad-play-revision' => (int) $entry->revisionref,
-                'data-workspaceid' => $workspaceid,
-            ]);
+            echo states_panel::play_button(
+                $workspaceid,
+                'start',
+                'r' . (int) $entry->revisionref,
+                get_string('revision:playtitle', 'mod_vimipad')
+            );
             echo html_writer::end_div();
         }
         echo html_writer::end_tag('div');

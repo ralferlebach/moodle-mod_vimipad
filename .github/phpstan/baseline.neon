@@ -141,7 +141,7 @@ parameters:
 		-
 			message: '#^Parameter \#2 \$type of method xmldb_table\:\:add_index\(\) expects int, true given\.$#'
 			identifier: argument.type
-			count: 3
+			count: 4
 			path: ../../db/upgrade.php
 
 		-

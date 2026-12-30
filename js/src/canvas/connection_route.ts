@@ -27,7 +27,7 @@
 import {NodeShape} from './shape_catalog';
 import {edgePointForShape, orthogonalSides} from './node_geometry';
 import {siblingOffsets} from './connection_geometry';
-import {Point, Size, VimiNode, VimiRelation} from '../types';
+import {Point, RelationRoute, Size, VimiNode, VimiRelation} from '../types';
 
 /** Perpendicular spacing between parallel connections of the same node pair. */
 const SIBLING_SPACING = 16;
@@ -48,6 +48,8 @@ export interface CanvasGeometry {
     /** Offsets along the edge of a node, see slotsAlongEdges(). */
     edgeSlots: Map<string, number>;
     siblingSlots: Map<string, SiblingSlot>;
+    /** The way a relation has been led around something, if it has. */
+    routeOf?: (relationid: string) => RelationRoute | undefined;
 }
 
 /** Both ends of a connector before it makes room for its siblings, and what they come from. */

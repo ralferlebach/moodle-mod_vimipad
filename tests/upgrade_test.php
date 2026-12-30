@@ -200,4 +200,39 @@ final class upgrade_test extends \advanced_testcase {
         $now = array_map(fn(int $id) => $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $id]), $ids);
         $this->assertEquals(['in' => 7, 'reopened' => null, 'open' => null], $now);
     }
+
+    /**
+     * A history of the layout that was full has lost its beginning. Where the known part begins is noted down, for
+     * such a history only.
+     *
+     * @return void
+     */
+    public function test_a_full_layout_history(): void {
+        global $DB;
+        $first = [];
+        $this->upgrade(
+            2026123000,
+            function (\database_manager $manager): void {
+                $manager->drop_field(new \xmldb_table('vimipad_layout'), new \xmldb_field('historyfrom'));
+            },
+            function () use ($DB, &$first): void {
+                foreach ([1 => 400, 2 => 399] as $workspaceid => $count) {
+                    $DB->insert_record('vimipad_layout', (object) [
+                        'workspaceid' => $workspaceid, 'profile' => 'conceptmap', 'layoutjson' => '{}', 'modifiedby' => 2,
+                        'timemodified' => 1,
+                    ]);
+                    $row = (object) [
+                        'workspaceid' => $workspaceid, 'profile' => 'conceptmap', 'revision' => 1, 'layoutjson' => '{}',
+                        'timecreated' => 1,
+                    ];
+                    $first[$workspaceid] = $DB->insert_record('vimipad_layouthist', $row);
+                    $DB->insert_records('vimipad_layouthist', array_fill(0, $count - 1, $row));
+                }
+            }
+        );
+        $this->assertEquals(
+            [1 => $first[1], 2 => 0],
+            $DB->get_records_menu('vimipad_layout', [], 'workspaceid', 'workspaceid, historyfrom')
+        );
+    }
 }

@@ -115,7 +115,7 @@ class cleanup {
 
         $childtables = [
             'vimipad_node', 'vimipad_relation', 'vimipad_container', 'vimipad_layout',
-            'vimipad_layouthist', 'vimipad_operation', 'vimipad_journalentry',
+            'vimipad_layouthist', 'vimipad_operation', 'vimipad_savepoint', 'vimipad_journalentry',
             'vimipad_lock', 'vimipad_submissionintent',
         ];
         foreach ($childtables as $table) {

@@ -73,6 +73,9 @@ abstract class base {
     /** @var string[] The bifurcation behaviours a subplugin may choose. */
     public const BIFURCATIONS = ['individual', 'shared', 'radial'];
 
+    /** @var string[] The structures a map can be arranged by, see {@see get_tidy_rules()}. */
+    public const STRUCTURES = ['layers', 'radial', 'spine', 'line', 'rows', 'network'];
+
     /**
      * The profile key this definition applies to (e.g. 'tree').
      *
@@ -121,10 +124,9 @@ abstract class base {
     }
 
     /**
-     * Per-relation-type layout hints for typed forms, keyed by type. Each entry
-     * may set 'directed' (bool) and/or 'restscale' (float). Example for an
-     * ontology: ['isa' => ['directed' => true], 'partof' => ['restscale' => 0.6]].
-     * The arrange refiner applies these per edge. Default: none.
+     * How long the relations of a type should be in a net, compared with others.
+     *
+     * Example: ['partof' => ['restscale' => 0.6]] keeps parts close to their whole. Default: none.
      *
      * @return array
      */
@@ -133,95 +135,29 @@ abstract class base {
     }
 
     /**
-     * The preferred flow direction for directed edges, as ['x' => float,
-     * 'y' => float], or null for none.
+     * How maps of this form are tidied up, or null if nobody has said so.
      *
-     * This is one of the layout-potential parameters the arrange refiner reads
-     * instead of hard-coding per-profile behaviour. The default is free-form (no
-     * preferred direction); hierarchical forms (e.g. tree) override it. A unit
-     * vector is conventional but not required.
+     * Then the editor offers no tidying up: arranged by the rules of another form, a map would
+     * say something else. The rules are data for the editor, which knows how to make each of
+     * the structures but not which form needs which:
+     *
+     * - structure: 'layers' (levels in a direction), 'radial' (branches around a centre), 'spine'
+     *   (a backbone with bones), 'line' (one after the other), 'rows' (groups and loose notes)
+     *   or 'network' (relations of about equal length);
+     * - direction: where levels, a line or a backbone lead, with x to the right and y downwards;
+     * - types: the relation types that make the structure, or none for all of them;
+     * - arrows: whether the arrow of a relation says where it leads. Otherwise it leads from its
+     *   source to its target;
+     * - overlap: whether containers may overlap on purpose, as sets do.
      *
      * @return array|null
      */
-    public function get_layout_direction(): ?array {
+    public function get_tidy_rules(): ?array {
         return null;
     }
 
     /**
-     * Whether relations are treated as directed for layout alignment.
-     *
-     * The default is undirected; directed forms (e.g. tree) override it.
-     *
-     * @return bool
-     */
-    public function is_layout_directed(): bool {
-        return false;
-    }
-
-    /**
-     * The cross-axis along which sibling order is preserved, as ['x' => float,
-     * 'y' => float], or null for none.
-     *
-     * The default preserves no order; forms with a meaningful sibling order
-     * (e.g. tree, conceptmap) override it. Radial forms leave this null; their
-     * cyclic order is a separate, later refinement.
-     *
-     * @return array|null
-     */
-    public function get_layout_order_axis(): ?array {
-        return null;
-    }
-
-    /**
-     * Whether the cyclic (angular) order of a hub's neighbours is preserved on
-     * arrange, for radial display types (mindmap, bubble map). The default is
-     * off; radial forms override it. Non-radial forms rely on the linear order
-     * axis instead.
-     *
-     * @return bool
-     */
-    public function get_layout_cyclic_order(): bool {
-        return false;
-    }
-
-    /**
-     * The axis onto whose parallel line nodes are confined on arrange, as
-     * ['x' => float, 'y' => float], or null for none. Linear display types (e.g.
-     * timeline) override it so their events settle on a single line; all other
-     * forms leave it null.
-     *
-     * @return array|null
-     */
-    public function get_layout_line_axis(): ?array {
-        return null;
-    }
-
-    /**
-     * Whether directed edges should be pushed into discrete rank layers on
-     * arrange. Flow/process charts override this to true; all other forms use a
-     * continuous directional gradient (false).
-     *
-     * @return bool
-     */
-    public function get_layout_rank_layered(): bool {
-        return false;
-    }
-
-    /**
-     * Whether container members should cohere toward their cluster centroid on
-     * arrange. Affinity boards override this to true; all other forms leave it
-     * false.
-     *
-     * @return bool
-     */
-    public function get_layout_clustered(): bool {
-        return false;
-    }
-
-    /**
-     * Whether edges should get alternating per-branch diagonal directions on
-     * arrange (fishbone/Ishikawa bones). Only the fishbone form overrides this;
-     * all others use a single global direction (false).
+     * Whether the relations are drawn along one common backbone, as in a fishbone.
      *
      * @return bool
      */
@@ -284,31 +220,26 @@ abstract class base {
      * @return array
      */
     public function to_array(): array {
-        $layout = [
-            'directed' => $this->is_layout_directed(),
-            'cyclicorder' => $this->get_layout_cyclic_order(),
-            'ranklayered' => $this->get_layout_rank_layered(),
-            'clustered' => $this->get_layout_clustered(),
-            'fishbone' => $this->get_layout_fishbone(),
-        ];
-        $direction = $this->get_layout_direction();
-        if ($direction !== null) {
-            $layout['direction'] = ['x' => (float) $direction['x'], 'y' => (float) $direction['y']];
-        }
-        $orderaxis = $this->get_layout_order_axis();
-        if ($orderaxis !== null) {
-            $layout['orderaxis'] = ['x' => (float) $orderaxis['x'], 'y' => (float) $orderaxis['y']];
-        }
-        $lineaxis = $this->get_layout_line_axis();
-        if ($lineaxis !== null) {
-            $layout['lineaxis'] = ['x' => (float) $lineaxis['x'], 'y' => (float) $lineaxis['y']];
+        $layout = ['fishbone' => $this->get_layout_fishbone()];
+        $rules = $this->get_tidy_rules();
+        if ($rules !== null) {
+            if (!in_array($rules['structure'] ?? null, self::STRUCTURES, true)) {
+                throw new \coding_exception('Unknown structure in the tidy rules of ' . static::class);
+            }
+            $tidy = [
+                'structure' => $rules['structure'],
+                'types' => array_values($rules['types'] ?? []),
+                'arrows' => (bool) ($rules['arrows'] ?? false),
+                'overlap' => (bool) ($rules['overlap'] ?? false),
+            ];
+            if (isset($rules['direction'])) {
+                $tidy['direction'] = ['x' => (float) $rules['direction']['x'], 'y' => (float) $rules['direction']['y']];
+            }
+            $layout['tidy'] = $tidy;
         }
         $relationlayout = [];
         foreach ($this->get_relation_layout() as $type => $hints) {
             $entry = ['type' => (string) $type];
-            if (array_key_exists('directed', $hints)) {
-                $entry['directed'] = (bool) $hints['directed'];
-            }
             if (array_key_exists('restscale', $hints)) {
                 $entry['restscale'] = (float) $hints['restscale'];
             }

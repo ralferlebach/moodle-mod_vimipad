@@ -76,12 +76,14 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Members of each set (container) cohere toward the set centroid; shared
-     * members of overlapping sets settle in the intersection.
+     * Sets overlap on purpose. Every node stays in its part of them.
      *
-     * @return bool
+     * @return array
      */
-    public function get_layout_clustered(): bool {
-        return true;
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'rows',
+            'overlap' => true,
+        ];
     }
 }

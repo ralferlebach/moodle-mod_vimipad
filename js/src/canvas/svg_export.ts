@@ -209,6 +209,20 @@ export function downloadCanvasSvg(
     triggerDownload(new Blob([doc], {type: 'image/svg+xml;charset=utf-8'}), filename);
 }
 
+/** The longest side of a picture, in pixels. A map can be as large as it likes, a bitmap cannot. */
+const MAX_RASTER = 8192;
+
+/**
+ * How many pixels one canvas unit gets, so that a far-flung map does not use up the memory.
+ *
+ * @param bounds What is drawn.
+ * @param scale What it should be.
+ * @returns What it is.
+ */
+export function rasterScale(bounds: Bounds, scale: number): number {
+    return Math.min(scale, MAX_RASTER / Math.max(bounds.w, bounds.h, 1));
+}
+
 /**
  * Rasterize the canvas SVG to a PNG and trigger a download.
  *
@@ -219,10 +233,11 @@ export function downloadCanvasSvg(
  * @param svg The live SVG element.
  * @param bounds The content bounds.
  * @param filename The download filename.
- * @param scale Pixel-density multiplier (default 2).
+ * @param wanted Pixel-density multiplier (default 2).
  * @returns void
  */
-export function downloadCanvasPng(svg: SVGSVGElement, bounds: Bounds, filename: string, scale = 2): void {
+export function downloadCanvasPng(svg: SVGSVGElement, bounds: Bounds, filename: string, wanted = 2): void {
+    const scale = rasterScale(bounds, wanted);
     const doc = serializeCanvasSvg(svg, bounds);
     const svgUrl = URL.createObjectURL(new Blob([doc], {type: 'image/svg+xml;charset=utf-8'}));
     const image = new Image();
@@ -344,7 +359,8 @@ export function buildImagePdf(
  * @param scale Pixel-density multiplier (default 2).
  * @returns void
  */
-export function downloadCanvasPdf(svg: SVGSVGElement, bounds: Bounds, filename: string, scale = 2): void {
+export function downloadCanvasPdf(svg: SVGSVGElement, bounds: Bounds, filename: string, wanted = 2): void {
+    const scale = rasterScale(bounds, wanted);
     const doc = serializeCanvasSvg(svg, bounds);
     const svgUrl = URL.createObjectURL(new Blob([doc], {type: 'image/svg+xml;charset=utf-8'}));
     const image = new Image();

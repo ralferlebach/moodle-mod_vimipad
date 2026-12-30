@@ -89,7 +89,6 @@ test('R1 - revision view and replay show the sizes of their revision', async ({p
         });
         expect(removed.errorcode).toBeUndefined();
     }
-    const start = await revision();
     await openEditor(page, env.baseURL, env.individualPath);
     await node('Rectangle');
     await node('Oval');
@@ -135,19 +134,30 @@ test('R1 - revision view and replay show the sizes of their revision', async ({p
     await expectSize(page, 'Rectangle', viewer, rectangle);
     await expectSize(page, 'Oval', viewer, ellipse);
 
-    await page.locator(`[data-vimipad-play-revision="${last}"]`).first().click();
+    await page.locator(`[data-vimipad-play="r${last}"]`).first().click();
     const scrubber = page.locator(`${viewer} .vimipad-revision-scrubber`);
     await expect(scrubber).toBeVisible({timeout: 30_000});
+    // The player goes by steps, and a resize is one as well. The steps with a node are found by their words.
+    const total = Number(await scrubber.getAttribute('max'));
     const scrub = async(to: number): Promise<void> => {
         await scrubber.fill(String(to));
         await expect(page.locator(`${viewer} .vimipad-revision-counter`)).toContainText(`${to} /`);
     };
-    await scrub(earlier);
+    const stepOf = async(words: string): Promise<number> => {
+        for (let step = total; step > 0; step--) {
+            await scrub(step);
+            if ((await page.locator(`${viewer} .vimipad-revision-who`).textContent())!.includes(words)) {
+                return step;
+            }
+        }
+        throw new Error(`no step with ${words}`);
+    };
+    await scrub(await stepOf('“Third”'));
     await expectSize(page, 'Rectangle', viewer, rectangle);
     await expectSize(page, 'Oval', viewer, ellipse);
-    await scrub(last);
+    await scrub(total);
     await expectSize(page, 'Rectangle', viewer, later);
     // Before it was resized for the first time, the node had its automatic size.
-    await scrub(start + 2);
+    await scrub(await stepOf('Added “Oval”'));
     await expectSize(page, 'Rectangle', viewer, automatic);
 });

@@ -27,7 +27,7 @@
  */
 
 import {ConstraintStatus, JournalEntry, Lease, PolledOperation, ServiceTransport, VimiContainer, VimiNode, VimiRelation, WorkspaceState} from '../types';
-import {Operation} from '../graph/reconstruct';
+import {FilmFrame, RecordedStep} from '../graph/film';
 import {AdaptiveConfig} from '../collab/adaptive';
 import {PollClient} from '../collab/poll_client';
 import {LockClient} from '../collab/lock_client';
@@ -36,6 +36,9 @@ export interface ApplyResult {
     revision: number;
     stableid: string;
 }
+
+/** Whether a change takes back an earlier one or repeats it. */
+export type ChangeOrigin = 'edit' | 'undo' | 'redo';
 
 /** The longest wait for an answer, in milliseconds. The same as in amd/src/init.js. */
 const REQUEST_TIMEOUT = 60000;
@@ -67,6 +70,44 @@ function readonlyGuard(transport: ServiceTransport): ServiceTransport {
         }
         return transport(methodname, args);
     };
+}
+
+/** A state of a map that has a name of its own. */
+export interface NamedState {
+    key: string;
+    submission: boolean;
+    number: number;
+    time: number;
+    name: string;
+}
+
+/** Where something is in the history of a map. */
+interface Place {
+    revision: number;
+    layoutid: number;
+}
+
+/** What the first portion of a history says about all of it. */
+interface HistoryBegin extends FilmFrame {
+    contentgap: boolean;
+    states: NamedState[];
+}
+
+/** A portion of a history, as the server sends it. */
+interface HistoryPortion {
+    begin: HistoryBegin | null;
+    after: Place;
+    until: Place;
+    steps: RecordedStep[];
+    next: Place | null;
+    /** The people, in the order in which they began. Empty for somebody who is not to be named. */
+    actors: string[];
+}
+
+/** A history that is complete. */
+export interface History extends HistoryBegin {
+    steps: RecordedStep[];
+    actors: string[];
 }
 
 export class ApiClient {
@@ -209,60 +250,46 @@ export class ApiClient {
     }
 
     /**
-     * Fetch a workspace's append-only node-layout history, so the replay player
-     * can show each frame with the topology it had. Entries are in ascending
-     * revision order; a frame at revision N uses the newest entry with
-     * revision <= N.
+     * Fetch how a map came about between two of its states, portion by portion.
+     *
+     * The first answer says where the last state is, and the further calls hand that in again:
+     * the film ends there, whatever is done to the map in the meantime.
      *
      * @param workspaceid The workspace id.
-     * @returns The layout history entries.
+     * @param from The first state: start, now, the key of a state, or r and a revision.
+     * @param to The last state.
+     * @param proceed Asked after every portion whether to go on.
+     * @returns The history, or null if it was given up.
      */
-    async getLayoutHistory(
-        workspaceid: number
-    ): Promise<{revision: number; layoutjson: string}[]> {
-        const result = await this.transport('mod_vimipad_get_layout_history', {
-            cmid: this.cmid,
-            workspaceid,
-        });
-        return (result as {history: {revision: number; layoutjson: string}[]}).history;
-    }
-
-    /**
-     * Fetch a page of the operation log for a workspace, so a client can
-     * reconstruct frames incrementally. Paginated and server-capped so no
-     * single request is unbounded.
-     *
-     * @param workspaceid The workspace id.
-     * @param torevision The highest revision to include (inclusive).
-     * @param fromrevision The lowest revision to include (inclusive), default 1.
-     * @param limit Requested maximum (the server caps this).
-     */
-    async getOperations(
+    async getHistory(
         workspaceid: number,
-        torevision: number,
-        fromrevision = 1,
-        limit?: number
-    ): Promise<{
-        workspaceid: number;
-        fromrevision: number;
-        torevision: number;
-        operations: Operation[];
-        hasmore: boolean;
-        nextrevision: number;
-    }> {
-        const args: Record<string, unknown> = {cmid: this.cmid, workspaceid, torevision, fromrevision};
-        if (limit !== undefined) {
-            args.limit = limit;
+        from: string,
+        to: string,
+        proceed: (loaded: number) => boolean = () => true
+    ): Promise<History | null> {
+        const args = {cmid: this.cmid, workspaceid, from, to};
+        const first = await this.transport('mod_vimipad_get_history', args) as HistoryPortion;
+        if (first.begin === null) {
+            throw new Error('incomplete history');
         }
-        const result = await this.transport('mod_vimipad_get_operations', args);
-        return result as {
-            workspaceid: number;
-            fromrevision: number;
-            torevision: number;
-            operations: Operation[];
-            hasmore: boolean;
-            nextrevision: number;
-        };
+        const steps = [...first.steps];
+        let {next, actors} = first;
+        while (next !== null) {
+            if (!proceed(steps.length)) {
+                return null;
+            }
+            // Each portion begins where the one before has ended.
+            // eslint-disable-next-line no-await-in-loop
+            const more = await this.transport('mod_vimipad_get_history', {
+                ...args,
+                afterrevision: next.revision, afterlayoutid: next.layoutid,
+                untilrevision: first.until.revision, untillayoutid: first.until.layoutid,
+            }) as HistoryPortion;
+            steps.push(...more.steps);
+            next = more.steps.length > 0 ? more.next : null;
+            actors = more.actors;
+        }
+        return proceed(steps.length) ? {...first.begin, steps, actors} : null;
     }
 
     /**
@@ -287,12 +314,14 @@ export class ApiClient {
      * @param baserevision The revision the client is based on.
      * @param operationtype The operation type.
      * @param payload The operation payload.
+     * @param origin Whether it takes back or repeats an earlier change.
      */
     async applyOperation(
         workspaceid: number,
         baserevision: number,
         operationtype: string,
-        payload: Record<string, unknown>
+        payload: Record<string, unknown>,
+        origin: ChangeOrigin = 'edit'
     ): Promise<ApplyResult> {
         const result = await this.transport('mod_vimipad_apply_operation', {
             cmid: this.cmid,
@@ -301,6 +330,7 @@ export class ApiClient {
             operationtype,
             payloadjson: JSON.stringify(payload),
             enforcelocks: this.enforceLocks,
+            origin,
         });
         return result as ApplyResult;
     }
@@ -316,7 +346,8 @@ export class ApiClient {
         workspaceid: number,
         layoutjson: string,
         viewportjson = '',
-        mode: 'replace' | 'merge' = 'replace'
+        mode: 'replace' | 'merge' = 'replace',
+        origin: ChangeOrigin = 'edit'
     ): Promise<void> {
         this.layoutSaves.running++;
         this.layoutSaves.started++;
@@ -328,7 +359,45 @@ export class ApiClient {
                 viewportjson,
                 mode,
                 enforcelocks: this.enforceLocks,
+                origin,
             });
+        } finally {
+            this.layoutSaves.running--;
+        }
+    }
+
+    /**
+     * Give the map a new arrangement, all of it or nothing.
+     *
+     * @param workspaceid The workspace id.
+     * @param baserevision The revision it was worked out from.
+     * @param baselayoutjson The layout it was worked out from.
+     * @param layoutjson The new layout.
+     * @param containers The containers that change.
+     * @param origin Whether it takes back or repeats an earlier one.
+     * @returns The revision afterwards.
+     */
+    async applyArrangement(
+        workspaceid: number,
+        baserevision: number,
+        baselayoutjson: string,
+        layoutjson: string,
+        containers: {stableid: string; geometryjson: string}[],
+        origin: ChangeOrigin = 'edit'
+    ): Promise<{revision: number}> {
+        this.layoutSaves.running++;
+        this.layoutSaves.started++;
+        try {
+            return await this.transport('mod_vimipad_apply_arrangement', {
+                cmid: this.cmid,
+                workspaceid,
+                baserevision,
+                baselayoutjson,
+                layoutjson,
+                containers,
+                enforcelocks: this.enforceLocks,
+                origin,
+            }) as {revision: number};
         } finally {
             this.layoutSaves.running--;
         }

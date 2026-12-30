@@ -24,6 +24,7 @@ use core_external\external_value;
 use mod_vimipad\local\access;
 use mod_vimipad\local\service\workspace_service;
 use mod_vimipad\local\service\layout_service;
+use mod_vimipad\local\form\base;
 use mod_vimipad\local\form\registry;
 
 /**
@@ -358,23 +359,24 @@ class get_workspace extends external_api {
                     VALUE_OPTIONAL
                 ),
                 'layout' => new external_single_structure([
-                    'directed' => new external_value(PARAM_BOOL, 'Treat relations as directed for layout'),
-                    'cyclicorder' => new external_value(PARAM_BOOL, 'Preserve cyclic order of a hub\'s neighbours'),
-                    'ranklayered' => new external_value(PARAM_BOOL, 'Enforce discrete rank layers (flow/process)'),
-                    'clustered' => new external_value(PARAM_BOOL, 'Cluster container members (affinity boards)'),
-                    'direction' => new external_single_structure([
-                        'x' => new external_value(PARAM_FLOAT, 'Preferred direction x component'),
-                        'y' => new external_value(PARAM_FLOAT, 'Preferred direction y component'),
-                    ], 'Preferred flow direction for directed edges', VALUE_OPTIONAL),
-                    'orderaxis' => new external_single_structure([
-                        'x' => new external_value(PARAM_FLOAT, 'Order axis x component'),
-                        'y' => new external_value(PARAM_FLOAT, 'Order axis y component'),
-                    ], 'Cross-axis along which sibling order is preserved', VALUE_OPTIONAL),
-                    'lineaxis' => new external_single_structure([
-                        'x' => new external_value(PARAM_FLOAT, 'Line axis x component'),
-                        'y' => new external_value(PARAM_FLOAT, 'Line axis y component'),
-                    ], 'Axis onto whose parallel line nodes are confined', VALUE_OPTIONAL),
-                ], 'Layout-potential parameters for the arrange refiner'),
+                    'fishbone' => new external_value(PARAM_BOOL, 'Whether the relations are drawn along a backbone'),
+                    'tidy' => new external_single_structure([
+                        'structure' => new external_value(
+                            PARAM_ALPHA,
+                            'How the form is arranged: ' . implode(', ', base::STRUCTURES)
+                        ),
+                        'types' => new external_multiple_structure(
+                            new external_value(PARAM_ALPHANUMEXT, 'Relation type'),
+                            'The types that make up the structure, empty for all'
+                        ),
+                        'arrows' => new external_value(PARAM_BOOL, 'Whether the arrowhead tells the direction of a relation'),
+                        'overlap' => new external_value(PARAM_BOOL, 'Whether containers may cover each other'),
+                        'direction' => new external_single_structure([
+                            'x' => new external_value(PARAM_FLOAT, 'To the right'),
+                            'y' => new external_value(PARAM_FLOAT, 'Downwards'),
+                        ], 'Where the structure grows to', VALUE_OPTIONAL),
+                    ], 'How a map is tidied up. Without it, nothing is rearranged', VALUE_OPTIONAL),
+                ], 'How the form is laid out'),
             ]),
             'layoutjson' => new external_value(PARAM_RAW, 'Stored layout JSON, empty if none'),
             'nodes' => new external_multiple_structure(self::node_structure()),

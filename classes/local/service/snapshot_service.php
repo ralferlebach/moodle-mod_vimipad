@@ -298,6 +298,7 @@ class snapshot_service {
         $snapshot = (object) [
             'workspaceid' => (int) $fresh->id,
             'revision' => (int) $fresh->currentrevision,
+            'layouthistid' => layout_history::newest_id((int) $fresh->id, $instance->defaultprofile),
             'snapshotjson' => json_encode($normalized),
             'submittedby' => $userid,
             'status' => self::STATUS_SUBMITTED,

@@ -105,6 +105,7 @@ final class contract_test extends \advanced_testcase {
                     $this->instance,
                     $DB->get_record('vimipad_workspace', ['id' => $this->wsid], '*', MUST_EXIST)
                 ),
+                'snapshotid' => (int) $DB->get_field('vimipad_snapshot', 'MAX(id)', ['workspaceid' => $this->wsid]),
             ],
             array_flip($known)
         );
@@ -128,8 +129,11 @@ final class contract_test extends \advanced_testcase {
             'get_revision_state' => [['revision' => 1], true],
             'get_operations' => [['torevision' => 5, 'fromrevision' => 1], true],
             'get_layout_history' => [[], true],
+            'get_history' => [['from' => 'start', 'to' => 'now'], true],
             'get_journal_entries' => [[], true],
             'get_consensus_status' => [[], true],
+            'apply_arrangement' => [['baserevision' => 1, 'baselayoutjson' => '',
+                'layoutjson' => '{"v":1,"pos":{"node_aaaaaaaaaaaa":{"x":9,"y":9}},"size":{}}'], false],
             'apply_operation' => [['baserevision' => 1, 'operationtype' => 'node_update',
                 'payloadjson' => '{"stableid":"node_aaaaaaaaaaaa","label":"Snow"}'], false],
             'save_layout' => [['layoutjson' => '{"v":1,"pos":{"node_aaaaaaaaaaaa":{"x":100,"y":100}},"size":{}}'], false],
@@ -143,6 +147,7 @@ final class contract_test extends \advanced_testcase {
             'cancel_consensus' => [[], false],
             'confirm_consensus' => [[], false],
             'create_snapshot' => [[], false],
+            'get_contributions' => [[], true],
         ];
     }
 
@@ -211,7 +216,7 @@ final class contract_test extends \advanced_testcase {
             // Only who manages the activity may write into the maps of all groups, and
             // who starts a vote has voted.
             $this->setUser($this->people[match ($function) {
-                'import_map_all_groups' => 'teacher',
+                'import_map_all_groups', 'get_contributions' => 'teacher',
                 'confirm_consensus' => 'peer',
                 default => 'learner',
             }]);
@@ -302,6 +307,9 @@ final class contract_test extends \advanced_testcase {
                 ['add_journal_entry', ['entrytext' => '   ', 'private' => 0]],
                 ['add_journal_entry', ['entrytext' => str_repeat('x', 2000000), 'private' => 0]],
                 ['save_layout', ['layoutjson' => 'text']],
+                ['save_layout', ['origin' => 'import'] + self::functions()['save_layout'][0]],
+                ['apply_arrangement', ['layoutjson' => 'text'] + self::functions()['apply_arrangement'][0]],
+                ['get_history', ['from' => 'start', 'to' => 'k99']],
                 ['save_layout', ['layoutjson' => '{}', 'mode' => 'sideways']],
                 ['import_map', ['json' => 'text', 'mode' => 'append']],
                 ['import_map', ['mode' => 'sideways'] + self::functions()['import_map'][0]],

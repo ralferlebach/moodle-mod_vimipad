@@ -24,7 +24,7 @@
  */
 
 import {operationToAction} from '../src/collab/apply_remote';
-import {Operation, ReplayEngine, reconstructAt} from '../src/graph/reconstruct';
+import {Operation, reconstructAt} from '../src/graph/reconstruct';
 import {EditorState, labelFor, reduce} from '../src/store/reducer';
 import {createValueTransport, withMintedStableId} from '../src/value_transport';
 
@@ -82,27 +82,15 @@ const typed = log.map(op => op.operationtype === 'relation_create' || !op.operat
 test('the editor, the replay and the stored value agree after every single operation', async () => {
     let state = EMPTY;
     const {transport, getState} = createValueTransport('');
-    const engine = new ReplayEngine(typed, typed.length);
     for (const op of typed) {
         const action = operationToAction({...op, userid: 1});
         state = action ? reduce(state, action) : state;
         await transport('mod_vimipad_apply_operation', {operationtype: op.operationtype, payloadjson: op.payloadjson});
         expect(shape(state)).toEqual(shape(reconstructAt(typed, op.revision)));
-        expect(shape(engine.stateAt(op.revision))).toEqual(shape(reconstructAt(typed, op.revision)));
         expect(shape(getState())).toEqual(shape(state));
     }
     expect(state.nodes.map(node => labelFor(state, node.stableid))).toEqual(['Ice', '', 'Water again']);
     expect(labelFor(state, 'gone')).toBe('gone');
-});
-
-test('the replay goes back as well as forward, however long the log', () => {
-    const long = Array.from({length: 400}, (_, i): Operation => ({
-        revision: i + 1, operationtype: 'node_create', payloadjson: JSON.stringify({stableid: `n${i}`}),
-    }));
-    const engine = new ReplayEngine(long, 400);
-    for (const revision of [400, 3, 250, 3, 0, 399, ...Array.from({length: 120}, (_, i) => i * 3)]) {
-        expect(engine.stateAt(revision).nodes).toHaveLength(revision);
-    }
 });
 
 test('a create without an id is dropped by the feed and given one by the value', async () => {

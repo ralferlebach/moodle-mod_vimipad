@@ -47,7 +47,10 @@ interface Props {
     onCommitName: (stableid: string) => void;
     onCancelName: () => void;
     onStartRename: (stableid: string, current: string) => void;
-    onSelect: (stableid: string) => void;
+    /** Select a container. Returns false if the click only adds it to a selection. */
+    onSelect: (event: React.PointerEvent, stableid: string) => boolean;
+    /** The elements that are selected together. */
+    marked: ReadonlySet<string>;
     onDragStart: (
         event: React.PointerEvent, mode: 'move' | 'resize', stableid: string, box: ContainerBox, corner?: BoxCorner
     ) => void;
@@ -86,13 +89,14 @@ export function CanvasContainers(props: Props): React.ReactElement {
                 // text) in their metadatajson. With no style set they keep the
                 // default dashed look; otherwise they render like a shaped node.
                 const cstyle = parseNodeStyle(container.metadatajson);
-                const cselected = isSelected(interaction, 'container', container.stableid);
+                const cselected = props.marked.has(container.stableid)
+                    || (props.marked.size === 0 && isSelected(interaction, 'container', container.stableid));
                 const hasShape = cstyle.shape !== undefined && cstyle.shape !== null;
                 const bodyFill = cstyle.fill ?? 'rgba(120, 144, 156, 0.08)';
                 const bodyStroke = cselected ? selColor : 'rgba(84, 110, 122, 0.55)';
                 const labelColor = cstyle.text?.color ?? 'rgba(55, 71, 79, 0.95)';
                 return (
-                    <g key={`container-${container.stableid}`} className="vimipad-canvas-container">
+                    <g key={`container-${container.stableid}`} className="vimipad-canvas-container" data-vimipad-id={container.stableid}>
                         {/* Body: non-interactive so nodes underneath stay clickable. */}
                         {hasShape ? (
                             <g transform={`translate(${box.x + box.w / 2}, ${box.y + box.h / 2})`} pointerEvents="none">
@@ -133,8 +137,9 @@ export function CanvasContainers(props: Props): React.ReactElement {
                             style={{cursor: editable ? 'move' : 'default', touchAction: 'none'}}
                             onPointerDown={editable
                                 ? (e => {
-                                    onSelect(container.stableid);
-                                    onDragStart(e, 'move', container.stableid, stored);
+                                    if (onSelect(e, container.stableid)) {
+                                        onDragStart(e, 'move', container.stableid, stored);
+                                    }
                                 })
                                 : undefined}
                             onPointerMove={onDragMove}

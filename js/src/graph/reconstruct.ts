@@ -16,10 +16,8 @@
 /**
  * Client-side incremental reconstruction of a map from its operation log.
  *
- * Mirrors the server's reconstruction_service so the revision player can fetch
- * the whole op-log once and build every frame by folding operations forward —
- * O(N) total — instead of requesting a full server reconstruction per revision
- * (which cost O(N^2) across N web-service calls).
+ * Mirrors the server's reconstruction_service, so that the player can work out
+ * every picture of a film from the steps it has got once (see graph/film).
  *
  * @module     mod_vimipad/graph/reconstruct
  * @copyright  2026 Ralf Erlebach
@@ -49,10 +47,41 @@ interface Tracked<T> {
 }
 
 /** The mutable accumulator the fold operates on. */
-interface Accumulator {
+export interface Accumulator {
     nodes: Map<string, Tracked<VimiNode>>;
     relations: Map<string, Tracked<VimiRelation & {sourceid: string; targetid: string}>>;
     containers: Map<string, Tracked<VimiContainer>>;
+}
+
+/**
+ * Begin with a map that is there already.
+ *
+ * @param state The map.
+ * @returns The accumulator.
+ */
+export function accumulatorOf(state: ReconstructedState): Accumulator {
+    const track = <T extends {stableid: string}>(list: T[]): Map<string, Tracked<T>> =>
+        new Map(list.map(value => [value.stableid, {value: {...value}, deleted: false}]));
+    return {nodes: track(state.nodes), relations: track(state.relations), containers: track(state.containers)};
+}
+
+/**
+ * Apply an operation as it was stored. One that cannot be read is skipped, as on the server.
+ *
+ * @param acc The accumulator (mutated in place).
+ * @param type The operation type.
+ * @param payloadjson The payload.
+ */
+export function applyOperation(acc: Accumulator, type: string, payloadjson: string): void {
+    let payload: unknown;
+    try {
+        payload = JSON.parse(payloadjson);
+    } catch {
+        return;
+    }
+    if (payload && typeof payload === 'object') {
+        applyOne(acc, type, payload as Record<string, unknown>);
+    }
 }
 
 /**
@@ -169,6 +198,14 @@ function applyOne(acc: Accumulator, type: string, payload: Record<string, unknow
             }
             break;
         }
+        case 'arrange':
+            for (const entry of (Array.isArray(payload.containers) ? payload.containers : []) as VimiContainer[]) {
+                const c = acc.containers.get(entry.stableid);
+                if (c) {
+                    c.value.geometryjson = entry.geometryjson;
+                }
+            }
+            break;
         case 'container_delete': {
             const c = acc.containers.get(id);
             if (c) {
@@ -199,7 +236,7 @@ function applyOne(acc: Accumulator, type: string, payload: Record<string, unknow
  * @param acc The accumulator.
  * @returns The reconstructed surviving state, with copied elements.
  */
-function survivors(acc: Accumulator): ReconstructedState {
+export function survivors(acc: Accumulator): ReconstructedState {
     const nodes: VimiNode[] = [];
     for (const n of acc.nodes.values()) {
         if (!n.deleted) {
@@ -235,59 +272,14 @@ function survivors(acc: Accumulator): ReconstructedState {
  * @returns The reconstructed surviving state.
  */
 export function reconstructAt(operations: Operation[], revision: number): ReconstructedState {
-    const acc: Accumulator = {nodes: new Map(), relations: new Map(), containers: new Map()};
+    const acc = accumulatorOf({nodes: [], relations: [], containers: []});
     for (const op of operations) {
         if (op.revision > revision) {
             break;
         }
-        let payload: Record<string, unknown>;
-        try {
-            payload = JSON.parse(op.payloadjson) as Record<string, unknown>;
-        } catch {
-            continue;
-        }
-        applyOne(acc, op.operationtype, payload);
+        applyOperation(acc, op.operationtype, op.payloadjson);
     }
     return survivors(acc);
-}
-
-/**
- * Build every frame from revision 1..maxRevision in a single pass, returning a
- * map from revision number to its surviving state. Each frame is the survivors
- * snapshot after applying all operations up to that revision, with elements
- * copied so frames are immutable.
- *
- * Note: this retains one full frame per revision, so its memory is proportional
- * to the sum of live-element counts across revisions. It is intended for short
- * histories and tests. For long histories use {@link ReplayEngine}, which keeps
- * only periodic checkpoints and a bounded frame cache.
- *
- * @param operations The operation log (revision-ascending).
- * @param maxRevision The highest revision to build.
- * @returns A map: revision => surviving state (also includes revision 0 = empty).
- */
-export function buildFrames(operations: Operation[], maxRevision: number): Map<number, ReconstructedState> {
-    const frames = new Map<number, ReconstructedState>();
-    const acc: Accumulator = {nodes: new Map(), relations: new Map(), containers: new Map()};
-    // Revision 0: the empty map, before any operation.
-    frames.set(0, survivors(acc));
-
-    let idx = 0;
-    for (let rev = 1; rev <= maxRevision; rev++) {
-        // Apply every operation that produced this revision (usually one).
-        while (idx < operations.length && operations[idx].revision === rev) {
-            let payload: Record<string, unknown>;
-            try {
-                payload = JSON.parse(operations[idx].payloadjson) as Record<string, unknown>;
-                applyOne(acc, operations[idx].operationtype, payload);
-            } catch {
-                // Skip an undecodable payload, as the server does.
-            }
-            idx++;
-        }
-        frames.set(rev, survivors(acc));
-    }
-    return frames;
 }
 
 /**
@@ -298,7 +290,7 @@ export function buildFrames(operations: Operation[], maxRevision: number): Map<n
  * @param acc The accumulator to clone.
  * @returns An independent copy.
  */
-function cloneAccumulator(acc: Accumulator): Accumulator {
+export function cloneAccumulator(acc: Accumulator): Accumulator {
     const clone: Accumulator = {nodes: new Map(), relations: new Map(), containers: new Map()};
     for (const [k, v] of acc.nodes) {
         clone.nodes.set(k, {value: {...v.value}, deleted: v.deleted});
@@ -310,148 +302,4 @@ function cloneAccumulator(acc: Accumulator): Accumulator {
         clone.containers.set(k, {value: {...v.value}, deleted: v.deleted});
     }
     return clone;
-}
-
-/** Apply every operation that produced revision `rev` to the accumulator. */
-function applyRevision(acc: Accumulator, operations: Operation[], startIdx: number, rev: number): number {
-    let idx = startIdx;
-    while (idx < operations.length && operations[idx].revision === rev) {
-        try {
-            const payload = JSON.parse(operations[idx].payloadjson) as Record<string, unknown>;
-            applyOne(acc, operations[idx].operationtype, payload);
-        } catch {
-            // Skip an undecodable payload, as the server does.
-        }
-        idx++;
-    }
-    return idx;
-}
-
-/**
- * A bounded, checkpoint-based replay engine. Instead of materialising and
- * retaining a full frame for every revision (which is O(N^2) in memory and copy
- * cost), it keeps periodic checkpoints of the accumulator and a small LRU cache
- * of recently produced frames. A frame is produced by cloning the nearest
- * checkpoint at or below the target revision and applying the deltas forward.
- *
- * Sequential playback stays O(N) overall because playback advances one revision
- * at a time from a running position; random scrubbing costs at most the
- * checkpoint interval. Peak memory is bounded by the checkpoint count plus the
- * LRU size, not by the history length times the map size.
- */
-export class ReplayEngine {
-    private readonly operations: Operation[];
-    private readonly maxRevision: number;
-    private readonly checkpointInterval: number;
-    private readonly maxCheckpoints: number;
-    /** Checkpoints keyed by revision (revision -> accumulator snapshot). */
-    private readonly checkpoints: Map<number, Accumulator> = new Map();
-    /** For each checkpoint revision, the op-array index of the first operation
-     * with revision > checkpoint (so forward replay needs no rescan). */
-    private readonly checkpointOpIndex: Map<number, number> = new Map();
-    private readonly sortedCheckpointRevs: number[] = [];
-    /** Bounded LRU cache of produced frames. */
-    private readonly frameCache: Map<number, ReconstructedState> = new Map();
-    private readonly frameCacheLimit: number;
-
-    /**
-     * @param operations The operation log (revision-ascending).
-     * @param maxRevision The highest revision this engine will serve.
-     * @param maxCheckpoints Upper bound on retained checkpoints (default 64),
-     *   so checkpoint memory does not grow without limit for long histories.
-     * @param frameCacheLimit Maximum cached frames (default 8).
-     */
-    constructor(
-        operations: Operation[],
-        maxRevision: number,
-        maxCheckpoints = 64,
-        frameCacheLimit = 8
-    ) {
-        this.operations = operations;
-        this.maxRevision = maxRevision;
-        this.maxCheckpoints = Math.max(1, maxCheckpoints);
-        // Derive the interval from the checkpoint budget: with N revisions and
-        // a cap of C checkpoints, space them ceil(N / C) apart (min 1). This
-        // bounds the number of retained checkpoints by ~C regardless of history
-        // length, at the cost of a longer forward-replay between checkpoints.
-        this.checkpointInterval = Math.max(1, Math.ceil(maxRevision / this.maxCheckpoints));
-        this.frameCacheLimit = Math.max(1, frameCacheLimit);
-        this.buildCheckpoints();
-    }
-
-    /** Build checkpoints in one O(N) pass over the operations. */
-    private buildCheckpoints(): void {
-        const acc: Accumulator = {nodes: new Map(), relations: new Map(), containers: new Map()};
-        // Checkpoint at revision 0 (empty) so early scrubbing has a base.
-        this.checkpoints.set(0, cloneAccumulator(acc));
-        this.checkpointOpIndex.set(0, 0);
-        this.sortedCheckpointRevs.push(0);
-
-        let idx = 0;
-        for (let rev = 1; rev <= this.maxRevision; rev++) {
-            idx = applyRevision(acc, this.operations, idx, rev);
-            if (rev % this.checkpointInterval === 0 || rev === this.maxRevision) {
-                this.checkpoints.set(rev, cloneAccumulator(acc));
-                // idx now points at the first op with revision > rev.
-                this.checkpointOpIndex.set(rev, idx);
-                this.sortedCheckpointRevs.push(rev);
-            }
-        }
-    }
-
-    /** The nearest checkpoint revision at or below `rev` (binary search). */
-    private nearestCheckpoint(rev: number): number {
-        const revs = this.sortedCheckpointRevs;
-        let lo = 0;
-        let hi = revs.length - 1;
-        let best = 0;
-        while (lo <= hi) {
-            const mid = (lo + hi) >> 1;
-            if (revs[mid] <= rev) {
-                best = revs[mid];
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        return best;
-    }
-
-    /**
-     * The surviving state at a revision, produced from the nearest checkpoint
-     * plus forward deltas. Results are served from a bounded LRU cache.
-     *
-     * @param revision The target revision (clamped to [0, maxRevision]).
-     * @returns The reconstructed surviving state.
-     */
-    stateAt(revision: number): ReconstructedState {
-        const rev = Math.max(0, Math.min(revision, this.maxRevision));
-        const cached = this.frameCache.get(rev);
-        if (cached) {
-            // Refresh LRU recency.
-            this.frameCache.delete(rev);
-            this.frameCache.set(rev, cached);
-            return cached;
-        }
-
-        const base = this.nearestCheckpoint(rev);
-        const acc = cloneAccumulator(this.checkpoints.get(base)!);
-        // Start from the op index stored for this checkpoint — no rescan of the
-        // op-log — and apply forward to the target revision.
-        let idx = this.checkpointOpIndex.get(base) ?? 0;
-        for (let r = base + 1; r <= rev; r++) {
-            idx = applyRevision(acc, this.operations, idx, r);
-        }
-        const frame = survivors(acc);
-
-        this.frameCache.set(rev, frame);
-        if (this.frameCache.size > this.frameCacheLimit) {
-            // Evict the least-recently-used (first inserted) entry.
-            const oldest = this.frameCache.keys().next().value;
-            if (oldest !== undefined) {
-                this.frameCache.delete(oldest);
-            }
-        }
-        return frame;
-    }
 }

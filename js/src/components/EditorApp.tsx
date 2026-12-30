@@ -26,22 +26,21 @@
  */
 
 import React, {useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
-import {ApiClient} from '../api/service';
-import {CANVAS_HEIGHT, CANVAS_WIDTH, clampToCanvas, computeLayout} from '../graph/autolayout';
-import {refineArrangement} from '../graph/refine/refine_arrange';
-import {fishboneLayout} from '../graph/fishbone_layout';
-import {
-    ContainerBox, parseGeometry, serializeGeometry, isNodePinnedForRearrange,
-} from '../canvas/container_geometry';
-import {computeContentBounds, downloadCanvasPdf, downloadCanvasPng, downloadCanvasSvg, extractMapData} from '../canvas/svg_export';
+import {ApiClient, ChangeOrigin} from '../api/service';
+import {CANVAS_HEIGHT, CANVAS_WIDTH, computeLayout, withinReach} from '../graph/autolayout';
+import {centerInBox, parseGeometry, serializeGeometry} from '../canvas/container_geometry';
+import {tidyMap} from '../graph/tidy/tidy';
+import {downloadCanvasPdf, downloadCanvasPng, downloadCanvasSvg, extractMapData} from '../canvas/svg_export';
 import {EditorState, labelFor, reduce} from '../store/reducer';
 import {History, HistoryEntry, OpSpec} from '../store/history';
 import {CanvasView} from './CanvasView';
 import {JournalPanel} from './JournalPanel';
 import {RelationListView} from './RelationListView';
 import {FA, Icon} from '../canvas/icons';
-import {LayoutMap, Point, PolledOperation, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
-import {decodeLayout, encodeLayout} from '../canvas/layout_codec';
+import {LayoutMap, Point, PolledOperation, RouteMap, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
+import {decodeLayout, encodeLayout, encodePatch, LayoutPatch, patchLayout} from '../canvas/layout_codec';
+import {Bounds, drawnBounds} from '../canvas/content_bounds';
+import {placeMap} from '../canvas/map_geometry';
 import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
 import {useKeepFocus} from '../hooks/use_keep_focus';
@@ -129,6 +128,12 @@ interface Props {
 
 type ViewMode = 'canvas' | 'list' | 'tools';
 
+/** The places of everything in a map: the layout, and the containers that change with it. */
+interface Arrangement {
+    layoutjson: string;
+    containers: {stableid: string; geometryjson: string}[];
+}
+
 const EMPTY: EditorState = {
     workspaceid: 0, revision: 0, locked: 0, profile: 'conceptmap', layoutjson: '', nodes: [], relations: [],
 };
@@ -149,6 +154,7 @@ export function EditorApp(props: Props): React.ReactElement {
     const [view, setView] = useState<ViewMode>(initialView);
     const [stored, setStored] = useState<LayoutMap>({});
     const [sizes, setSizes] = useState<SizeMap>({});
+    const [routes, setRoutes] = useState<RouteMap>({});
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -212,6 +218,7 @@ export function EditorApp(props: Props): React.ReactElement {
             const decoded = decodeLayout(ws.layoutjson);
             setStored(decoded.positions);
             setSizes(decoded.sizes);
+            setRoutes(decoded.routes);
             historyRef.current.clear();
             syncHistory();
             setError(null);
@@ -310,6 +317,9 @@ export function EditorApp(props: Props): React.ReactElement {
         const decoded = decodeLayout(layoutjson);
         setStored(prev => ({...prev, ...decoded.positions}));
         setSizes(prev => ({...prev, ...decoded.sizes}));
+        // The server always sends the whole layout, and a route can only have been taken away
+        // by leaving it out.
+        setRoutes(decoded.routes);
     }, []);
 
     const currentUserId = useMemo(() => {
@@ -355,6 +365,8 @@ export function EditorApp(props: Props): React.ReactElement {
     stateRef.current = state;
     const revisionRef = useRef(state.revision);
     revisionRef.current = state.revision;
+    const layoutRef = useRef({stored, sizes, routes});
+    layoutRef.current = {stored, sizes, routes};
 
     const runOperation = useCallback(async (
         type: string,
@@ -382,24 +394,50 @@ export function EditorApp(props: Props): React.ReactElement {
         }
     }, [api, load]);
 
+    /** Show an arrangement that the server has taken over. */
+    const showArrangement = useCallback(({layoutjson, containers}: Arrangement): void => {
+        const {positions, sizes: nextSizes, routes: nextRoutes} = decodeLayout(layoutjson);
+        layoutRef.current = {stored: positions, sizes: nextSizes, routes: nextRoutes};
+        setStored(positions);
+        setSizes(nextSizes);
+        setRoutes(nextRoutes);
+        dispatch({kind: 'arrangeContainers', containers});
+    }, []);
+
+    /** Change some places and sizes here, as the server does with the same change. */
+    const patchHere = useCallback((patch: LayoutPatch): void => {
+        const now = layoutRef.current;
+        const next = patchLayout({positions: now.stored, sizes: now.sizes, routes: now.routes}, encodePatch(patch));
+        layoutRef.current = {stored: next.positions, sizes: next.sizes, routes: next.routes};
+        setStored(next.positions);
+        setSizes(next.sizes);
+    }, []);
+
     // Apply the operations of one undo or redo. Tells whether all of them were done.
-    const runOps = useCallback(async (specs: OpSpec[]): Promise<boolean> => {
+    const runOps = useCallback(async (specs: OpSpec[], origin: ChangeOrigin): Promise<boolean> => {
         setBusy(true);
         let revision = revisionRef.current;
         try {
             for (const spec of specs) {
                 if (spec.type === '__layout') {
-                    // Non-revisioned layout change (node move/resize/re-arrange):
-                    // restore positions/sizes and persist on the layout channel.
-                    const positions = spec.payload.positions as LayoutMap;
-                    const layoutSizes = spec.payload.sizes as SizeMap;
-                    setStored(positions);
-                    setSizes(layoutSizes);
-                    await api.saveLayout(stateRef.current.workspaceid, encodeLayout(positions, layoutSizes));
+                    // Only what this change was about goes back. What others have moved meanwhile stays.
+                    const patch = spec.payload as LayoutPatch;
+                    await api.saveLayout(stateRef.current.workspaceid, encodePatch(patch), '', 'merge', origin);
+                    patchHere(patch);
+                    continue;
+                }
+                if (spec.type === '__arrange') {
+                    const {layoutjson, containers} = spec.payload as unknown as Arrangement;
+                    const now = layoutRef.current;
+                    const done = await api.applyArrangement(
+                        stateRef.current.workspaceid, revision, encodeLayout(now.stored, now.sizes, now.routes),
+                        layoutjson, containers, origin);
+                    revision = done.revision;
+                    showArrangement({layoutjson, containers});
                     continue;
                 }
                 const res = await api.applyOperation(
-                    stateRef.current.workspaceid, revision, spec.type, spec.payload
+                    stateRef.current.workspaceid, revision, spec.type, spec.payload, origin
                 );
                 revision = res.revision;
                 const action = operationToAction({
@@ -427,12 +465,12 @@ export function EditorApp(props: Props): React.ReactElement {
         } finally {
             setBusy(false);
         }
-    }, [api, currentUserId, load, syncHistory]);
+    }, [api, currentUserId, load, syncHistory, patchHere, showArrangement]);
 
     const undo = useCallback(async () => {
         const entry = historyRef.current.takeUndo();
         syncHistory();
-        if (entry && await runOps(entry.undo)) {
+        if (entry && await runOps(entry.undo, 'undo')) {
             announce(t('editor:undo'));
         }
     }, [runOps, syncHistory, announce, t]);
@@ -440,7 +478,7 @@ export function EditorApp(props: Props): React.ReactElement {
     const redo = useCallback(async () => {
         const entry = historyRef.current.takeRedo();
         syncHistory();
-        if (entry && await runOps(entry.redo)) {
+        if (entry && await runOps(entry.redo, 'redo')) {
             announce(t('editor:redo'));
         }
     }, [runOps, syncHistory, announce, t]);
@@ -476,15 +514,29 @@ export function EditorApp(props: Props): React.ReactElement {
         return () => document.removeEventListener('keydown', onKey);
     }, [undo, redo]);
 
-    // Export the current map as a standalone SVG file (client-side).
-    const exportSvg = useCallback(async () => {
+    // The drawing of the map and how much of it there is, for an export.
+    const drawing = useCallback((): {svg: SVGSVGElement; bounds: Bounds} | null => {
         const svg = rootRef.current?.querySelector('svg.vimipad-canvas') as SVGSVGElement | null;
         if (!svg) {
+            return null;
+        }
+        const {nodes, relations, containers, profile, formconfig} = state;
+        const all = drawnBounds(placeMap({
+            nodes, relations, containers, profile, formconfig, positions: layout, sizes, routes,
+        }));
+        const margin = 60;
+        return {svg, bounds: all === null ? {x: 0, y: 0, w: CANVAS_WIDTH, h: CANVAS_HEIGHT} : {
+            x: Math.floor(all.x - margin), y: Math.floor(all.y - margin),
+            w: Math.ceil(all.w + 2 * margin), h: Math.ceil(all.h + 2 * margin),
+        }};
+    }, [state, layout, sizes, routes]);
+
+    // Export the current map as a standalone SVG file (client-side).
+    const exportSvg = useCallback(async () => {
+        const shown = drawing();
+        if (!shown) {
             return;
         }
-        const bounds = computeContentBounds(state.nodes, stored, sizes, 60, {
-            x: 0, y: 0, w: CANVAS_WIDTH, h: CANVAS_HEIGHT,
-        }, state.containers ?? []);
         // Embed the semantic map JSON so the SVG can be re-imported later.
         let embedJson: string | undefined;
         try {
@@ -496,32 +548,24 @@ export function EditorApp(props: Props): React.ReactElement {
         } catch {
             embedJson = undefined;
         }
-        downloadCanvasSvg(svg, bounds, `vimipad-${state.profile}.svg`, embedJson);
-    }, [state.nodes, state.profile, state.containers, state.workspaceid, stored, sizes, exportBase, api]);
+        downloadCanvasSvg(shown.svg, shown.bounds, `vimipad-${state.profile}.svg`, embedJson);
+    }, [drawing, state.profile, state.workspaceid, exportBase, api]);
 
     // Export the current map as a rasterized PNG file (client-side).
     const exportPng = useCallback(() => {
-        const svg = rootRef.current?.querySelector('svg.vimipad-canvas') as SVGSVGElement | null;
-        if (!svg) {
-            return;
+        const shown = drawing();
+        if (shown) {
+            downloadCanvasPng(shown.svg, shown.bounds, `vimipad-${state.profile}.png`);
         }
-        const bounds = computeContentBounds(state.nodes, stored, sizes, 60, {
-            x: 0, y: 0, w: CANVAS_WIDTH, h: CANVAS_HEIGHT,
-        }, state.containers ?? []);
-        downloadCanvasPng(svg, bounds, `vimipad-${state.profile}.png`);
-    }, [state.nodes, state.profile, state.containers, stored, sizes]);
+    }, [drawing, state.profile]);
 
     // Export the current map as a single-page PDF (client-side).
     const exportPdf = useCallback(() => {
-        const svg = rootRef.current?.querySelector('svg.vimipad-canvas') as SVGSVGElement | null;
-        if (!svg) {
-            return;
+        const shown = drawing();
+        if (shown) {
+            downloadCanvasPdf(shown.svg, shown.bounds, `vimipad-${state.profile}.pdf`);
         }
-        const bounds = computeContentBounds(state.nodes, stored, sizes, 60, {
-            x: 0, y: 0, w: CANVAS_WIDTH, h: CANVAS_HEIGHT,
-        }, state.containers ?? []);
-        downloadCanvasPdf(svg, bounds, `vimipad-${state.profile}.pdf`);
-    }, [state.nodes, state.profile, state.containers, stored, sizes]);
+    }, [drawing, state.profile]);
 
     // A relation as a sentence: subject, relation, object.
     const inWords = useCallback((rel: {sourceid: string; targetid: string; label: string}): string[] =>
@@ -825,151 +869,105 @@ export function EditorApp(props: Props): React.ReactElement {
         }
     }, [runOperation, pushHistory, tell, inWords]);
 
-    const onNodeMoved = useCallback(async (stableid: string, point: Point) => {
-        const prevPos = stored;
-        const nextPos = {...stored, [stableid]: point};
-        setStored(nextPos);
+    /** Store a change of places or sizes, and how to take it back. */
+    const changeLayout = useCallback(async (next: LayoutPatch, before: LayoutPatch): Promise<void> => {
+        patchHere(next);
         try {
-            // Send only the moved node so concurrent moves of other nodes are not
-            // clobbered; the server merges this patch into the stored layout.
-            await api.saveLayout(state.workspaceid, encodeLayout({[stableid]: point}, {}), '', 'merge');
+            // Only what has changed, so that others can move other nodes at the same time.
+            await api.saveLayout(state.workspaceid, encodePatch(next), '', 'merge');
             pushHistory({
-                undo: [{type: '__layout', payload: {positions: prevPos, sizes}}],
-                redo: [{type: '__layout', payload: {positions: nextPos, sizes}}],
+                undo: [{type: '__layout', payload: {...before}}], redo: [{type: '__layout', payload: {...next}}],
             });
         } catch (e) {
+            // What is shown has to be what is stored.
+            await load();
             setError((e as Error).message);
         }
-    }, [api, state.workspaceid, stored, sizes, pushHistory]);
+    }, [api, state.workspaceid, patchHere, pushHistory, load]);
 
-    // Discard the stored positions for the active profile and re-apply the
-    // automatic layout (tidy tree for the tree profile, circle otherwise),
-    // persisting the result so collaborators receive it too.
-    const reArrangeLayout = useCallback(async () => {
+    /**
+     * A change of the layout that leaves everything else where it is.
+     *
+     * Where a node is shown that nobody has placed follows from the others, so placing one can move it.
+     * Such a node gets the place where it is, in the same step.
+     */
+    const inPlace = useCallback((patch: LayoutPatch): LayoutPatch => {
+        const {nodes, relations, profile} = stateRef.current;
+        const next = patchLayout({positions: stored, sizes, routes}, encodePatch(patch)).positions;
+        const then = computeLayout(nodes, next, relations, profile);
+        const moved = nodes.map(node => node.stableid).filter(id => !(id in next) && layout[id]
+            && (then[id].x !== layout[id].x || then[id].y !== layout[id].y));
+        return {...patch, positions: {...Object.fromEntries(moved.map(id => [id, layout[id]])), ...patch.positions}};
+    }, [stored, sizes, routes, layout]);
+
+    const onNodeMoved = useCallback((stableid: string, point: Point): void => {
+        void changeLayout(inPlace({positions: {[stableid]: point}}), {positions: {[stableid]: stored[stableid] ?? layout[stableid]}});
+    }, [changeLayout, inPlace, stored, layout]);
+
+    // Tidy up the map or a part of it. The places are worked out here and stored in one go, so
+    // that nobody ever sees half of an arrangement.
+    const tidy = useCallback(async (mode: 'gentle' | 'rebuild', selection: Set<string> | null) => {
         if (arrangingRef.current) {
             return;
         }
         arrangingRef.current = true;
         setArranging(true);
-        const prevPos = stored;
-        const containers = state.containers ?? [];
-
-        // Lock handling for re-arrange:
-        //  - a move-locked node keeps its current position (never repositioned);
-        //  - a node inside a move-locked container is pinned to its current
-        //    position too, so it cannot be pushed out of the locked container.
-        //
-        // Enforcement follows the same rule as drag/resize: a non-manager is
-        // always bound, a manager only while the lock-mode preview is on. So a
-        // teacher authoring a template (lock-mode off) can still reflow locked
-        // elements with re-arrange; a learner (or a previewing teacher) cannot.
-        const enforcementActive = state.canmanage !== true || lockMode;
-        const moveLockedContainerBoxes: ContainerBox[] = [];
-        const lockedContainers = new Set<string>();
-        if (enforcementActive) {
-            for (const c of containers) {
-                if (isGroupLocked(c.metadatajson, 'move')) {
-                    lockedContainers.add(c.stableid);
-                    const b = parseGeometry(c.geometryjson);
-                    if (b) {
-                        moveLockedContainerBoxes.push(b);
-                    }
-                }
-            }
-        }
-        const isPinned = (n: {stableid: string; metadatajson?: string}): boolean =>
-            enforcementActive && isNodePinnedForRearrange(
-                n.metadatajson,
-                stored[n.stableid],
-                moveLockedContainerBoxes,
-                (m) => isGroupLocked(m, 'move')
-            );
-        const pinned = new Set(state.nodes.filter(isPinned).map(n => n.stableid));
-
-        // Improve the layout somebody made instead of replacing it. Boxes may grow to
-        // keep their members inside, but never shrink; move-locked boxes stay as they are.
-        // Start from what is on screen, not from what is stored: a map built through the
-        // form can have no stored positions, and its nodes would end up around (0, 0),
-        // outside the canvas.
-        // A force solver cannot find the geometry of a fishbone, so its placement is
-        // built first and only corrected for collisions. Pinned nodes stay either way.
-        let seed: LayoutMap = {...layout};
-        if (state.profile === 'fishbone') {
-            const canonical = fishboneLayout(state.nodes, state.relations, layout);
-            seed = {...canonical};
-            for (const n of state.nodes) {
-                if (pinned.has(n.stableid) && stored[n.stableid]) {
-                    seed[n.stableid] = stored[n.stableid];
-                }
-            }
-        }
-
-        const arranged = refineArrangement({
-            nodes: state.nodes, relations: state.relations, containers,
-            profile: state.profile, positions: seed, sizes, pinned, lockedContainers,
-            maxIterations: arrangeIterations, formconfig: state.formconfig,
-            shrinkContainers: arrangeShrink,
-        });
-        const auto: LayoutMap = {...arranged.positions};
-        for (const n of state.nodes) {
-            if (pinned.has(n.stableid) && stored[n.stableid]) {
-                auto[n.stableid] = stored[n.stableid];
-            }
-        }
-
-        // Emit a revisioned container_update for every box whose geometry the
-        // refiner grew. Move-locked boxes are excluded (their geometry change
-        // would be rejected server-side anyway).
-        const refits: Array<{stableid: string; oldgeom: string; newgeom: string}> = [];
-        for (const c of containers) {
-            if (lockedContainers.has(c.stableid)) {
-                continue;
-            }
-            const g = arranged.containers[c.stableid];
-            if (!g) {
-                continue;
-            }
-            const old = parseGeometry(c.geometryjson);
-            if (!old || old.x !== g.x || old.y !== g.y || old.w !== g.w || old.h !== g.h) {
-                refits.push({
-                    stableid: c.stableid,
-                    oldgeom: c.geometryjson ?? '',
-                    newgeom: serializeGeometry(g),
-                });
-            }
-        }
-
-        setStored(auto);
-        refits.forEach(u => dispatch({kind: 'updateContainer', stableid: u.stableid, geometryjson: u.newgeom}));
+        setError(null);
+        // Let the browser show that something is going on: a large map takes a moment.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const {workspaceid, nodes, relations, containers = [], profile, formconfig} = state;
         try {
-            await api.saveLayout(state.workspaceid, encodeLayout(auto, sizes));
-            let revision = revisionRef.current;
-            for (const u of refits) {
-                const res = await api.applyOperation(
-                    stateRef.current.workspaceid, revision, 'container_update',
-                    {stableid: u.stableid, geometryjson: u.newgeom}
-                );
-                revision = res.revision;
-            }
-            if (refits.length > 0) {
-                revisionRef.current = revision;
-                dispatch({kind: 'setRevision', revision});
-            }
-            pushHistory({
-                undo: [
-                    {type: '__layout', payload: {positions: prevPos, sizes}},
-                    ...refits.map(u => ({
-                        type: 'container_update', payload: {stableid: u.stableid, geometryjson: u.oldgeom},
-                    })),
-                ],
-                redo: [
-                    {type: '__layout', payload: {positions: auto, sizes}},
-                    ...refits.map(u => ({
-                        type: 'container_update', payload: {stableid: u.stableid, geometryjson: u.newgeom},
-                    })),
-                ],
+            // What is locked stays, with everything that is in a locked container. Who may set up
+            // the template is bound by its locks only while looking at it as the others do.
+            const bound = state.canmanage !== true || lockMode;
+            const fixed = new Set(containers.filter(c => (bound && isGroupLocked(c.metadatajson, 'move'))
+                || collab.isLockedByOther('container', c.stableid)).map(c => c.stableid));
+            const locked = containers.filter(c => bound && isGroupLocked(c.metadatajson, 'move'))
+                .flatMap(c => parseGeometry(c.geometryjson) ?? []);
+            nodes.forEach(({stableid, metadatajson}) => {
+                if ((bound && isGroupLocked(metadatajson, 'move')) || collab.isLockedByOther('node', stableid)
+                    || locked.some(box => centerInBox(layout[stableid], box))) {
+                    fixed.add(stableid);
+                }
             });
-            announce(t('editor:rearrange'));
+            const result = tidyMap({
+                nodes, relations, containers, profile, formconfig, positions: layout, sizes, routes,
+                mode, selection, fixed, shrink: arrangeShrink, iterations: arrangeIterations,
+            });
+            if (result.conflict) {
+                const names = result.conflict.ids.map(id => nodes.find(n => n.stableid === id)?.label
+                    ?? relations.find(r => r.stableid === id)?.label ?? containers.find(c => c.stableid === id)?.label)
+                    .filter(name => name).map(name => `“${name}”`);
+                setError(t(`editor:tidyconflict_${result.conflict.reason}`).replace('{$a}', () => names.join(', ')));
+                return;
+            }
+            if (!result.changed) {
+                announce(t('editor:tidynothing'));
+                return;
+            }
+            // Only the ways that are of use in the new arrangement are kept.
+            const kept = Object.fromEntries(relations.map(r => [r.stableid, result.routes[r.stableid]])
+                .filter(([, route]) => route !== undefined));
+            const boxes = Object.entries(result.containers);
+            const before: Arrangement = {
+                layoutjson: encodeLayout(stored, sizes, routes),
+                containers: boxes.map(([stableid]) => ({
+                    stableid, geometryjson: containers.find(c => c.stableid === stableid)?.geometryjson ?? '',
+                })),
+            };
+            const after: Arrangement = {
+                layoutjson: encodeLayout(result.positions, sizes, kept),
+                containers: boxes.map(([stableid, box]) => ({stableid, geometryjson: serializeGeometry(box)})),
+            };
+            const done = await api.applyArrangement(
+                workspaceid, revisionRef.current, before.layoutjson, after.layoutjson, after.containers);
+            showArrangement(after);
+            dispatch({kind: 'setRevision', revision: done.revision});
+            revisionRef.current = done.revision;
+            pushHistory({
+                undo: [{type: '__arrange', payload: {...before}}], redo: [{type: '__arrange', payload: {...after}}],
+            });
+            announce(t('editor:tidydone'));
         } catch (e) {
             // Loading takes back an old message, so the reason comes after it.
             await load();
@@ -978,24 +976,12 @@ export function EditorApp(props: Props): React.ReactElement {
             arrangingRef.current = false;
             setArranging(false);
         }
-    }, [api, state.workspaceid, state.nodes, state.relations, state.profile, state.containers,
-        state.canmanage, lockMode, stored, sizes, pushHistory, announce, t, load, arrangeIterations,
-        arrangeShrink, layout]);
+    }, [api, state, lockMode, collab, layout, stored, sizes, routes, arrangeShrink, arrangeIterations, showArrangement,
+        pushHistory, announce, load, t]);
 
-    const onNodeResized = useCallback(async (stableid: string, size: Size) => {
-        const prevSizes = sizes;
-        const nextSizes = {...sizes, [stableid]: size};
-        setSizes(nextSizes);
-        try {
-            await api.saveLayout(state.workspaceid, encodeLayout(stored, nextSizes));
-            pushHistory({
-                undo: [{type: '__layout', payload: {positions: stored, sizes: prevSizes}}],
-                redo: [{type: '__layout', payload: {positions: stored, sizes: nextSizes}}],
-            });
-        } catch (e) {
-            setError((e as Error).message);
-        }
-    }, [api, state.workspaceid, stored, sizes, pushHistory]);
+    const onNodeResized = useCallback((stableid: string, size: Size): void => {
+        void changeLayout({sizes: {[stableid]: size}}, {sizes: {[stableid]: sizes[stableid] ?? null}});
+    }, [changeLayout, sizes]);
 
     const duplicateNode = useCallback(async (stableid: string) => {
         const src = state.nodes.find(n => n.stableid === stableid);
@@ -1018,30 +1004,28 @@ export function EditorApp(props: Props): React.ReactElement {
         dispatch({kind: 'addNode', node: copy});
         // Offset the copy so it does not sit exactly on the original.
         const base = layout[stableid] ?? {x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2};
-        const pos = clampToCanvas({x: base.x + 40, y: base.y + 40});
-        const next = {...stored, [res.stableid]: pos};
+        const pos = withinReach({x: base.x + 40, y: base.y + 40});
         const srcSize = sizes[stableid];
-        const nextSizes = srcSize ? {...sizes, [res.stableid]: srcSize} : sizes;
-        setStored(next);
-        if (srcSize) {
-            setSizes(nextSizes);
-        }
+        const next = inPlace({positions: {[res.stableid]: pos}, ...(srcSize && {sizes: {[res.stableid]: srcSize}})});
+        patchHere(next);
         pushHistory({
             undo: [
                 {type: 'node_delete', payload: {stableid: res.stableid}},
-                {type: '__layout', payload: {positions: stored, sizes}},
+                {type: '__layout', payload: {positions: {[res.stableid]: null}, sizes: {[res.stableid]: null}}},
             ],
-            redo: [nodeCreateSpec(copy), {type: '__layout', payload: {positions: next, sizes: nextSizes}}],
+            redo: [nodeCreateSpec(copy), {type: '__layout', payload: {...next}}],
         });
         try {
-            await api.saveLayout(state.workspaceid, encodeLayout(next, nextSizes));
+            await api.saveLayout(state.workspaceid, encodePatch(next), '', 'merge');
         } catch (e) {
             setError((e as Error).message);
         }
     }, [runOperation, state.nodes, state.workspaceid, state.canmanage, state.lockmodeforlearners, api, layout,
-        stored, sizes, pushHistory]);
+        sizes, patchHere, inPlace, pushHistory]);
 
-    if (loading) {
+    // Later on the map stays where it is while it is loaded again: whoever has moved the picture or
+    // selected something would otherwise lose it.
+    if (loading && state.workspaceid === 0) {
         return <div className="vimipad-editor-loading">{t('editor:loading')}</div>;
     }
 
@@ -1114,6 +1098,11 @@ export function EditorApp(props: Props): React.ReactElement {
             {state.locked === 1 && (
                 <div className="alert alert-warning" role="status">{t('editor:locked')}</div>
             )}
+            {state.formunknown && (
+                <div className="alert alert-warning vimipad-form-unknown" role="status">
+                    {t('editor:formunknown').replace('{$a}', state.profile)}
+                </div>
+            )}
             <ConstraintBanner status={constraintStatus} t={t} />
 
             {showViewToggle && view !== 'tools' && (
@@ -1142,7 +1131,9 @@ export function EditorApp(props: Props): React.ReactElement {
                         profile={state.profile}
                         formconfig={state.formconfig}
                         sizes={sizes}
+                        routes={routes}
                         disabled={disabled}
+                        busy={busy}
                         onNodeMoved={onNodeMoved}
                         onNodeResized={onNodeResized}
                         onChangeStyle={changeNodeStyle}
@@ -1158,7 +1149,7 @@ export function EditorApp(props: Props): React.ReactElement {
                         onRedo={redo}
                         canUndo={canUndo}
                         canRedo={canRedo}
-                        onReArrange={reArrangeLayout}
+                        onTidy={tidy}
                         arrangeBusy={arranging}
                         onExportSvg={exportSvg}
                         onExportPng={exportPng}

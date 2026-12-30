@@ -61,6 +61,8 @@ Principles
 * **Deny by default.** Unknown operations, types, modes, fields and formats are refused.
 * **Least rights.** Every step has a capability of its own. The two settings for groups can only take rights away.
 * **Check late.** What was allowed when the page was opened is checked again when something is stored.
+* **The past is as protected as the present.** The player and the contributions ask for the rights with every portion. Who may
+  look at a map in a gallery gets neither its history nor the names in it.
 * **Nothing secret in the open.** The log contains no texts, and events do not say whose map a review is about.
 * **No cryptography of its own.** The token for the push service is a JWT with HMAC-SHA-256 and the key from the
   settings. The key can be kept out of the database: `$CFG->forced_plugin_settings['mod_vimipad']['pushjwtkey']`

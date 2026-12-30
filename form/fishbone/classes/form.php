@@ -75,29 +75,23 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Causes point toward the head: the layout is directed.
-     *
-     * @return bool
-     */
-    public function is_layout_directed(): bool {
-        return true;
-    }
-
-    /**
-     * The spine runs horizontally toward the head: direction +x.
-     *
-     * @return array|null
-     */
-    public function get_layout_direction(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
-    }
-
-    /**
      * Bones get alternating per-branch diagonal directions.
      *
      * @return bool
      */
     public function get_layout_fishbone(): bool {
         return true;
+    }
+
+    /**
+     * Causes stand along the bones that meet a backbone, which leads to the effect.
+     *
+     * @return array
+     */
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'spine',
+            'direction' => ['x' => 1.0, 'y' => 0.0],
+        ];
     }
 }

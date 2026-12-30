@@ -73,13 +73,13 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Concept maps are hierarchical but their cross-links point every which
-     * way, so no direction is forced (that would rotate the map); the sibling
-     * order axis is kept along +x.
+     * Cross-links lead every which way. A direction for the whole map would turn it around.
      *
-     * @return array|null
+     * @return array
      */
-    public function get_layout_order_axis(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'network',
+        ];
     }
 }

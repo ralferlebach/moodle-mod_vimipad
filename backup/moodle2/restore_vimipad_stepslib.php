@@ -51,6 +51,9 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
      */
     private $pendingreference = [];
 
+    /** @var array Layout id => old id of the first row of its history, 0 if complete, null if unknown. */
+    private array $pendinghistory = [];
+
     /** @var stdClass[] Links between snapshots and filled rubrics or marking guides, with the old ids of the latter. */
     private $gradeinstances = [];
 
@@ -105,6 +108,10 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
             $paths[] = new restore_path_element(
                 'vimipad_snapshot',
                 '/activity/vimipad/workspaces/workspace/snapshots/snapshot'
+            );
+            $paths[] = new restore_path_element(
+                'vimipad_savepoint',
+                '/activity/vimipad/workspaces/workspace/savepoints/savepoint'
             );
             $paths[] = new restore_path_element(
                 'vimipad_annotation',
@@ -324,8 +331,12 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data = (object) $data;
         $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
+        // The history follows later. A backup from a former version does not say whether it is complete.
+        $from = $data->historyfrom ?? null;
+        $data->historyfrom = 0;
 
-        $DB->insert_record('vimipad_layout', $data);
+        $newid = $DB->insert_record('vimipad_layout', $data);
+        $this->pendinghistory[$newid] = $from === null ? null : (int) $from;
     }
 
     /**
@@ -341,7 +352,8 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
 
-        $DB->insert_record('vimipad_layouthist', $data);
+        $oldid = $data->id;
+        $this->set_mapping('vimipad_layouthist', $oldid, $DB->insert_record('vimipad_layouthist', $data));
     }
 
     /**
@@ -388,11 +400,32 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
             }
         }
 
+        if (!empty($data->layouthistid)) {
+            $data->layouthistid = $this->get_mappingid('vimipad_layouthist', $data->layouthistid) ?: null;
+        }
+
         $newid = $DB->insert_record('vimipad_snapshot', $data);
         $this->set_mapping('vimipad_snapshot', $oldid, $newid);
         // A filled rubric or marking guide belongs to a snapshot. The core step that restores
         // these after this one looks for the new id under this name.
         $this->set_mapping(restore_gradingform_plugin::itemid_mapping('submissions'), $oldid, $newid);
+    }
+
+    /**
+     * Restore a state that somebody has kept while working.
+     *
+     * @param array $data Parsed data.
+     * @return void
+     */
+    protected function process_vimipad_savepoint($data): void {
+        global $DB;
+
+        $data = (object) $data;
+        $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
+        $data->createdby = $this->get_mappingid('user', $data->createdby) ?: null;
+        $data->layouthistid = $this->get_mappingid('vimipad_layouthist', $data->layouthistid) ?: 0;
+
+        $DB->insert_record('vimipad_savepoint', $data);
     }
 
     /**
@@ -494,6 +527,26 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
                     $newsnapshotid,
                     ['id' => $newworkspaceid]
                 );
+            }
+        }
+
+        // Say where the layout history begins if earlier layouts had been removed.
+        foreach ($this->pendinghistory as $newlayoutid => $oldfrom) {
+            if ($oldfrom !== null) {
+                $from = $oldfrom > 0 ? $this->get_mappingid('vimipad_layouthist', $oldfrom) : 0;
+            } else {
+                // Former versions kept 400 of them.
+                $layout = $DB->get_record('vimipad_layout', ['id' => $newlayoutid], 'workspaceid, profile', MUST_EXIST);
+                $rows = $DB->get_record_sql(
+                    'SELECT COUNT(id) AS total, MIN(id) AS firstid
+                       FROM {vimipad_layouthist}
+                      WHERE workspaceid = :workspaceid AND profile = :profile',
+                    (array) $layout
+                );
+                $from = (int) $rows->total >= 400 ? (int) $rows->firstid : 0;
+            }
+            if ($from) {
+                $DB->set_field('vimipad_layout', 'historyfrom', $from, ['id' => $newlayoutid]);
             }
         }
 

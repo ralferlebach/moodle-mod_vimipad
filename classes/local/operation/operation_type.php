@@ -63,6 +63,12 @@ class operation_type {
     /** @var string Remove an item from a container. */
     public const MEMBERSHIP_REMOVE = 'membership_remove';
 
+    /** @var string Give several containers a new place or size at once, as tidying up does. */
+    public const ARRANGE = 'arrange';
+
+    /** @var string[] How a change can come about. A client can claim the first three. */
+    public const ORIGINS = ['edit', 'undo', 'redo', 'import', 'arrange'];
+
     /**
      * All known operation types.
      *
@@ -75,6 +81,7 @@ class operation_type {
             self::RELATION_RETARGET,
             self::CONTAINER_CREATE, self::CONTAINER_UPDATE, self::CONTAINER_DELETE,
             self::MEMBERSHIP_ADD, self::MEMBERSHIP_REMOVE,
+            self::ARRANGE,
         ];
     }
 
@@ -240,6 +247,20 @@ class operation_type {
                 self::require_string($payload, 'itemstableid');
                 self::validate_itemtype($payload);
                 self::assert_allowed($payload, ['containerstableid', 'itemtype', 'itemstableid']);
+                break;
+            case self::ARRANGE:
+                self::assert_allowed($payload, ['containers']);
+                if (!is_array($payload['containers'] ?? null) || $payload['containers'] === []) {
+                    throw new \invalid_parameter_exception('arrange requires containers');
+                }
+                foreach ($payload['containers'] as $container) {
+                    if (!is_array($container)) {
+                        throw new \invalid_parameter_exception('Invalid field: containers');
+                    }
+                    self::require_string($container, 'stableid');
+                    self::require_string($container, 'geometryjson');
+                    self::assert_allowed($container, ['stableid', 'geometryjson']);
+                }
                 break;
             default:
                 throw new \invalid_parameter_exception('Unknown operation type: ' . $type);

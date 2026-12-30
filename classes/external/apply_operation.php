@@ -52,6 +52,12 @@ class apply_operation extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'origin' => new external_value(
+                PARAM_ALPHA,
+                'undo or redo, if it takes back or repeats a change',
+                VALUE_DEFAULT,
+                'edit'
+            ),
         ]);
     }
 
@@ -64,6 +70,7 @@ class apply_operation extends external_api {
      * @param string $operationtype Operation type.
      * @param string $payloadjson JSON-encoded payload.
      * @param bool $enforcelocks Whether the caller opts into lock enforcement against itself.
+     * @param string $origin edit, undo or redo.
      * @return array{revision: int, stableid: string}
      */
     public static function execute(
@@ -72,7 +79,8 @@ class apply_operation extends external_api {
         int $baserevision,
         string $operationtype,
         string $payloadjson,
-        bool $enforcelocks = false
+        bool $enforcelocks = false,
+        string $origin = 'edit'
     ): array {
         global $USER;
 
@@ -83,7 +91,9 @@ class apply_operation extends external_api {
             'operationtype' => $operationtype,
             'payloadjson' => $payloadjson,
             'enforcelocks' => $enforcelocks,
+            'origin' => $origin,
         ]);
+        helper::require_client_origin($params['origin']);
 
         $instance = null;
         $workspace = null;
@@ -119,7 +129,8 @@ class apply_operation extends external_api {
             $params['baserevision'],
             $params['operationtype'],
             $payload,
-            (int) $USER->id
+            (int) $USER->id,
+            $params['origin']
         );
 
         // Log editing activity for course reports (one event per operation).

@@ -1,0 +1,236 @@
+{
+ "comment": "Which stored field shows in which fact of the reference maps. A field of the contracts that is missing here makes tests/representation_contract_test.php fail, a fact that no reference map or no deviation covers js/tests/representation_features.test.ts.",
+ "node": {
+  "stableid": {
+   "why": "Names the element. Every fact is compared by it."
+  },
+  "type": {
+   "why": "The type of a node has no symbol of its own."
+  },
+  "label": {
+   "facts": [
+    "label"
+   ]
+  },
+  "content": {
+   "why": "A description opens in the text menu and is not drawn on the canvas."
+  },
+  "contentformat": {
+   "why": "Belongs to the description."
+  },
+  "metadatajson": {
+   "facts": [
+    "shape",
+    "fill",
+    "font",
+    "fontsize",
+    "color",
+    "background",
+    "bold",
+    "italic",
+    "underline"
+   ]
+  }
+ },
+ "relation": {
+  "stableid": {
+   "why": "Names the element."
+  },
+  "sourceid": {
+   "facts": [
+    "source"
+   ]
+  },
+  "targetid": {
+   "facts": [
+    "target"
+   ]
+  },
+  "type": {
+   "facts": [
+    "color",
+    "dash",
+    "width"
+   ]
+  },
+  "label": {
+   "facts": [
+    "label"
+   ]
+  },
+  "direction": {
+   "facts": [
+    "start",
+    "end"
+   ]
+  },
+  "metadatajson": {
+   "why": "Holds locks only, which js/tests/canvas_lock_badge_container.test.ts and element_lock.test.ts cover."
+  }
+ },
+ "container": {
+  "stableid": {
+   "why": "Names the element."
+  },
+  "type": {
+   "why": "There is one type of container."
+  },
+  "label": {
+   "facts": [
+    "label"
+   ]
+  },
+  "geometryjson": {
+   "facts": [
+    "x",
+    "y",
+    "w",
+    "h",
+    "members"
+   ]
+  },
+  "metadatajson": {
+   "facts": [
+    "shape",
+    "fill",
+    "color",
+    "bold",
+    "italic"
+   ]
+  }
+ },
+ "style": {
+  "shape": {
+   "facts": [
+    "shape"
+   ]
+  },
+  "fill": {
+   "facts": [
+    "fill"
+   ]
+  },
+  "systemtype": {
+   "why": "The meaning of a node in a stock and flow map. The symbol is its shape."
+  },
+  "locked": {
+   "why": "The padlock is no part of the map, see element_lock.test.ts."
+  },
+  "locks": {
+   "why": "As locked."
+  },
+  "text.font": {
+   "facts": [
+    "font"
+   ]
+  },
+  "text.size": {
+   "facts": [
+    "fontsize"
+   ]
+  },
+  "text.color": {
+   "facts": [
+    "color"
+   ]
+  },
+  "text.background": {
+   "facts": [
+    "background"
+   ]
+  },
+  "text.bold": {
+   "facts": [
+    "bold"
+   ]
+  },
+  "text.italic": {
+   "facts": [
+    "italic"
+   ]
+  },
+  "text.underline": {
+   "facts": [
+    "underline"
+   ]
+  }
+ },
+ "layout": {
+  "pos": {
+   "facts": [
+    "x",
+    "y"
+   ]
+  },
+  "size": {
+   "facts": [
+    "w",
+    "h"
+   ]
+  },
+  "route": {
+   "facts": [
+    "via",
+    "corners"
+   ]
+  }
+ },
+ "form": {
+  "profile": {
+   "facts": [
+    "shape",
+    "line"
+   ]
+  },
+  "name": {
+   "why": "Is a word beside the map."
+  },
+  "allowedshapes": {
+   "facts": [
+    "shape"
+   ]
+  },
+  "defaultshape": {
+   "facts": [
+    "shape"
+   ]
+  },
+  "line": {
+   "facts": [
+    "line"
+   ]
+  },
+  "bifurcation": {
+   "facts": [
+    "line",
+    "source",
+    "target"
+   ]
+  },
+  "relationtypes": {
+   "facts": [
+    "color",
+    "dash",
+    "width"
+   ]
+  },
+  "relationlayout": {
+   "why": "Is about arranging and draws nothing."
+  },
+  "layout.fishbone": {
+   "facts": [
+    "target"
+   ]
+  },
+  "layout.tidy": {
+   "why": "Is about arranging, see tidy.test.ts."
+  }
+ },
+ "order": {
+  "nodes": {
+   "facts": [
+    "order"
+   ]
+  }
+ }
+}
