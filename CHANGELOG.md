@@ -8,6 +8,28 @@
 
 
 
+## 1.2.0-dev, build 2026123000
+
+A state for development, not for real use.
+
+### Fixed
+- The gradebook of Moodle can refuse a grade without an error, because the activity or the grade of one person is
+  locked there. The page said "Grade saved", the log said that the submission had been graded, and the activity became
+  complete. Now the teacher learns why and for whom the gradebook has not taken the grade. The grade is stored in the
+  activity as before. The rest follows when saving again succeeds. Grades that a teacher has locked or overridden in
+  the gradebook stay as they are. (#48)
+- A rubric or marking guide that was sent again without a change was logged as another assessment. Another level, score
+  or remark is a change, even if the points are the same in the end. (#45)
+- A correction that was cut off on its way to the gradebook was never logged, not even after the next attempt had
+  brought it there. (#45, #48)
+
+### Changed
+- `vimipad_snapshot` has a new field `gradepending`: a grade was saved but has not completely reached the gradebook.
+- `vimipad_update_grades()` returns what the gradebook has answered, as `vimipad_grade_item_update()` does.
+
+### Build and tests
+- The pipeline also builds `amd/src/transport.js` again and compares the result.
+
 ## 1.2.0-dev, build 2026122907
 
 No changes to the plugin itself. A state for development, not for real use.

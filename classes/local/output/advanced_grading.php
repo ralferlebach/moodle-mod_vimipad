@@ -113,6 +113,55 @@ class advanced_grading {
     }
 
     /**
+     * Store what was filled in, and what it is worth.
+     *
+     * Other criteria or remarks can lead to the same points. So it is noted here if anything has changed. The
+     * submission counts as graded again when the grade is saved.
+     *
+     * @param \gradingform_instance $filled The rubric or guide.
+     * @param array $data What was sent.
+     * @param int $snapshotid The submission.
+     * @param int $raterid The grader.
+     * @return float The points, or -1 for none.
+     */
+    public static function submit(\gradingform_instance $filled, array $data, int $snapshotid, int $raterid): float {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        $before = self::filling($filled);
+        $points = (float) $filled->submit_and_get_grade($data, $snapshotid);
+        self::store_instance($snapshotid, $raterid, (int) $filled->get_id());
+        $after = self::filling($filled);
+        if ($after === null || $after !== $before) {
+            $DB->set_field('vimipad_snapshot', 'gradepending', 1, ['id' => $snapshotid]);
+        }
+        $transaction->allow_commit();
+        return $points;
+    }
+
+    /**
+     * What a rubric or marking guide is filled in with, to see whether that has changed.
+     *
+     * @param \gradingform_instance $filled The rubric or guide.
+     * @return array|null Points, level and remark by criterion, or null for a method that we do not know.
+     */
+    private static function filling(\gradingform_instance $filled): ?array {
+        // A rubric and a marking guide have the same under different names.
+        if (method_exists($filled, 'get_rubric_filling')) {
+            $filling = $filled->get_rubric_filling(true);
+        } else if (method_exists($filled, 'get_guide_filling')) {
+            $filling = $filled->get_guide_filling(true);
+        } else {
+            return null;
+        }
+        $criteria = array_map(static fn(array $one): array => [
+            (string) ($one['levelid'] ?? ''), (string) ($one['score'] ?? ''), (string) ($one['remark'] ?? ''),
+        ], $filling['criteria']);
+        ksort($criteria);
+        return $criteria;
+    }
+
+    /**
      * Persist the advanced-grading instance id for this submission and grader.
      *
      * @param int $snapshotid The snapshot (itemid).
@@ -120,7 +169,7 @@ class advanced_grading {
      * @param int $instanceid The gradingform instance id.
      * @return void
      */
-    public static function store_instance(int $snapshotid, int $raterid, int $instanceid): void {
+    private static function store_instance(int $snapshotid, int $raterid, int $instanceid): void {
         global $DB;
 
         $existing = $DB->get_record('vimipad_gradeinstance', ['snapshotid' => $snapshotid, 'raterid' => $raterid]);

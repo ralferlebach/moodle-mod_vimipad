@@ -37,7 +37,7 @@ class grading_service {
      * gradebook and snapshot status.
      *
      * The gradebook is told every time, so that saving once more brings to an end what was cut
-     * off. Only what has changed is written and logged.
+     * off or refused. Only what has changed is written and logged.
      *
      * @param stdClass $instance The vimipad instance.
      * @param stdClass $workspace The graded workspace.
@@ -46,9 +46,8 @@ class grading_service {
      * @param string $feedback Overall feedback text.
      * @param int $feedbackformat The feedback text format.
      * @param int $graderid The grading user id.
-     * @param bool $byform Whether a rubric or marking guide was filled in. That is always logged,
-     *     because the same grade can come from other criteria or remarks.
-     * @return void
+     * @return int[] Those whose grade the gradebook has not taken, for example because it is locked there.
+     *         Nothing is logged or complete until it has all of them.
      */
     public function save_grade(
         stdClass $instance,
@@ -57,9 +56,8 @@ class grading_service {
         ?float $grade,
         string $feedback,
         int $feedbackformat,
-        int $graderid,
-        bool $byform = false
-    ): void {
+        int $graderid
+    ): array {
         global $DB, $CFG;
         require_once($CFG->dirroot . '/mod/vimipad/lib.php');
 
@@ -86,9 +84,8 @@ class grading_service {
         // The grade goes to the cohort frozen at submission time; membership
         // changes after submitting do not shift it. Legacy snapshots without a
         // stored cohort fall back to resolving the current membership.
-        $cohort = submission_cohort::members(
-            (string) $DB->get_field('vimipad_snapshot', 'cohortjson', ['id' => $snapshotid])
-        );
+        $snapshot = $DB->get_record('vimipad_snapshot', ['id' => $snapshotid], 'id, status, cohortjson, gradepending', MUST_EXIST);
+        $cohort = submission_cohort::members((string) $snapshot->cohortjson);
         $recipients = $this->existing_users($cohort ?? $this->resolve_recipients($workspace, $context));
         $now = clock::now();
 
@@ -116,8 +113,7 @@ class grading_service {
             && (int) $old->feedbackformat === $feedbackformat
             && (int) $old->snapshotid === $snapshotid
             && (int) $old->grader === $graderid;
-        $news = $byform
-            || (int) $DB->get_field('vimipad_snapshot', 'status', ['id' => $snapshotid]) !== snapshot_service::STATUS_GRADED;
+        $news = $snapshot->gradepending || (int) $snapshot->status !== snapshot_service::STATUS_GRADED;
 
         $transaction = $DB->start_delegated_transaction();
         foreach ($recipients as $userid) {
@@ -144,6 +140,10 @@ class grading_service {
                 $DB->insert_record('vimipad_grade', $record);
             }
         }
+        if ($news) {
+            // Whatever happens from here on, the next attempt knows that this one was not finished.
+            $DB->set_field('vimipad_snapshot', 'gradepending', 1, ['id' => $snapshotid]);
+        }
         $transaction->allow_commit();
 
         // Push to the gradebook after the plugin-table writes are committed.
@@ -152,12 +152,24 @@ class grading_service {
         // Moodle needs about 30 milliseconds for each person, and all at once is not faster than
         // one after the other. A course that shares one map can have more than a thousand.
         \core_php_time_limit::raise(60 + count($recipients));
+        $refused = [];
         foreach ($recipients as $userid) {
-            vimipad_update_grades($instance, $userid);
+            if (vimipad_update_grades($instance, $userid) !== GRADE_UPDATE_OK) {
+                $refused[] = $userid;
+            }
+        }
+        $refused = $this->without_their_grade($instance, $refused);
+        if ($refused !== []) {
+            // The grades stay here, where Moodle fetches them when the activity is unlocked. The work is not done.
+            $DB->set_field('vimipad_snapshot', 'gradepending', 1, ['id' => $snapshotid]);
+            return $refused;
         }
 
-        $snapshotservice = new snapshot_service();
-        $snapshotservice->set_status($snapshotid, snapshot_service::STATUS_GRADED);
+        $DB->update_record('vimipad_snapshot', (object) [
+            'id' => $snapshotid,
+            'status' => snapshot_service::STATUS_GRADED,
+            'gradepending' => 0,
+        ]);
 
         if ($news) {
             $eventdata = ['context' => $context, 'objectid' => (int) $snapshotid, 'userid' => $graderid];
@@ -168,6 +180,41 @@ class grading_service {
         }
 
         \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $recipients);
+        return [];
+    }
+
+    /**
+     * Those of some users for whom the gradebook has something else than we do.
+     *
+     * A locked grade is refused even if it is the right one. That is no reason to complain. If a teacher has
+     * overridden a grade in the gradebook, the feedback there is theirs.
+     *
+     * @param stdClass $instance The activity.
+     * @param int[] $userids The users.
+     * @return int[]
+     */
+    private function without_their_grade(stdClass $instance, array $userids): array {
+        global $DB;
+
+        if ($userids === []) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
+        $there = $DB->get_records_sql(
+            "SELECT g.userid, g.rawgrade, g.feedback, g.overridden
+               FROM {grade_grades} g
+               JOIN {grade_items} i ON i.id = g.itemid
+              WHERE i.itemtype = 'mod' AND i.itemmodule = 'vimipad' AND i.itemnumber = 0
+                    AND i.iteminstance = :instance AND g.userid $insql",
+            ['instance' => $instance->id] + $params
+        );
+        $round = static fn($grade): ?float => $grade === null ? null : round((float) $grade, 5);
+        return array_values(array_filter($userids, function (int $userid) use ($instance, $there, $round): bool {
+            $here = $this->get_user_grades($instance, $userid)[$userid] ?? null;
+            $record = $there[$userid] ?? null;
+            return $round($here->rawgrade ?? null) !== $round($record->rawgrade ?? null)
+                || (empty($record->overridden) && (string) ($here->feedback ?? '') !== (string) ($record->feedback ?? ''));
+        }));
     }
 
     /**

@@ -931,6 +931,109 @@ final class grading_panel_test extends \advanced_testcase {
     }
 
     /**
+     * A rubric or marking guide that is sent again as it is changes nothing. Another criterion or remark is a
+     * change, even if the points are the same in the end. If the gradebook refuses, it is logged once that is over.
+     *
+     * @dataProvider method_provider
+     * @param string $method The form.
+     * @param string $criterion Its first criterion.
+     * @param int $points The points for that.
+     */
+    public function test_the_same_form_again(string $method, string $criterion, int $points): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $this->prepare();
+        $forms = $this->getDataGenerator()->get_plugin_generator("gradingform_$method");
+        $controller = $forms->{"get_test_$method"}($this->context, 'mod_vimipad', 'submissions');
+        $sink = $this->redirectEvents();
+        $fill = function (
+            array $scores,
+            string $remark = 'Fine',
+            string $feedback = 'All'
+        ) use (
+            $forms,
+            $controller,
+            $criterion
+        ): void {
+            $filled = $forms->get_submitted_form_data($controller, (int) $this->snapshot()->id, [
+                $criterion => ['score' => $scores[0], 'remark' => $remark],
+                'Pictures' => ['score' => $scores[1], 'remark' => ''],
+            ]);
+            self::forget_form();
+            $this->assertTrue($this->send(
+                form\grade_form::mock_generate_submit_keys(['advancedgrading' => $filled, 'feedback' => $feedback])
+            ));
+        };
+        $logged = function () use ($sink): int {
+            $graded = array_filter($sink->get_events(), static fn($one): bool => $one instanceof event\snapshot_graded);
+            $sink->clear();
+            return count($graded);
+        };
+        $grades = fn(): array => [
+            (float) $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]),
+            (float) grade_get_grades($this->course->id, 'mod', 'vimipad', $this->instance->id, $this->student->id)
+                ->items[0]->grades[$this->student->id]->grade,
+        ];
+        $fill([$points, 1]);
+        $this->assertSame(1, $logged());
+        $grade = $grades();
+        $this->assertSame($grade[0], $grade[1]);
+        $fill([$points, 1]);
+        $this->assertSame(0, $logged());
+
+        $fill([$points, 1], 'Better');
+        $this->assertSame(1, $logged());
+        $fill([$points, 1], 'Better');
+        $this->assertSame(0, $logged());
+        // Two points less here and one more there would be another grade, one each is the same.
+        $fill([$points - 1, 2], 'Better');
+        $this->assertSame(1, $logged());
+        $this->assertSame($grade, $grades());
+        $fill([$points - 1, 2], 'Better');
+        $this->assertSame(0, $logged());
+        $fill([$points - 1, 2], 'Better', 'All in all');
+        $this->assertSame(1, $logged());
+
+        // The database breaks down after the form has been stored.
+        $broken = fixtures\failing_database::during('grade_grades', 0, fn() => $fill([$points, 2], 'Better', 'All in all'));
+        $this->assertTrue($broken);
+        $this->assertSame(0, $logged());
+        $fill([$points, 2], 'Better', 'All in all');
+        $this->assertSame(1, $logged());
+
+        // The activity is locked in the gradebook.
+        $item = \grade_item::fetch(['itemmodule' => 'vimipad', 'iteminstance' => $this->instance->id]);
+        $item->set_locked(1, false, false);
+        [$old] = $grades();
+        $fill([$points - 1, 0], 'Better', 'All in all');
+        $this->assertSame(0, $logged());
+        [$here, $there] = $grades();
+        $this->assertSame($old, $there);
+        $this->assertLessThan($old, $here);
+        $reason = fn(array $refused): string => local\page\grading_actions::reason((int) $this->instance->id, $refused);
+        $this->assertSame(get_string('gradeitemislocked', 'grades'), $reason([(int) $this->student->id]));
+        $item->set_locked(0, false, false);
+        $fill([$points - 1, 0], 'Better', 'All in all');
+        $this->assertSame(1, $logged());
+        $this->assertSame([$here, $here], $grades());
+
+        // Only the grade of this learner is locked.
+        \grade_grade::fetch(['itemid' => $item->id, 'userid' => $this->student->id])->set_locked(1, false, false);
+        $fill([$points, 0], 'Better', 'All in all');
+        $this->assertSame(0, $logged());
+        $name = s(fullname($this->student));
+        $this->assertSame(get_string('gradelocked', 'grades') . " ($name)", $reason([(int) $this->student->id]));
+        // Of many a few are named. If it is not a lock, it says so.
+        $many = [(int) $this->student->id];
+        for ($i = 0; $i < 10; $i++) {
+            $many[] = (int) $this->getDataGenerator()->create_user()->id;
+        }
+        $this->assertStringStartsWith(get_string('errorsavegrade', 'grades') . ' (', $reason($many));
+        $this->assertStringEndsWith(', …)', $reason($many));
+    }
+
+    /**
      * A filled rubric or marking guide belongs to the restored submission as it did to the
      * old one: the grader sees it, and grading again changes it.
      *

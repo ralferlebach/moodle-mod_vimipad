@@ -262,6 +262,56 @@ test.describe('mod_vimipad - Teacher stories', () => {
         await teacher.context().close();
         await reviewer.context().close();
     });
+
+    // T5: the gradebook can refuse a grade without an error. The teacher is told, and grading is done only when
+    // the grade has arrived.
+    test('T5 - a locked gradebook is mentioned, and grading again after that counts', async ({browser}) => {
+        test.setTimeout(90_000);
+        const cmid = new URLSearchParams(env.peerPath.split('?')[1]).get('id')!;
+        const teacher = await (await browser.newContext()).newPage();
+        await login(teacher, env.baseURL, env.teacher);
+        const other = await teacher.context().newPage();
+        const setup = `${env.baseURL}/grade/edit/tree`;
+        const lock = async(action: 'lock' | 'unlock') => {
+            await other.goto(`${setup}/index.php?id=${env.courseId}&lang=en`);
+            const item = await other.locator(`tr.item:has(a[href$="/mod/vimipad/view.php?id=${cmid}"])`).getAttribute('data-itemid')
+                ?? '';
+            const sesskey = await other.evaluate(() => (window as any).M.cfg.sesskey);
+            await other.goto(`${setup}/action.php?id=${env.courseId}&action=${action}&eid=ig${item}&sesskey=${sesskey}`);
+        };
+        const logged = async() => {
+            await other.goto(`${env.baseURL}/report/log/index.php?chooselog=1&id=${env.courseId}&modid=${cmid}&perpage=1000&lang=en`);
+            await expect(other.locator('#region-main')).toContainText('Peer review');
+            return other.locator('#region-main').getByRole('cell', {name: 'Snapshot graded', exact: true}).count();
+        };
+        const save = async(grade: string) => {
+            await openTab(teacher, env.baseURL, env.peerPath, {tab: 'grade'});
+            await teacher.getByRole('row', {name: new RegExp(env.userA.fullname)}).getByRole('link', {name: 'View and grade'}).click();
+            await scriptsReady(teacher);
+            await teacher.locator('input[name="grade"]').fill(grade);
+            await teacher.locator('#region-main').getByRole('button', {name: 'Save grade'}).click();
+        };
+        const refused = teacher.getByText('This activity is locked in the gradebook.');
+        await save('30');
+        await expect(teacher.getByText('Grade saved.').first()).toBeVisible();
+        await expect(refused).toHaveCount(0);
+        const before = await logged();
+        await lock('lock');
+        try {
+            await save('31');
+            await expect(refused).toBeVisible();
+            expect(await logged()).toBe(before);
+        } finally {
+            await lock('unlock');
+        }
+        for (let i = 0; i < 2; i++) {
+            await save('31');
+            await expect(teacher.getByText('Grade saved.').first()).toBeVisible();
+            await expect(refused).toHaveCount(0);
+            expect(await logged()).toBe(before + 1);
+        }
+        await teacher.context().close();
+    });
 });
 
 test.describe('mod_vimipad - Student stories', () => {

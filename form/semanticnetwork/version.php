@@ -24,12 +24,12 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-$plugin->version = 2026122907;
+$plugin->version = 2026123000;
 $plugin->requires = 2024100700; // Moodle 4.5.
 $plugin->component = 'vimipadform_semanticnetwork';
 $plugin->maturity = MATURITY_ALPHA;
 $plugin->release = '1.2.0-dev';
 
 $plugin->dependencies = [
-    'mod_vimipad' => 2026122907,
+    'mod_vimipad' => 2026123000,
 ];

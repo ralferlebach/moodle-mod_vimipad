@@ -182,8 +182,98 @@ final class grading_lifecycle_test extends \advanced_testcase {
         // A correction that is cut off leaves the old grade.
         $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('vimipad_grade', 1, fn() => $save(60.0)));
         $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 0], $state());
+        // One that is cut off on its way to the gradebook is logged when it has arrived.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('grade_grades', 1, fn() => $save(60.0)));
+        $this->assertSame([[60.0, 60.0], [60.0, 80.0], true, [1, 1], 0], $state());
         $save(60.0);
         $this->assertSame([[60.0, 60.0], [60.0, 60.0], true, [1, 1], 1], $state());
+    }
+
+    /**
+     * The gradebook refuses without an error if the activity or a single grade is locked there. Then the grade
+     * is stored here, but nobody is told that grading is done, until it has arrived.
+     */
+    public function test_a_grade_that_is_refused(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once($CFG->libdir . '/completionlib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$course, $instance, $group, $membera, $memberb, $workspace] = $this->setup_group_activity([
+            'completion' => COMPLETION_TRACKING_AUTOMATIC, 'completiongraded' => 1,
+        ]);
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        // Somebody who joins after the submission never gets anything.
+        $late = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        groups_add_member($group, $late);
+        $cm = get_coursemodule_from_instance('vimipad', $instance->id);
+        [$a, $b, $c] = $ids = [(int) $membera->id, (int) $memberb->id, (int) $late->id];
+        $sink = $this->redirectEvents();
+        // Who is refused, and how often it was logged.
+        $save = function (float $grade) use ($instance, $workspace, $snapshotid, $sink): array {
+            $sink->clear();
+            $refused = (new grading_service())->save_grade($instance, $workspace, $snapshotid, $grade, 'Good', FORMAT_PLAIN, 2);
+            sort($refused);
+            $logged = array_filter($sink->get_events(), static fn($one) => $one instanceof \mod_vimipad\event\snapshot_graded);
+            return [$refused, count($logged)];
+        };
+        // The grades here, those in the gradebook, whether it counts as graded, and who is done.
+        $state = function () use ($DB, $course, $instance, $ids, $a, $b, $cm, $snapshotid): array {
+            $book = grade_get_grades($course->id, 'mod', 'vimipad', $instance->id, $ids)->items[0]->grades;
+            // Whatever recalculates the completion must come to the same result.
+            \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $ids);
+            $completion = new \completion_info($course);
+            return [
+                array_map('floatval', $DB->get_records_menu('vimipad_grade', [], 'userid', 'userid, grade')),
+                array_map(static fn($one): ?float => $one->grade === null ? null : (float) $one->grade, $book),
+                (int) $DB->get_field('vimipad_snapshot', 'status', ['id' => $snapshotid]) === snapshot_service::STATUS_GRADED,
+                array_map(static fn(int $id): int => (int) $completion->get_data($cm, false, $id)->completionstate, [$a, $b]),
+            ];
+        };
+        $item = fn(): \grade_item => \grade_item::fetch(['itemmodule' => 'vimipad', 'iteminstance' => $instance->id]);
+        $grade = fn(int $userid): \grade_grade => \grade_grade::fetch(['itemid' => $item()->id, 'userid' => $userid]);
+
+        // Locked from the start.
+        $item()->set_locked(1, false, false);
+        $this->assertSame([[$a, $b], 0], $save(80.0));
+        $refused = [[$a => 80.0, $b => 80.0], [$a => null, $b => null, $c => null], false, [0, 0]];
+        $this->assertEquals($refused, $state());
+        $this->assertSame([[$a, $b], 0], $save(80.0));
+        $this->assertEquals($refused, $state());
+        $item()->set_locked(0, false, false);
+        $this->assertSame([[], 1], $save(80.0));
+        $done = [[$a => 80.0, $b => 80.0], [$a => 80.0, $b => 80.0, $c => null], true, [1, 1]];
+        $this->assertEquals($done, $state());
+        $this->assertSame([[], 0], $save(80.0));
+
+        // Locked afterwards. What is there already is not refused, a correction is. The old grade stays, and
+        // whoever was done stays so. Unlocking makes Moodle fetch the grades by itself. The next attempt
+        // is still the one that counts.
+        $item()->set_locked(1, false, false);
+        $this->assertSame([[], 0], $save(80.0));
+        $this->assertSame([[$a, $b], 0], $save(60.0));
+        $this->assertEquals([[$a => 60.0, $b => 60.0], [$a => 80.0, $b => 80.0, $c => null], true, [1, 1]], $state());
+        $item()->set_locked(0, false, true);
+        $done = [[$a => 60.0, $b => 60.0], [$a => 60.0, $b => 60.0, $c => null], true, [1, 1]];
+        $this->assertEquals($done, $state());
+        $this->assertSame([[], 1], $save(60.0));
+        $this->assertSame([[], 0], $save(60.0));
+        $this->assertEquals($done, $state());
+
+        // The grade of one person is locked.
+        $grade($b)->set_locked(1, false, false);
+        $this->assertSame([[$b], 0], $save(50.0));
+        $this->assertEquals([[$a => 50.0, $b => 50.0], [$a => 50.0, $b => 60.0, $c => null], true, [1, 1]], $state());
+        $grade($b)->set_locked(0, false, false);
+        $this->assertSame([[], 1], $save(50.0));
+
+        // A grade that a teacher has overridden in the gradebook stays. That is no refusal, not even if it is locked.
+        $item()->update_final_grade($b, 95.0, 'gradebook', 'Mine');
+        $this->assertSame([[], 1], $save(40.0));
+        $grade($b)->set_locked(1, false, false);
+        $this->assertSame([[], 0], $save(40.0));
+        $this->assertEquals([[$a => 40.0, $b => 40.0], [$a => 40.0, $b => 95.0, $c => null], true, [1, 1]], $state());
+        $this->assertSame('Mine', $grade($b)->feedback);
     }
 
     /**

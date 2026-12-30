@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="mod/vimipad/db" VERSION="20261223" COMMENT="XMLDB file for Moodle mod/vimipad"
+<XMLDB PATH="mod/vimipad/db" VERSION="20261230" COMMENT="XMLDB file for Moodle mod/vimipad"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -231,6 +231,7 @@
         <FIELD NAME="submittedby" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Phase: -1=reopened,0=draft,1=submitted,2=inreview,3=graded,4=returned"/>
         <FIELD NAME="cohortjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Grade-recipient user ids frozen at submission time (JSON int array)"/>
+        <FIELD NAME="gradepending" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 while a grade has been saved but has not completely reached the gradebook"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
       <KEYS>

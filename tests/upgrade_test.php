@@ -130,7 +130,7 @@ final class upgrade_test extends \advanced_testcase {
                 foreach (
                     [
                         ['vimipad_layout', 'layoutrevision'], ['vimipad', 'referencemapjson'], ['vimipad_snapshot', 'cohortjson'],
-                        ['vimipad', 'journalallowprivate'],
+                        ['vimipad', 'journalallowprivate'], ['vimipad_snapshot', 'gradepending'],
                     ] as [$table, $field]
                 ) {
                     $manager->drop_field(new \xmldb_table($table), new \xmldb_field($field));
@@ -162,6 +162,7 @@ final class upgrade_test extends \advanced_testcase {
             $this->assertSame($expected, $DB->get_field('vimipad', 'referencemapjson', ['id' => $ids["with $name"]]), $name);
         }
         $this->assertNull($DB->get_field('vimipad_snapshot', 'cohortjson', ['id' => $ids['map']]));
+        $this->assertEquals(0, $DB->get_field('vimipad_snapshot', 'gradepending', ['id' => $ids['map']]));
     }
 
     /**

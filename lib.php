@@ -511,20 +511,19 @@ function vimipad_get_user_grades(stdClass $instance, int $userid = 0): array {
  * @param stdClass $instance The vimipad instance record.
  * @param int $userid A specific user id, or 0 for all users.
  * @param bool $nullifnone Whether to push a null grade if none is found for a user.
- * @return void
+ * @return int GRADE_UPDATE_OK, or why the gradebook has not taken it, for example because it is locked.
  */
-function vimipad_update_grades(stdClass $instance, int $userid = 0, bool $nullifnone = true): void {
+function vimipad_update_grades(stdClass $instance, int $userid = 0, bool $nullifnone = true): int {
     $grades = vimipad_get_user_grades($instance, $userid);
 
     if (!empty($grades)) {
-        vimipad_grade_item_update($instance, $grades);
+        return vimipad_grade_item_update($instance, $grades);
     } else if ($userid && $nullifnone) {
         // The feedback goes with the grade. The gradebook keeps what it is not told about.
         $null = (object) ['userid' => $userid, 'rawgrade' => null, 'feedback' => null];
-        vimipad_grade_item_update($instance, [$userid => $null]);
-    } else {
-        vimipad_grade_item_update($instance);
+        return vimipad_grade_item_update($instance, [$userid => $null]);
     }
+    return vimipad_grade_item_update($instance);
 }
 
 /**

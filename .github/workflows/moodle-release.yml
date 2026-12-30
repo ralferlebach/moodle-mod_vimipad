@@ -220,19 +220,19 @@ jobs:
       # Skipped on the Moodle 5.2+ public layout (paths differ); AMD/bundle
       # reproducibility is already covered by the version-agnostic
       # "Bundle reproducibility" job.
-      - name: Grunt – Moodle AMD modules (init.js, revision.js, editor_strings.js)
+      - name: Grunt – Moodle AMD modules (init.js, revision.js, editor_strings.js, transport.js)
         if: steps.paths.outputs.public != 'true'
         working-directory: ${{ github.workspace }}/moodle/mod/vimipad/amd
         run: |
           npx grunt amd \
-            --files=mod/vimipad/amd/src/init.js,mod/vimipad/amd/src/revision.js,mod/vimipad/amd/src/editor_strings.js \
+            --files=mod/vimipad/amd/src/init.js,mod/vimipad/amd/src/revision.js,mod/vimipad/amd/src/editor_strings.js,mod/vimipad/amd/src/transport.js \
             --max-lint-warnings=0
 
       - name: Verify committed AMD build matches the rebuild
         if: steps.paths.outputs.public != 'true'
         working-directory: ${{ github.workspace }}/moodle/mod/vimipad
         run: |
-          for module in init revision editor_strings; do
+          for module in init revision editor_strings transport; do
             diff "$GITHUB_WORKSPACE/plugin/amd/build/$module.min.js" "amd/build/$module.min.js"
             diff "$GITHUB_WORKSPACE/plugin/amd/build/$module.min.js.map" "amd/build/$module.min.js.map"
           done

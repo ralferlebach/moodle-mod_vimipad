@@ -6,6 +6,11 @@ What the plugin writes to the log of the site, what it leaves out, and why. (#45
 
 - An event is written once, after the change has been stored. A step that was refused, failed or
   changed nothing writes none.
+- A grade counts as saved when the gradebook of Moodle has it, for everybody it is meant for. If
+  that refuses, because the activity or a grade is locked there, the grade is stored here and the
+  teacher is told. The event is written, and the activity becomes complete, when saving again
+  succeeds. A rubric or marking guide counts as changed if a level, a score or a remark is another
+  one, whatever the points are in the end.
 - An event names who did it, in which activity, and the id of the object. It never contains what
   somebody wrote: no labels, comments, feedback, prompts or drafts.
 - The names are language strings that the interface already uses for the same thing.

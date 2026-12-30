@@ -401,6 +401,7 @@ final class backup_restore_test extends \advanced_testcase {
             FORMAT_PLAIN,
             2
         );
+        $DB->set_field('vimipad_snapshot', 'gradepending', 1, ['id' => $snapshot->id]);
 
         $newcourseid = $this->backup_and_restore($course, true);
         $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
@@ -409,7 +410,7 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertEquals($newgroup->id, $newworkspace->groupid);
         $this->assertNull($newworkspace->userid);
         $newsnapshot = $DB->get_record('vimipad_snapshot', ['workspaceid' => $newworkspace->id], '*', MUST_EXIST);
-        $this->assertEquals($newsnapshot->id, $newworkspace->submittedsnapshotid);
+        $this->assertEquals([$newsnapshot->id, 1], [$newworkspace->submittedsnapshotid, $newsnapshot->gradepending]);
         $this->assertEqualsCanonicalizing($members, array_map('intval', json_decode($newsnapshot->cohortjson, true)));
         $grades = $DB->get_records('vimipad_grade', ['vimipadid' => $restored->id]);
         $this->assertEqualsCanonicalizing($members, array_map('intval', array_column($grades, 'userid')));

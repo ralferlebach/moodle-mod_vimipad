@@ -42,6 +42,9 @@ use stdClass;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class grading_actions {
+    /** @var int How many people a message names at most. */
+    private const MAX_NAMES = 10;
+
     /** @var moodle_url The page of the submission. */
     private readonly moodle_url $pageurl;
 
@@ -232,28 +235,23 @@ class grading_actions {
             [$form, $gradinginstance, $itemid] = $advanced;
             $data = $form->get_data();
             if ($data) {
-                $grade = $gradinginstance->submit_and_get_grade($data->advancedgrading, $itemid);
-                advanced_grading::store_instance($itemid, (int) $USER->id, (int) $gradinginstance->get_id());
-                (new grading_service())->save_grade(
+                $grade = advanced_grading::submit($gradinginstance, $data->advancedgrading, $itemid, (int) $USER->id);
+                $refused = (new grading_service())->save_grade(
                     $this->instance,
                     $this->workspace,
                     $itemid,
                     ($grade < 0 ? null : (float) $grade),
                     $data->feedback,
                     FORMAT_PLAIN,
-                    (int) $USER->id,
-                    true
+                    (int) $USER->id
                 );
-                redirect(
-                    new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => 'grade']),
-                    get_string('gradesaved', 'mod_vimipad')
-                );
+                $this->grade_saved($refused);
             }
         } else if (!$withdrawn && optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
             // Without points the form has no field for them.
             $rawgrade = points_input::read('grade', (float) $this->instance->grade, $this->pageurl);
             $feedback = optional_param('feedback', '', PARAM_RAW);
-            (new grading_service())->save_grade(
+            $refused = (new grading_service())->save_grade(
                 $this->instance,
                 $this->workspace,
                 (int) $this->snapshot->id,
@@ -262,10 +260,46 @@ class grading_actions {
                 FORMAT_PLAIN,
                 (int) $USER->id
             );
-            redirect(
-                new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => 'grade']),
-                get_string('gradesaved', 'mod_vimipad')
-            );
+            $this->grade_saved($refused);
         }
+    }
+
+    /**
+     * Back to the list. If the gradebook has not taken a grade, the teacher learns whose and why.
+     *
+     * @param int[] $refused Those whose grade is not in the gradebook.
+     */
+    private function grade_saved(array $refused): void {
+        $url = new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => 'grade']);
+        $saved = get_string('gradesaved', 'mod_vimipad');
+        if ($refused === []) {
+            redirect($url, $saved);
+        }
+        $reason = self::reason((int) $this->instance->id, $refused);
+        redirect($url, "$saved $reason", null, notification::NOTIFY_WARNING);
+    }
+
+    /**
+     * Why the gradebook has not taken a grade.
+     *
+     * @param int $vimipadid The activity.
+     * @param int[] $refused Those whose grade it is.
+     * @return string The reason, as HTML.
+     */
+    public static function reason(int $vimipadid, array $refused): string {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+
+        $item = \grade_item::fetch([
+            'itemtype' => 'mod', 'itemmodule' => 'vimipad', 'iteminstance' => $vimipadid, 'itemnumber' => 0,
+        ]);
+        if ($item && $item->is_locked()) {
+            return get_string('gradeitemislocked', 'grades');
+        }
+        $locked = $item ? array_filter($refused, static fn(int $id): bool => $item->is_locked($id)) : [];
+        $named = array_slice($refused, 0, self::MAX_NAMES);
+        $names = array_map('fullname', $DB->get_records_list('user', 'id', $named, 'lastname, firstname, id'));
+        return get_string($locked === $refused ? 'gradelocked' : 'errorsavegrade', 'grades')
+            . ' (' . s(implode(', ', $names)) . (count($refused) > count($named) ? ', …' : '') . ')';
     }
 }
