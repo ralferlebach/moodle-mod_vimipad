@@ -32,8 +32,8 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {CANVAS_HEIGHT, CANVAS_WIDTH, MAX_COORDINATE} from '../graph/canvas_size';
 import {Bounds} from '../canvas/content_bounds';
 import {
-    armSides, edgeSpeed, fitView, Frame, Point, regularView, screenToViewBox, Sides, ViewBox, VIEW_ASPECT, withinWorld,
-    zoomView,
+    armSides, edgeSpeed, fitView, Frame, Point, regularView, screenToViewBox, Sides, ViewBox, VIEW_ASPECT, viewWith,
+    visiblePart, withinWorld, zoomView,
 } from '../canvas/viewport';
 
 /** How wide the first view of a map is that is to be edited. */
@@ -62,8 +62,16 @@ interface Options {
     onInterrupt: () => void;
 }
 
+/** What others may ask of the canvas. */
+export interface CanvasHandle {
+    /** What is seen of the map and not covered by a toolbar, or null while the drawing is hidden. */
+    visible: () => ViewBox | null;
+    /** Move the picture as far as needed to show a part of the map. */
+    reveal: (part: ViewBox) => void;
+}
+
 /** What the canvas does with its view. */
-export interface Viewport {
+export interface Viewport extends CanvasHandle {
     view: ViewBox;
     /** Client pixels to canvas units. */
     toWorld: (clientX: number, clientY: number) => Point;
@@ -200,6 +208,19 @@ export function useViewport(options: Options): Viewport {
         const at = frame();
         if (at) {
             navigate(regularView(now.current, at), 'regular');
+        }
+    }, [frame, navigate]);
+
+    const visible = useCallback((): ViewBox | null => {
+        const at = frame();
+        return at && visiblePart(now.current, at);
+    }, [frame]);
+
+    const reveal = useCallback((part: ViewBox): void => {
+        const at = frame() ?? HIDDEN;
+        const next = viewWith(now.current, at, part);
+        if (next !== now.current) {
+            navigate(next);
         }
     }, [frame, navigate]);
 
@@ -458,6 +479,6 @@ export function useViewport(options: Options): Viewport {
 
     return {
         view, toWorld, fit, regular, panning, onPointerDownCapture, startPan, onPointerMove, onPointerUp, onKeyDown,
-        dragTo, dragEnd,
+        dragTo, dragEnd, visible, reveal,
     };
 }

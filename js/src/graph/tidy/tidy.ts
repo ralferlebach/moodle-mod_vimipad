@@ -36,7 +36,7 @@ import {parseNodeStyle} from '../../canvas/node_style';
 import {fishboneTopology} from '../fishbone_topology';
 import {LayoutMap, Point, RouteMap, TidyRules, VimiRelation} from '../../types';
 import {leadLines} from './lines';
-import {around, boxOf, contains, Item, NEAR, nearestFree, overlap} from './space';
+import {around, boxOf, contains, corners, inEllipse, Item, NEAR, nearestFree, overlap} from './space';
 import {arrange, centreOf, inSequence, leading, Link} from './structures';
 
 /** What is to be tidied up, and how. */
@@ -687,16 +687,6 @@ class Tidying {
     public concerns(rel: VimiRelation): boolean {
         return this.scope.has(rel.sourceid) || this.scope.has(rel.targetid);
     }
-}
-
-/** The four corners of a box. */
-function corners(b: ContainerBox): Point[] {
-    return [{x: b.x, y: b.y}, {x: b.x + b.w, y: b.y}, {x: b.x, y: b.y + b.h}, {x: b.x + b.w, y: b.y + b.h}];
-}
-
-/** Whether a point is in the ellipse that fills a box. */
-function inEllipse(p: Point, box: ContainerBox, limit: number): boolean {
-    return Math.hypot((p.x - box.x - box.w / 2) / (box.w / 2), (p.y - box.y - box.h / 2) / (box.h / 2)) <= limit;
 }
 
 /** A sequence that goes round, beginning with one of its members. */

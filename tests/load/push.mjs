@@ -17,7 +17,7 @@
  * Compares how changes reach the others: A by polling, B by polling and push, C by push alone as
  * long as the connection is healthy. C is a trial of this script only. No setting of the plugin does it.
  *
- *     node push.mjs run <folder for the results> [--sizes=4,16,40] [--repeat=3] [--seconds=30]
+ *     node push.mjs run <folder for the results> [--sizes=4,16,40] [--repeat=3] [--seconds=30] [--modes=A,B,C]
  *     node push.mjs faults <folder>
  *     node push.mjs report <folder>
  *
@@ -51,6 +51,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const CONVERGENCE = 25000;
 /** How long the clients run before anything is measured. */
 const WARMUP = 8000;
+/** What 95 of 100 requests for writing and for polling may take, as in vimipad-collaboration.k6.js. */
+const BUDGET = Number(process.env.MAXMS ?? 1500);
 
 const moodle = (...args) => execFileSync(php, [join(here, 'collaboration.php'), ...args.map(String)], {encoding: 'utf8'});
 
@@ -69,6 +71,7 @@ const editorClients = async() => {
 
 /** An EventSource for Node that shows what comes over the line. */
 class Subscription {
+    isopen = false;
     onmessage = null;
     onerror = null;
     onopen = null;
@@ -79,6 +82,7 @@ class Subscription {
             if (!response.ok) {
                 throw new Error(`hub: HTTP ${response.status}`);
             }
+            this.isopen = true;
             this.onopen?.();
             const decoder = new TextDecoder();
             let text = '';
@@ -114,7 +118,7 @@ class Person {
     seen = new Map();
     /** What has happened, for the proof of the order: hints, requests, changes. */
     trace = [];
-    meter = {requests: 0, bytes: 0, errors: 0, hints: 0, opened: 0, lost: 0};
+    meter = {requests: 0, bytes: 0, errors: 0, hints: 0, opened: 0, lost: 0, open: 0, most: 0, renewed: 0};
     #due = 0;
 
     constructor(fixture, number, mode, clients) {
@@ -133,7 +137,7 @@ class Person {
         this.meter.bytes += text.length;
         const data = JSON.parse(text);
         if (data?.errorcode) {
-            throw new Error(data.errorcode);
+            throw Object.assign(new Error(data.errorcode), {refused: true});
         }
         return data;
     };
@@ -153,6 +157,7 @@ class Person {
             transport: async(name, args) => {
                 const at = Date.now();
                 const answer = await this.call(name, args);
+                this.push?.resume();
                 this.trace.push({what: 'delta', from: at, at: Date.now(), revision: answer.revision, timer: this.#due});
                 return answer;
             },
@@ -166,7 +171,13 @@ class Person {
                     }
                 }
             },
-            onError: () => { this.meter.errors++; },
+            onError: error => {
+                this.meter.errors++;
+                // The same as in use_collaboration.ts: a refusal ends the subscription, no answer does not.
+                if (error.refused) {
+                    this.push?.suspend();
+                }
+            },
             schedule: (callback, ms) => { this.#due = Date.now() + ms; return setTimeout(callback, ms); },
         });
         this.poll.setRevision(map.revision);
@@ -180,13 +191,25 @@ class Person {
         let cookie = '';
         const factory = url => {
             const source = new Subscription(url, cookie, this.meter);
-            source.onopen = () => {
+            let opened = null;
+            Object.defineProperty(source, 'onopen', {get: () => () => {
                 this.meter.opened++;
+                this.meter.open++;
+                this.meter.most = Math.max(this.meter.most, this.meter.open);
+                this.trace.push({what: 'open', at: Date.now()});
+                opened?.({});
                 if (this.mode === 'C') {
                     // Once more, for what came between the last request and the connection.
                     this.poll.stop();
                     void this.poll.pollOnce();
                 }
+            }, set: handler => { opened = handler; }});
+            const close = source.close.bind(source);
+            let closed = false;
+            source.close = () => {
+                this.meter.open -= !closed && this.meter.open > 0 && source.isopen ? 1 : 0;
+                closed = true;
+                close();
             };
             // The client of the editor sets its own handlers after this. What is counted here comes before them.
             let own = null;
@@ -198,6 +221,7 @@ class Person {
             }, set: handler => { own = handler; }});
             Object.defineProperty(source, 'onerror', {get: () => error => {
                 this.meter.lost++;
+                this.trace.push({what: 'lost', at: Date.now()});
                 failed?.(error);
                 if (this.mode === 'C' && !this.stopped) {
                     // Back to the timer until there is a connection again.
@@ -207,7 +231,16 @@ class Person {
             }, set: handler => { failed = handler; }});
             return source;
         };
-        this.push = new PushClient(collab, () => { void this.poll.pollOnce(); }, factory, value => { cookie = value.split(';')[0]; });
+        // The client of the editor finds its own way back to the hub. The trial C has one of its own, above.
+        const again = this.mode === 'C' ? {} : {
+            renew: () => {
+                this.meter.renewed++;
+                return this.call('mod_vimipad_get_push_subscription', {cmid: this.fixture.cmid, workspaceid: this.workspaceid});
+            },
+            onReconnect: () => { void this.poll.pollOnce(); },
+            schedule: setTimeout, cancel: clearTimeout,
+        };
+        this.push = new PushClient(collab, () => { void this.poll.pollOnce(); }, factory, value => { cookie = value.split(';')[0]; }, again);
         this.push.start();
     }
 
@@ -284,7 +317,7 @@ const spread = values => ({n: values.length, p50: percentile(values, 0.5), p95: 
 /** Load from k6. Resolves with its summary and the confirmed changes. */
 const load = (fixturefile, pattern, seconds) => new Promise((resolve, reject) => {
     const summary = join(tmpdir(), `vimipad-k6-${process.pid}.json`);
-    const child = spawn(process.env.K6 ?? 'k6', ['run', '--quiet', '-e', `FIXTURE=${fixturefile}`, '-e', `PATTERN=${pattern}`, '-e', `DURATION=${seconds}`,
+    const child = spawn(process.env.K6 ?? 'k6', ['run', '--quiet', '-e', `FIXTURE=${fixturefile}`, '-e', `PATTERN=${pattern}`, '-e', `DURATION=${seconds}`, '-e', `MAXMS=${BUDGET}`,
         '-e', `EVERY=${pattern === 'together' ? 5 : 2}`, '-e', `SUMMARY=${summary}`, join(here, 'vimipad-push.k6.js')]);
     let output = '';
     child.stdout.on('data', data => { output += data; });
@@ -327,7 +360,7 @@ const measure = async(clients, {mode, people, pattern, repeat, seconds}) => {
     let beat = Date.now();
     const heart = setInterval(() => { lagged.push(Date.now() - beat - 100); beat = Date.now(); }, 100);
     const began = Date.now();
-    const k6 = pattern === 'idle' ? {confirmed: 0, conflicts: 0, errors: 0, late: 0, requests: 0, received: 0, sent: 0, changes: [], write: null, code: 0}
+    const k6 = pattern === 'idle' ? {confirmed: 0, conflicts: 0, errors: 0, late: 0, requests: 0, received: 0, sent: 0, changes: [], write: null, poll: null, code: 0}
         : await load(file, pattern, seconds);
     if (pattern === 'idle') {
         await wait(seconds * 1000);
@@ -335,6 +368,7 @@ const measure = async(clients, {mode, people, pattern, repeat, seconds}) => {
     const lasted = (Date.now() - began) / 1000;
     const after = usage();
     const meters = crowd.map(person => ({...person.meter}));
+    const polls = spread(crowd.flatMap(person => person.trace.filter(({what, from}) => what === 'delta' && from >= began).map(({from, at}) => at - from)));
     const browserrequests = browsers.pages.map(({meter}) => meter.requests);
 
     // Until everybody has everything, and no longer than the limit.
@@ -413,12 +447,14 @@ const measure = async(clients, {mode, people, pattern, repeat, seconds}) => {
     const sum = key => meters.reduce((total, meter) => total + meter[key], 0);
     const hints = sum('hints');
     const wrong = checks.flatMap(text => text.split('\n').filter(line => line.startsWith('WRONG') && !line.includes('layouts of the map')));
+    const kept = {write: k6.write && k6.write.p95 < BUDGET, poll: polls.p95 !== null && polls.p95 < BUDGET && (!k6.poll || k6.poll.p95 < BUDGET)};
     const connected = crowd.filter(person => person.meter.opened > 0).length;
     return {
         mode, people, groups, pattern, repeat, seconds: Math.round(lasted), at: new Date(began).toISOString(),
         visible: spread(visible), browser: spread(inbrowser.filter(value => value !== null)), browsermissing: inbrowser.filter(value => value === null).length,
         beforetimer: beforetimer.length ? beforetimer.filter(Boolean).length / beforetimer.length : null,
-        confirmed: k6.confirmed, persecond: k6.confirmed / lasted, write: k6.write, conflicts: k6.conflicts, k6errors: k6.errors, messages: k6.messages,
+        confirmed: k6.confirmed, persecond: k6.confirmed / lasted, write: k6.write, poll: polls, writerpoll: k6.poll,
+        budget: BUDGET, kept, conflicts: k6.conflicts, k6errors: k6.errors, messages: k6.messages,
         clienterrors: sum('errors'), requests: sum('requests'), perminute: sum('requests') / people / lasted * 60,
         browserperminute: browserrequests.length ? browserrequests.reduce((a, b) => a + b, 0) / browserrequests.length / lasted * 60 : null,
         clientbytes: sum('bytes'), k6bytes: k6.received + k6.sent, hints, connected, disconnected: sum('lost'),
@@ -438,18 +474,24 @@ const run = async() => {
     const clients = await editorClients();
     const sizes = flag('sizes', '4,16,40').split(',').map(Number);
     const seconds = Number(flag('seconds', 30));
-    const modes = ['A', 'B', 'C'];
+    const modes = flag('modes', 'A,B,C').split(',');
     try {
         for (let repeat = 1; repeat <= Number(flag('repeat', 3)); repeat++) {
             // Another one begins each time, so that none always gets the cold or the tired machine.
-            const order = modes.map((_, i) => modes[(i + repeat - 1) % 3]);
+            const order = modes.map((_, i) => modes[(i + repeat - 1) % modes.length]);
             for (const people of sizes) {
                 for (const pattern of flag('patterns', 'idle,steady,together').split(',')) {
                     for (const mode of order) {
                         const result = await measure(clients, {mode, people, pattern, repeat, seconds});
                         appendFileSync(join(folder, 'runs.jsonl'), JSON.stringify(result) + '\n');
-                        process.stdout.write(`${mode} ${people} ${pattern} #${repeat}: ${result.ok ? 'ok' : 'NOT OK'}, p50 ${result.visible.p50} p95 ${
-                            result.visible.p95} ms, ${result.perminute.toFixed(1)} requests per person and minute\n`);
+                        const over = ['write', 'poll'].filter(which => result.kept[which] === false);
+                        if (!result.ok || over.length > 0) {
+                            process.exitCode = 1;
+                        }
+                        process.stdout.write(`${mode} ${people} ${pattern} #${repeat}: ${result.ok ? 'ok' : 'NOT OK'}${
+                            over.map(which => `, OVER THE LIMIT FOR ${which === 'write' ? 'WRITING' : 'POLLING'}`).join('')}, p50 ${result.visible.p50} p95 ${
+                            result.visible.p95} ms, ${result.perminute.toFixed(1)} requests per person and minute, p95 of writing ${
+                            Math.round(result.write?.p95 ?? 0)} and polling ${result.poll.p95} ms\n`);
                     }
                 }
             }
@@ -525,6 +567,56 @@ const faults = async() => {
         say('two browsers show the change of somebody else before their next timer', shown.length === 2
             && shown.every((at, i) => at && at < timers[i] + 9500),
         shown.map((at, i) => ({visibleafter: at ? at - sent : null, timerdueafter: timers[i] + 10000 - sent})));
+        // The same two pages through a breakdown of the hub, and another one.
+        const subscribed = browsers.pages.map(() => 0);
+        const attempts = browsers.pages.map(() => 0);
+        browsers.pages.forEach(({page}, i) => {
+            page.on('request', request => { attempts[i] += request.url().includes('?topic=') ? 1 : 0; });
+            page.on('response', response => { subscribed[i] += response.url().includes('?topic=') && response.status() === 200 ? 1 : 0; });
+        });
+        await Promise.all(browsers.pages.map(({page}) => page.evaluate(() => { window.vimisame = true; })));
+        const everywhere = async(wanted, limit) => {
+            const began = Date.now();
+            for (;;) {
+                const at = (await Promise.all(browsers.pages.map(({seen}) => seen()))).map(labels => labels[wanted] ?? null);
+                if (at.every(value => value) || Date.now() - began > limit) {
+                    return at;
+                }
+                await wait(25);
+            }
+        };
+        for (const round of [1, 2]) {
+            const known = [...subscribed];
+            hub('STOP');
+            await wait(500);
+            const blind = `1-${round}0@${Date.now()}`;
+            const without = await change(0, blind);
+            const late = await everywhere(blind, 25000);
+            say(`breakdown ${round}: both pages get the change by their timer`, late.every(at => at), late.map(at => at && at - without));
+            const started = Date.now();
+            hub('START');
+            await until(() => subscribed.every((count, i) => count > known[i]), 90000);
+            const connected = Date.now() - started;
+            // Right after a request of the timer, so that the next one is far away.
+            const counts = polls.map(list => list.length);
+            await until(() => polls.every((list, i) => list.length > counts[i]), 25000);
+            await wait(300);
+            const again = polls.map(list => list[list.length - 1]);
+            const hinted = `1-${round}1@${Date.now()}`;
+            const with_ = await change(0, hinted);
+            const quick = await everywhere(hinted, 25000);
+            const same = await Promise.all(browsers.pages.map(({page}) => page.evaluate(() => window.vimisame === true)));
+            say(`breakdown ${round}: with the hub back both pages get a change before their next timer, without being loaded again`,
+                subscribed.every((count, i) => count === known[i] + 1) && same.every(Boolean)
+                && quick.every((at, i) => at && at < again[i] + 9500),
+                {connectedafter: connected, visibleafter: quick.map(at => at && at - with_), timerdueafter: again.map(at => at + 10000 - with_),
+                    connections: subscribed.map((count, i) => count - known[i]), attempts: [...attempts], samepage: same});
+        }
+        const concepts = await Promise.all(browsers.pages.map(({page}) => page.locator('.vimipad-canvas-node').count()));
+        const {operations: all} = await new Person(fixture, 0, 'A', clients).call('mod_vimipad_poll_changes',
+            {cmid: fixture.cmid, workspaceid: fixture.workspaceids[0], sincerevision: 0});
+        const created = all.filter(operation => operation.operationtype === 'node_create').length;
+        say('after both breakdowns every page shows each concept once', concepts.every(count => count === created), {pages: concepts, server: created});
         await browsers.close();
         settings.forEach(([name, value]) => execFileSync(php, ['-r',
             `define('CLI_SCRIPT', true); require('${join(here, '../../../../config.php')}'); set_config('${name}', ${Number(value)}, 'mod_vimipad');`]));
@@ -546,20 +638,33 @@ const faults = async() => {
             say(`${mode}: the same hint three times more applies nothing twice`, near.applied.length === known
                 && new Set(near.applied).size === near.applied.length, {hints: near.meter.hints, applied: near.applied.length});
 
-            hub('STOP');
-            await until(() => near.meter.lost > 0, 10000);
-            await change(0, `${mode} without hub`);
-            const blind = await until(() => near.seen.has(`${mode} without hub`), 15000);
-            say(`${mode}: without the hub the timer brings the change`, blind !== null, {milliseconds: blind, lost: near.meter.lost});
-            hub('START');
-            await wait(4500);
-            const hints = near.meter.hints;
-            await change(0, `${mode} hub again`);
-            const again = await until(() => near.seen.has(`${mode} hub again`), 15000);
-            await wait(300);
-            // The editor gives push up after the first failure, until the page is loaded again.
-            say(`${mode}: with the hub back the change arrives`, again !== null && (mode === 'B' || near.meter.hints > hints),
-                {milliseconds: again, byhint: near.meter.hints > hints});
+            for (const round of [1, 2, 3]) {
+                const lost = near.meter.lost;
+                hub('STOP');
+                await until(() => near.meter.lost > lost, 10000);
+                await change(0, `${mode} without hub ${round}`);
+                const blind = await until(() => near.seen.has(`${mode} without hub ${round}`), 15000);
+                say(`${mode}: without the hub the timer brings the change (${round})`, blind !== null, {milliseconds: blind, open: near.meter.open});
+                hub('START');
+                const opened = near.meter.opened;
+                const connected = await until(() => near.meter.opened > opened && far.meter.open === 1, 70000);
+                await wait(300);
+                const hints = near.meter.hints;
+                const label = `${mode} hub again ${round}`;
+                await change(0, label);
+                const again = await until(() => near.seen.has(label), 15000);
+                const {at, timer} = near.seen.get(label) ?? {};
+                await wait(300);
+                say(`${mode}: with the hub back the change arrives by a hint, before the timer (${round})`,
+                    again !== null && near.meter.hints > hints && at < timer && near.meter.open === 1,
+                    {connectedafter: connected, milliseconds: again, byhint: near.meter.hints > hints, beforetimer: at < timer, open: near.meter.open});
+            }
+            const {revision} = await near.call('mod_vimipad_get_workspace', {cmid: fixture.cmid, groupid: fixture.groupids[0]});
+            say(`${mode}: after three breakdowns nothing is missing, nothing was applied twice, and there was one connection at a time`,
+                near.poll.getRevision() === revision && new Set(near.applied).size === near.applied.length
+                && near.applied.every((value, i) => i === 0 || value > near.applied[i - 1]) && near.meter.most === 1,
+                {client: near.poll.getRevision(), server: revision, applied: near.applied.length, mostopen: near.meter.most,
+                    renewed: near.meter.renewed, order: near.trace.slice(-9).map(({what, revision: to}) => to ? `${what} ${to}` : what)});
             people.forEach(person => person.stop());
 
             const last = await crowd(mode);
@@ -577,6 +682,29 @@ const faults = async() => {
                 {client: last[0].poll.getRevision(), server: server.revision});
             last.forEach(person => person.stop());
         }
+
+        const [own, stranger] = await crowd('B');
+        moodle('leave', fixture.usernames[2]);
+        await until(() => own.meter.open === 0, 15000);
+        const renewed = own.meter.renewed;
+        const hints = own.meter.hints;
+        await change(0, 'B after leaving');
+        await wait(8000);
+        say('B: whoever leaves the group loses the connection and gets no new token', own.meter.open === 0 && own.meter.hints === hints
+            && own.meter.renewed === renewed && !own.seen.has('B after leaving') && stranger.meter.open === 1,
+        {open: own.meter.open, hints: own.meter.hints - hints, asked: own.meter.renewed - renewed, others: stranger.meter.open});
+
+        hub('STOP');
+        await until(() => stranger.meter.open === 0, 10000);
+        moodle('push', 'off');
+        hub('START');
+        await wait(12000);
+        const asked = stranger.meter.renewed;
+        await change(1, 'B switched off');
+        const plain = await until(() => stranger.seen.has('B switched off'), 15000);
+        say('B: push switched off during a breakdown: one question, then polling alone', plain !== null && stranger.meter.open === 0 && asked === 1
+            && stranger.meter.renewed === asked, {milliseconds: plain, open: stranger.meter.open, asked});
+        [own, stranger].forEach(person => person.stop());
     } finally {
         moodle('push', 'restore');
         forget();
@@ -606,6 +734,8 @@ const report = () => {
             ['in a browser, p50 ms', entry => entry.browser.p50], ['in a browser, p95 ms', entry => entry.browser.p95],
             ['shown before the next timer, %', entry => entry.beforetimer === null ? null : entry.beforetimer * 100],
             ['confirmed changes per second', entry => entry.persecond, 2], ['write, p95 ms', entry => entry.write?.p95],
+            ['poll, p95 ms', entry => entry.poll?.p95], ['poll of the writers after a conflict, p95 ms', entry => entry.writerpoll?.p95],
+            [`writing within ${BUDGET} ms`, null], [`polling within ${BUDGET} ms`, null],
             ['requests per person and minute', entry => entry.perminute, 1], ['the same of a browser', entry => entry.browserperminute, 1],
             ['conflicts, each tried again', entry => entry.conflicts], ['errors', entry => entry.k6errors + entry.clienterrors],
             ['connections open / lost', null], ['hints', entry => entry.hints], ['kB to all clients', entry => entry.clientbytes / 1024],
@@ -624,6 +754,11 @@ const report = () => {
                 const sum = field => group.reduce((total, entry) => total + entry[field], 0);
                 if (read) {
                     return median(group.map(read), digits);
+                }
+                if (name.includes(' within ')) {
+                    const which = name.startsWith('writing') ? 'write' : 'poll';
+                    const known = group.filter(entry => entry[which]);
+                    return known.length ? `${known.filter(entry => entry[which].p95 < BUDGET).length} of ${known.length}` : 'n/a';
                 }
                 if (name.startsWith('connections')) {
                     return `${sum('connected')} / ${sum('disconnected')}`;

@@ -89,6 +89,28 @@ export function around(boxes: ContainerBox[]): ContainerBox {
     };
 }
 
+/**
+ * The four corners of a box.
+ *
+ * @param b The box.
+ * @returns The corners.
+ */
+export function corners(b: ContainerBox): Point[] {
+    return [{x: b.x, y: b.y}, {x: b.x + b.w, y: b.y}, {x: b.x, y: b.y + b.h}, {x: b.x + b.w, y: b.y + b.h}];
+}
+
+/**
+ * Whether a point is in the ellipse that fills a box.
+ *
+ * @param p The point.
+ * @param box The box.
+ * @param limit How much of the ellipse counts, 1 for all of it.
+ * @returns True if it is.
+ */
+export function inEllipse(p: Point, box: ContainerBox, limit: number): boolean {
+    return Math.hypot((p.x - box.x - box.w / 2) / (box.w / 2), (p.y - box.y - box.h / 2) / (box.h / 2)) <= limit;
+}
+
 /** Where an item may go. */
 export interface Search {
     /** What it must not touch. */
@@ -115,11 +137,19 @@ export interface Search {
  */
 export function nearestFree(item: Item, search: Search): Point | null {
     const {obstacles, within} = search;
+    // What was in the way last time mostly is again: the next place to try is close to the last one.
+    let last = 0;
     const free = (x: number, y: number, gap: number): boolean => {
         const box = boxOf({...item, x, y});
-        return (!within || contains(within, box))
-            && !obstacles.some(other => overlap(box, other, gap))
-            && (search.allowed?.({x, y}) ?? true);
+        if (within && !contains(within, box) || last < obstacles.length && overlap(box, obstacles[last], gap)) {
+            return false;
+        }
+        const hit = obstacles.findIndex(other => overlap(box, other, gap));
+        if (hit >= 0) {
+            last = hit;
+            return false;
+        }
+        return search.allowed?.({x, y}) ?? true;
     };
     // What stands well stays.
     if (free(item.x, item.y, NEAR)) {

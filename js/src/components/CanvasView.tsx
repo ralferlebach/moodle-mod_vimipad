@@ -43,7 +43,7 @@ import {Attribution} from '../canvas/attribution';
 import {CanvasAttribution} from './CanvasAttribution';
 import {labelBox, shapeElement} from '../canvas/shapes';
 import {useFullview} from '../hooks/use_fullview';
-import {useViewport} from '../hooks/use_viewport';
+import {CanvasHandle, useViewport} from '../hooks/use_viewport';
 import {parseNodeStyle} from '../canvas/node_style';
 import {BoxCorner, boxFromDrag, ContainerBox, isDrawable, moveBox, parseGeometry, resizeBoxCorner, serializeGeometry} from '../canvas/container_geometry';
 import {isLocked, readGroupLocks, writeGroupLocks, LockGroup, isGroupLocked} from '../canvas/element_lock';
@@ -84,6 +84,8 @@ interface Props {
     scene?: Bounds | null;
     /** Who has touched what with the step that is shown, in a player. */
     attribution?: Attribution | null;
+    /** Is given what others may ask of the canvas as long as there is one. */
+    handle?: React.MutableRefObject<CanvasHandle | null>;
     disabled: boolean;
     /** An edit is on its way to the server. The canvas is disabled, but this is no map to be read only. */
     busy?: boolean;
@@ -350,7 +352,15 @@ export function CanvasView(props: Props): React.ReactElement {
         follow: disabled && !props.busy ? (scene ? `${scene.x} ${scene.y} ${scene.w} ${scene.h}` : shown) : undefined,
         onInterrupt: () => abortRef.current(),
     });
-    const {view, toWorld: toSvgPoint, dragTo, dragEnd} = viewport;
+    const {view, toWorld: toSvgPoint, dragTo, dragEnd, visible, reveal} = viewport;
+    const {handle} = props;
+    useEffect(() => {
+        if (!handle) {
+            return undefined;
+        }
+        handle.current = {visible, reveal};
+        return () => { handle.current = null; };
+    }, [handle, visible, reveal]);
 
     // Container drawing (isolated from the node/connect pointer state machine:
     // a dedicated overlay captures these events only while the tool is active).

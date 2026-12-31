@@ -361,6 +361,40 @@ describe('what a map can have besides', () => {
         expect(rising(['a', 'b', 'c', 'd'].map(id => y(seen, id)))).toBe(true);
     });
 
+    test('steps that lead to several others change sides if that saves crossings', async () => {
+        // Drawn so that the two reasons of each step lie on the wrong side.
+        const map = sketch('flow', [
+            ['a', 'Left', 0, 0], ['b', 'Right', 200, 0], ['c', 'Follows on the right', 0, 120], ['d', 'Follows on the left', 200, 120],
+            ['e', 'End', 100, 240],
+        ], [['a', 'd'], ['b', 'c'], ['c', 'e'], ['d', 'e']]);
+        const {seen, result, map: tidy} = await tidied(map, 'rebuild');
+        expect(result.conflict).toBeNull();
+        // Below left what follows on the left.
+        expect(Math.sign(x(seen, 'a') - x(seen, 'b'))).toBe(Math.sign(x(seen, 'd') - x(seen, 'c')));
+        expect(faults(seen, tidy)).toEqual([]);
+    });
+
+    test('on a line, what a relation leads to comes later, wherever it has been', async () => {
+        const map = sketch('timeline', [['a', 'First', 500, 0], ['b', 'Second', 250, 0], ['c', 'Third', 0, 0]], [['a', 'b'], ['b', 'c']]);
+        const {seen, result} = await tidied(map, 'rebuild');
+        expect(result.conflict).toBeNull();
+        expect(rising(['a', 'b', 'c'].map(id => x(seen, id)))).toBe(true);
+        // A gentle hand does not know better than the person who has drawn it.
+        expect((await tidied(map, 'gentle')).result.changed).toBe(false);
+    });
+
+    test.each([
+        ['with branches', 9, [[0, 1], [0, 2], [0, 3], [2, 4], [1, 5], [0, 6], [0, 7], [6, 8]]],
+        ['like a ladder', 10, [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [1, 6], [6, 7], [2, 7], [7, 8], [3, 8], [8, 9], [4, 9]]],
+    ])('a net %s is untangled', async (_what, count, ends) => {
+        const map = sketch('conceptmap', Array.from({length: count}, (_, i) => [`n${i}`, `Node ${i}`, i * 5, i * 3, 80, 40]),
+            ends.map(([a, b]) => [`n${a}`, `n${b}`]));
+        const {seen, result, map: tidy} = await tidied(map, 'rebuild');
+        expect(result.conflict).toBeNull();
+        expect(crossings(seen)).toBe(0);
+        expect(faults(seen, tidy)).toEqual([]);
+    });
+
     test('a gentle hand moves only what is in the way', async () => {
         const map = sketch('conceptmap', [
             ['far', 'Far away', -900, 700], ['a', 'Stays', 0, 0], ['b', 'Has to move', 20, 10], ['near', 'Close, but not too close', 0, 60],

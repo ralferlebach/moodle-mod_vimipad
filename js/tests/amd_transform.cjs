@@ -34,6 +34,8 @@ module.exports = {
         });
         // The helpers esbuild writes for the module format are no code of ours and
         // are not in the coverage figures.
-        return {code: code.replace(/^(?=var __\w+ = )/gm, '/* istanbul ignore next */ '), map};
+        // Jest takes the map as an object only. With a text it says nothing, and the figures name the lines of the
+        // translation instead of ours.
+        return {code: code.replace(/^(?=var __\w+ = )/gm, '/* istanbul ignore next */ '), map: JSON.parse(map)};
     },
 };

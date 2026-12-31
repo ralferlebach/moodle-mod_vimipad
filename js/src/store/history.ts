@@ -28,12 +28,16 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
+import {LayoutPatch} from '../canvas/layout_codec';
+
 /** A single operation to send to the server during undo or redo. */
 export interface OpSpec {
     /** The operation type, e.g. 'node_delete'. */
     type: string;
     /** The operation payload. */
     payload: Record<string, unknown>;
+    /** Places and sizes that change together with it. */
+    layout?: LayoutPatch;
 }
 
 /** One undoable change: the operations to run on undo and on redo. */

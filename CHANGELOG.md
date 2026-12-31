@@ -8,6 +8,38 @@
 
 
 
+## 1.2.0-dev, build 2026123100
+
+A state for development, not for real use. Update all four plugins together.
+
+### Changed
+- A new concept gets a free place in what is seen of the map, and a copy one beside its original. Labels, relations and their texts count as
+  well. Nothing else moves for it. A new concept belongs to no container; a copy stays in those of its original as long as there is
+  room. If there is none in the picture, the concept goes to the nearest free place outside, and the picture follows. A tree and a fishbone go on
+  arranging themselves until somebody places something by hand. (#60)
+- A new concept and its place are stored together, both or neither. Two people who add something at the same moment do not get
+  the same place: the later one is told that the map has changed. (#60)
+- After the push service was away, the editor connects to it again without the page being loaded. The attempts come after 2 seconds, then at growing
+  and random distances up to a minute. Meanwhile the editor polls as before, and once connected it asks for what it has missed. (#61)
+
+### Fixed
+- Whoever may no longer open a map, or has logged out, kept the connection to the push service until its token expired, up to an hour. Now
+  it ends with the first refusal by Moodle, and there is a new one only if Moodle gives out a new token. (#61)
+- The connection to the push service also ended after an hour, when its token expired. It is renewed now. (#61)
+- After a short press on a concept it could remain "being edited" for everybody else until the page was left, if the request to give it
+  back overtook the one to take it. (#60)
+
+### For developers
+- `mod_vimipad_apply_operation` takes `layoutjson`: places and sizes that are stored together with the operation.
+- New web service `mod_vimipad_get_push_subscription`, which gives a new token to whoever may read the map.
+
+### Build and tests
+- The coverage of the AMD modules named lines of the translated code instead of ours, and a click on "Show" or "Play" without a viewer had no
+  test. Both are put right; the limits are what they were. (#42)
+- The tests of the canvas also cover another size of the window, portrait, and labels that are wider than their nodes. (#51)
+- `tests/load/push.mjs` checks the limit of 1500 ms for writing and polling, shows the times for polling, and takes two pages and
+  the clients through several breakdowns of the hub. (#58, #61)
+
 ## 1.2.0-dev, build 2026123002
 
 A state for development, not for real use. Update all four plugins together.

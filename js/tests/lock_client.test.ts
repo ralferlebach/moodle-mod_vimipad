@@ -87,3 +87,32 @@ describe('LockClient', () => {
         expect(client.holds('node', 'n1')).toBe(false);
     });
 });
+
+test('a short press: the lease is given back only after it has been given', async () => {
+    const order: string[] = [];
+    const answers: (() => void)[] = [];
+    const client = new LockClient({cmid: 1, workspaceid: 2, transport: (method, args) => {
+        order.push(`${method.replace('mod_vimipad_', '')} ${args.targetstableid}`);
+        return new Promise(resolve => { answers.push(() => resolve({acquired: true, userid: 1, timeexpires: 9})); });
+    }});
+    const taken = client.acquire('node', 'a');
+    const given = client.release('node', 'a');
+    const other = client.release('node', 'b');
+    // Two requests can arrive in any order. A lease that is asked for last would stay, and be renewed for ever.
+    expect(order).toEqual(['acquire_lock a', 'release_lock b']);
+    const again = client.acquire('node', 'a');
+    answers[0]();
+    await taken;
+    await Promise.resolve();
+    expect(order).toEqual(['acquire_lock a', 'release_lock b', 'release_lock a']);
+    expect(client.holdsAny()).toBe(false);
+    answers[2]();
+    await given;
+    await Promise.resolve();
+    expect(order).toHaveLength(4);
+    answers[3]();
+    expect(await again).toBe(true);
+    expect(client.holds('node', 'a')).toBe(true);
+    answers[1]();
+    await other;
+});

@@ -31,6 +31,7 @@ import {FilmFrame, RecordedStep} from '../graph/film';
 import {AdaptiveConfig} from '../collab/adaptive';
 import {PollClient} from '../collab/poll_client';
 import {LockClient} from '../collab/lock_client';
+import {PushConfig} from '../collab/push_client';
 
 export interface ApplyResult {
     revision: number;
@@ -315,15 +316,17 @@ export class ApiClient {
      * @param operationtype The operation type.
      * @param payload The operation payload.
      * @param origin Whether it takes back or repeats an earlier change.
+     * @param layout Places and sizes that change with it, as JSON. Both are stored or neither.
      */
     async applyOperation(
         workspaceid: number,
         baserevision: number,
         operationtype: string,
         payload: Record<string, unknown>,
-        origin: ChangeOrigin = 'edit'
+        origin: ChangeOrigin = 'edit',
+        layout = ''
     ): Promise<ApplyResult> {
-        const result = await this.transport('mod_vimipad_apply_operation', {
+        const apply = (more: Record<string, unknown> = {}): Promise<unknown> => this.transport('mod_vimipad_apply_operation', {
             cmid: this.cmid,
             workspaceid,
             baserevision,
@@ -331,8 +334,9 @@ export class ApiClient {
             payloadjson: JSON.stringify(payload),
             enforcelocks: this.enforceLocks,
             origin,
+            ...more,
         });
-        return result as ApplyResult;
+        return await (layout === '' ? apply() : this.savingLayout(() => apply({layoutjson: layout}))) as ApplyResult;
     }
 
     /**
@@ -349,21 +353,15 @@ export class ApiClient {
         mode: 'replace' | 'merge' = 'replace',
         origin: ChangeOrigin = 'edit'
     ): Promise<void> {
-        this.layoutSaves.running++;
-        this.layoutSaves.started++;
-        try {
-            await this.transport('mod_vimipad_save_layout', {
-                cmid: this.cmid,
-                workspaceid,
-                layoutjson,
-                viewportjson,
-                mode,
-                enforcelocks: this.enforceLocks,
-                origin,
-            });
-        } finally {
-            this.layoutSaves.running--;
-        }
+        await this.savingLayout(() => this.transport('mod_vimipad_save_layout', {
+            cmid: this.cmid,
+            workspaceid,
+            layoutjson,
+            viewportjson,
+            mode,
+            enforcelocks: this.enforceLocks,
+            origin,
+        }));
     }
 
     /**
@@ -385,19 +383,24 @@ export class ApiClient {
         containers: {stableid: string; geometryjson: string}[],
         origin: ChangeOrigin = 'edit'
     ): Promise<{revision: number}> {
+        return await this.savingLayout(() => this.transport('mod_vimipad_apply_arrangement', {
+            cmid: this.cmid,
+            workspaceid,
+            baserevision,
+            baselayoutjson,
+            layoutjson,
+            containers,
+            enforcelocks: this.enforceLocks,
+            origin,
+        })) as {revision: number};
+    }
+
+    /** Send a request that carries a layout of our own, see layoutMark(). */
+    private async savingLayout(send: () => Promise<unknown>): Promise<unknown> {
         this.layoutSaves.running++;
         this.layoutSaves.started++;
         try {
-            return await this.transport('mod_vimipad_apply_arrangement', {
-                cmid: this.cmid,
-                workspaceid,
-                baserevision,
-                baselayoutjson,
-                layoutjson,
-                containers,
-                enforcelocks: this.enforceLocks,
-                origin,
-            }) as {revision: number};
+            return await send();
         } finally {
             this.layoutSaves.running--;
         }
@@ -540,6 +543,16 @@ export class ApiClient {
             layoutMark: () => this.layoutMark(),
             ...handlers,
         });
+    }
+
+    /**
+     * Ask for a new token to subscribe to the hints about a map.
+     *
+     * @param workspaceid The workspace id.
+     * @returns The hub, the topic and the token.
+     */
+    async renewPush(workspaceid: number): Promise<PushConfig> {
+        return await this.transport('mod_vimipad_get_push_subscription', {cmid: this.cmid, workspaceid}) as PushConfig;
     }
 
     /**

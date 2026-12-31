@@ -58,6 +58,13 @@ class apply_operation extends external_api {
                 VALUE_DEFAULT,
                 'edit'
             ),
+            'layoutjson' => new external_value(
+                PARAM_RAW,
+                'Places and sizes that change with the operation, as in the merge mode of save_layout. '
+                    . 'Both are stored or neither.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -71,6 +78,7 @@ class apply_operation extends external_api {
      * @param string $payloadjson JSON-encoded payload.
      * @param bool $enforcelocks Whether the caller opts into lock enforcement against itself.
      * @param string $origin edit, undo or redo.
+     * @param string $layoutjson Places and sizes that change with it, or ''.
      * @return array{revision: int, stableid: string}
      */
     public static function execute(
@@ -80,7 +88,8 @@ class apply_operation extends external_api {
         string $operationtype,
         string $payloadjson,
         bool $enforcelocks = false,
-        string $origin = 'edit'
+        string $origin = 'edit',
+        string $layoutjson = ''
     ): array {
         global $USER;
 
@@ -92,6 +101,7 @@ class apply_operation extends external_api {
             'payloadjson' => $payloadjson,
             'enforcelocks' => $enforcelocks,
             'origin' => $origin,
+            'layoutjson' => $layoutjson,
         ]);
         helper::require_client_origin($params['origin']);
 
@@ -130,7 +140,9 @@ class apply_operation extends external_api {
             $params['operationtype'],
             $payload,
             (int) $USER->id,
-            $params['origin']
+            $params['origin'],
+            $params['layoutjson'],
+            (string) $instance->defaultprofile
         );
 
         // Log editing activity for course reports (one event per operation).

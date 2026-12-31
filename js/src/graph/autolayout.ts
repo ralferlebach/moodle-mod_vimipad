@@ -42,6 +42,16 @@ const TREE_COLUMN_GAP = 150;
 const TREE_TOP = 70;
 
 /**
+ * Whether a form arranges the nodes that nobody has placed by their relations.
+ *
+ * @param profile The diagram profile.
+ * @returns True for a tree and a fishbone.
+ */
+export function arrangesItself(profile: string): boolean {
+    return profile === 'tree' || profile === 'fishbone';
+}
+
+/**
  * Compute positions for all nodes, honouring any stored positions.
  *
  * For the tree profile a tidy top-down hierarchical layout is used (parents
@@ -60,7 +70,7 @@ export function computeLayout(
     relations: VimiRelation[] = [],
     profile: string = ''
 ): LayoutMap {
-    if (profile === 'tree' || profile === 'fishbone') {
+    if (arrangesItself(profile)) {
         const auto = profile === 'fishbone'
             ? fishboneLayout(nodes, relations, stored)
             : treeLayout(nodes, relations);

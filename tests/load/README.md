@@ -109,18 +109,22 @@ cd tests/playwright && npm ci && npm run install-browsers
 cd ../load
 export HUB_STOP='systemctl stop mercure' HUB_START='systemctl start mercure'   # or whatever stops and starts yours
 export PROCESSES='{"moodle":"php-fpm","database":"postgres","hub":"mercure run"}'  # what belongs to which server
-node push.mjs faults /tmp/push               # what happens when something goes wrong, 3 minutes
+node push.mjs faults /tmp/push               # what happens when something goes wrong, 8 minutes
 node push.mjs run /tmp/push                  # 81 runs, an hour and a half
 node push.mjs report /tmp/push > /tmp/push/report.md
 ```
 
-`--sizes=4,16,40 --patterns=idle,steady,together --repeat=3 --seconds=30` is the default of `run`. In each repetition another
+`--sizes=4,16,40 --patterns=idle,steady,together --modes=A,B,C --repeat=3 --seconds=30` is the default of `run`. In each repetition another
 mode begins. Every run has a course of its own with the same content, eight seconds to warm up, and changes at fixed moments. Fixed
 beforehand: everybody has to have the last change within 25 seconds. In `idle` nobody writes, in `steady` one person of each group
 writes every two seconds, in `together` all of them write on the same map at the same moment, every five seconds.
 
 A run counts only if nothing is missing on any client, nothing of another group has arrived, the log and the map of
 the server fit together, and, for B and C, everybody was connected and hints came in.
+
+Apart from that, 95 of 100 requests for writing and for polling have to be answered within 1500 ms, the limit of
+`vimipad-collaboration.k6.js` (`MAXMS` changes it). A run beyond it is reported with its figures and as `OVER THE LIMIT`, and the script ends
+with an error.
 
 ### Taking it down
 
@@ -167,7 +171,12 @@ seconds disturbs them, and the server has room to spare. It is no means to relie
 stays open, a client remains out of date until the next one comes. In the test that was more than 60 seconds. A timer with
 a long interval as a safety net could have both, which would be a change of its own.
 
-**Known limit of B:** after the first failure of the connection the editor gives push up until the page is loaded again. Polling goes on.
+**The limit of 1500 ms** (95 of 100 requests, 2026-12-31, 20 runs): with up to 16 people writing took 67 to 756 ms and polling 76 to 825 ms. With
+40 people who take turns it was at most 1106 and 1114 ms. With 40 who write at the same moment A stayed within the limit with 1088 to 1276 ms, and
+B went beyond it in every run, with 1664 to 1952 ms for writing and 1712 to 1960 ms for polling.
+
+**A breakdown of the hub:** the editor connects again by itself, see `push_client.ts`. In `faults` two pages in browsers and the clients went through
+several breakdowns. After each of them the next change came by a hint again, with one connection each and nothing missing or applied twice.
 
 ## Figures for grading a large cohort (2026-12-29, #48)
 

@@ -40,9 +40,16 @@ A change, from the browser to the others
 4. The others ask for news every few seconds, or are told by the push service that there are some. They get
    the logged operation. The history of a map is replayed from the same log.
 
+If the push service is away, the editor polls and tries to connect again at growing distances. For each attempt it asks
+`get_push_subscription` for a new token, which only somebody gets who may read the map at that moment.
+
 Positions, sizes and routes of lines are not revisions. They are saved apart, with a history of their own. A row of it
 says which revision it belongs to and how it came about: edited, undone, redone, imported or tidied up. What
 belongs together has the same `batch` in both logs.
+
+A new node is stored together with its place: `apply_operation` takes a change of the layout along, in the same transaction and
+as one step. So nobody gets to see a node without its place, or gives the same place away. Where that is, is worked out in
+the browser (`js/src/graph/insertion.ts`).
 
 Tidying up is worked out in the browser and stored by `apply_arrangement` in one transaction, containers included. The
 server refuses it if the map has changed since, or if somebody holds one of the elements. See [design/tidying-up.md](design/tidying-up.md).

@@ -436,7 +436,7 @@ foreach (json_decode(file_get_contents($referencedir . '/maps.json'), true) as $
 
 // Fresh activities for the stories about the canvas, tidying up, states and the player.
 $freshpaths = [];
-foreach (['canvas', 'touch', 'tidy', 'conflict', 'states', 'player'] as $name) {
+foreach (['canvas', 'insertion', 'touch', 'tidy', 'conflict', 'states', 'player'] as $name) {
     $freshinfo = clone $moduleinfo;
     $freshinfo->name = 'Story ' . $name;
     $freshinfo->grade = 100;

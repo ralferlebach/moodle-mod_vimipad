@@ -241,7 +241,10 @@ export function createValueTransport(
                 const action = operationToAction(op);
                 if (action) {
                     state = reduce(state, action);
-                    state = {...state, revision: state.revision + 1};
+                    state = {
+                        ...state, revision: state.revision + 1,
+                        layoutjson: args.layoutjson ? mergeLayout(state.layoutjson, String(args.layoutjson)) : state.layoutjson,
+                    };
                     emit();
                 }
                 const payloadid = payloadStableId(op.payloadjson);
@@ -343,8 +346,18 @@ export function withMintedStableId(operationtype: string, payloadjson: string): 
     if (typeof payload.stableid === 'string' && payload.stableid !== '') {
         return payloadjson;
     }
-    payload.stableid = prefix + '_' + randomHex(12);
+    payload.stableid = newStableId(prefix);
     return JSON.stringify(payload);
+}
+
+/**
+ * A stable id that nothing else has, as the server would make it.
+ *
+ * @param prefix The kind of element: node, rel or cont.
+ * @returns The id.
+ */
+export function newStableId(prefix: string): string {
+    return prefix + '_' + randomHex(12);
 }
 
 /**

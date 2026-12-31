@@ -27,7 +27,8 @@
 
 import React, {useCallback, useEffect, useMemo, useReducer, useRef, useState} from 'react';
 import {ApiClient, ChangeOrigin} from '../api/service';
-import {CANVAS_HEIGHT, CANVAS_WIDTH, computeLayout, withinReach} from '../graph/autolayout';
+import {arrangesItself, CANVAS_HEIGHT, CANVAS_WIDTH, computeLayout} from '../graph/autolayout';
+import {freePlace, standsFree} from '../graph/insertion';
 import {centerInBox, parseGeometry, serializeGeometry} from '../canvas/container_geometry';
 import {tidyMap} from '../graph/tidy/tidy';
 import {downloadCanvasPdf, downloadCanvasPng, downloadCanvasSvg, extractMapData} from '../canvas/svg_export';
@@ -40,14 +41,16 @@ import {FA, Icon} from '../canvas/icons';
 import {LayoutMap, Point, PolledOperation, RouteMap, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
 import {decodeLayout, encodeLayout, encodePatch, LayoutPatch, patchLayout} from '../canvas/layout_codec';
 import {Bounds, drawnBounds} from '../canvas/content_bounds';
-import {placeMap} from '../canvas/map_geometry';
+import {ownSize, placeMap} from '../canvas/map_geometry';
 import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
 import {useKeepFocus} from '../hooks/use_keep_focus';
+import {CanvasHandle} from '../hooks/use_viewport';
 import {useConstraintHints} from '../hooks/use_constraint_hints';
 import {ConstraintBanner} from './ConstraintBanner';
 import {LockKind} from './LockPanel';
 import {operationToAction} from '../collab/apply_remote';
+import {newStableId} from '../value_transport';
 
 /**
  * Operation that recreates a node (used to undo a deletion / redo a creation).
@@ -175,6 +178,7 @@ export function EditorApp(props: Props): React.ReactElement {
     // Undo/redo. In a server-authoritative editor an undo is the inverse
     // operation sent to the server, not a local rollback (see store/history).
     const rootRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<CanvasHandle | null>(null);
     // Absolute export endpoint URL. A relative "export.php" can resolve wrongly
     // depending on the Moodle base URL / subdirectory, so anchor it at wwwroot.
     const exportBase = useMemo(() => {
@@ -371,14 +375,15 @@ export function EditorApp(props: Props): React.ReactElement {
     const runOperation = useCallback(async (
         type: string,
         payload: Record<string, unknown>,
-        optimistic: () => void
+        optimistic: () => void,
+        layout?: LayoutPatch
     ): Promise<{revision: number; stableid: string} | null> => {
         setBusy(true);
         try {
             // The ref holds the latest acknowledged revision, the closure only that of the
             // last render: the second of two quick edits would be refused as outdated.
             const res = await api.applyOperation(
-                stateRef.current.workspaceid, revisionRef.current, type, payload);
+                stateRef.current.workspaceid, revisionRef.current, type, payload, 'edit', layout && encodePatch(layout));
             optimistic();
             dispatch({kind: 'setRevision', revision: res.revision});
             revisionRef.current = res.revision;
@@ -437,9 +442,13 @@ export function EditorApp(props: Props): React.ReactElement {
                     continue;
                 }
                 const res = await api.applyOperation(
-                    stateRef.current.workspaceid, revision, spec.type, spec.payload, origin
+                    stateRef.current.workspaceid, revision, spec.type, spec.payload, origin,
+                    spec.layout && encodePatch(spec.layout)
                 );
                 revision = res.revision;
+                if (spec.layout) {
+                    patchHere(spec.layout);
+                }
                 const action = operationToAction({
                     operationtype: spec.type,
                     payloadjson: JSON.stringify(spec.payload),
@@ -570,23 +579,6 @@ export function EditorApp(props: Props): React.ReactElement {
     // A relation as a sentence: subject, relation, object.
     const inWords = useCallback((rel: {sourceid: string; targetid: string; label: string}): string[] =>
         [labelFor(stateRef.current, rel.sourceid), rel.label, labelFor(stateRef.current, rel.targetid)], []);
-
-    const addNode = useCallback(async () => {
-        const label = nodeLabel.trim();
-        if (!label) {
-            return;
-        }
-        const res = await runOperation('node_create', {type: 'concept', label}, () => undefined);
-        if (res) {
-            dispatch({kind: 'addNode', node: {stableid: res.stableid, type: 'concept', label}});
-            pushHistory({
-                undo: [{type: 'node_delete', payload: {stableid: res.stableid}}],
-                redo: [{type: 'node_create', payload: {stableid: res.stableid, type: 'concept', label}}],
-            });
-            setNodeLabel('');
-            tell('added', label);
-        }
-    }, [runOperation, nodeLabel, pushHistory, tell]);
 
     const addRelation = useCallback(async () => {
         if (!relSource || !relTarget || relSource === relTarget) {
@@ -890,11 +882,15 @@ export function EditorApp(props: Props): React.ReactElement {
      *
      * Where a node is shown that nobody has placed follows from the others, so placing one can move it.
      * Such a node gets the place where it is, in the same step.
+     *
+     * @param patch What changes.
+     * @param added A node that is new.
+     * @returns The change with the places of the others that would move otherwise.
      */
-    const inPlace = useCallback((patch: LayoutPatch): LayoutPatch => {
+    const inPlace = useCallback((patch: LayoutPatch, added?: VimiNode): LayoutPatch => {
         const {nodes, relations, profile} = stateRef.current;
         const next = patchLayout({positions: stored, sizes, routes}, encodePatch(patch)).positions;
-        const then = computeLayout(nodes, next, relations, profile);
+        const then = computeLayout(added ? [...nodes, added] : nodes, next, relations, profile);
         const moved = nodes.map(node => node.stableid).filter(id => !(id in next) && layout[id]
             && (then[id].x !== layout[id].x || then[id].y !== layout[id].y));
         return {...patch, positions: {...Object.fromEntries(moved.map(id => [id, layout[id]])), ...patch.positions}};
@@ -983,6 +979,55 @@ export function EditorApp(props: Props): React.ReactElement {
         void changeLayout({sizes: {[stableid]: size}}, {sizes: {[stableid]: sizes[stableid] ?? null}});
     }, [changeLayout, sizes]);
 
+    /**
+     * Put a new node on the map: at a free place, without moving anything else for it. The node and its
+     * place are stored together, so that nobody ever sees it without one or builds on it meanwhile.
+     */
+    const insertNode = useCallback(async (parts: Omit<VimiNode, 'stableid'>, original?: string): Promise<boolean> => {
+        const node: VimiNode = {stableid: newStableId('node'), ...parts};
+        const {nodes, relations, containers, profile, formconfig} = stateRef.current;
+        const own = original === undefined ? undefined : sizes[original];
+        const size = own ?? ownSize(node.label);
+        const map = {nodes, relations, containers, profile, formconfig, positions: layout, sizes, routes};
+        let place: Point | null = null;
+        let patch: LayoutPatch | undefined;
+        // A form that arranges itself goes on doing so until somebody places something by hand.
+        if (original === undefined && arrangesItself(profile) && !nodes.some(({stableid}) => stored[stableid])) {
+            const all = [...nodes, node];
+            const positions = computeLayout(all, stored, relations, profile);
+            place = standsFree({...map, nodes: all, positions}, node.stableid) ? positions[node.stableid] : null;
+        }
+        if (!place) {
+            place = freePlace({map, size, original, view: canvasRef.current?.visible() ?? null});
+            patch = inPlace({positions: {[node.stableid]: place}, ...(own && {sizes: {[node.stableid]: own}})}, node);
+        }
+        const create = nodeCreateSpec(node);
+        if (!await runOperation(create.type, create.payload, () => undefined, patch)) {
+            return false;
+        }
+        dispatch({kind: 'addNode', node});
+        if (patch) {
+            patchHere(patch);
+        }
+        pushHistory({
+            undo: [{
+                type: 'node_delete', payload: {stableid: node.stableid},
+                ...(patch && {layout: {positions: {[node.stableid]: null}, sizes: {[node.stableid]: null}}}),
+            }],
+            redo: [{...create, ...(patch && {layout: patch})}],
+        });
+        canvasRef.current?.reveal({x: place.x - size.w / 2, y: place.y - size.h / 2, ...size});
+        return true;
+    }, [runOperation, layout, stored, sizes, routes, patchHere, inPlace, pushHistory]);
+
+    const addNode = useCallback(async () => {
+        const label = nodeLabel.trim();
+        if (label && await insertNode({type: 'concept', label})) {
+            setNodeLabel('');
+            tell('added', label);
+        }
+    }, [insertNode, nodeLabel, tell]);
+
     const duplicateNode = useCallback(async (stableid: string) => {
         const src = state.nodes.find(n => n.stableid === stableid);
         if (!src) {
@@ -994,34 +1039,8 @@ export function EditorApp(props: Props): React.ReactElement {
         const metadatajson = mayLock || !src.metadatajson
             ? src.metadatajson ?? ''
             : writeGroupLocks(src.metadatajson, {move: false, color: false, text: false});
-        const res = await runOperation('node_create',
-            {type: src.type, label: src.label, metadatajson},
-            () => undefined);
-        if (!res) {
-            return;
-        }
-        const copy = {stableid: res.stableid, type: src.type, label: src.label, metadatajson};
-        dispatch({kind: 'addNode', node: copy});
-        // Offset the copy so it does not sit exactly on the original.
-        const base = layout[stableid] ?? {x: CANVAS_WIDTH / 2, y: CANVAS_HEIGHT / 2};
-        const pos = withinReach({x: base.x + 40, y: base.y + 40});
-        const srcSize = sizes[stableid];
-        const next = inPlace({positions: {[res.stableid]: pos}, ...(srcSize && {sizes: {[res.stableid]: srcSize}})});
-        patchHere(next);
-        pushHistory({
-            undo: [
-                {type: 'node_delete', payload: {stableid: res.stableid}},
-                {type: '__layout', payload: {positions: {[res.stableid]: null}, sizes: {[res.stableid]: null}}},
-            ],
-            redo: [nodeCreateSpec(copy), {type: '__layout', payload: {...next}}],
-        });
-        try {
-            await api.saveLayout(state.workspaceid, encodePatch(next), '', 'merge');
-        } catch (e) {
-            setError((e as Error).message);
-        }
-    }, [runOperation, state.nodes, state.workspaceid, state.canmanage, state.lockmodeforlearners, api, layout,
-        sizes, patchHere, inPlace, pushHistory]);
+        await insertNode({type: src.type, label: src.label, metadatajson}, stableid);
+    }, [insertNode, state.nodes, state.canmanage, state.lockmodeforlearners]);
 
     // Later on the map stays where it is while it is loaded again: whoever has moved the picture or
     // selected something would otherwise lose it.
@@ -1126,6 +1145,7 @@ export function EditorApp(props: Props): React.ReactElement {
             {view === 'tools' ? null : view === 'canvas' ? (
                 <>
                     <CanvasView
+                        handle={canvasRef}
                         state={state}
                         layout={layout}
                         profile={state.profile}

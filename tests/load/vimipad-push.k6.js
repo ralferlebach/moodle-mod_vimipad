@@ -17,7 +17,10 @@ const together = __ENV.PATTERN === 'together';
 const duration = Number(__ENV.DURATION || '30');
 const every = Number(__ENV.EVERY || '2');
 
+// The same limit as in vimipad-collaboration.k6.js. A run beyond it still tells how long things took, but does not keep it.
+const budget = Number(__ENV.MAXMS || '1500');
 const write = new Trend('push_write', true);
+const poll = new Trend('push_poll', true);
 const confirmed = new Counter('push_confirmed');
 const conflicts = new Counter('push_conflicts');
 const errors = new Counter('push_errors');
@@ -29,7 +32,7 @@ export const options = {
         iterations: Math.floor(duration / every), maxDuration: `${duration * 3}s`,
     }},
     summaryTrendStats: ['p(50)', 'p(95)', 'p(99)', 'max'],
-    thresholds: {push_errors: ['count==0']},
+    thresholds: {push_errors: ['count==0'], push_write: [`p(95)<${budget}`], push_poll: [`p(95)<${budget}`]},
 };
 
 const call = (name, params) => {
@@ -78,6 +81,9 @@ export default function () {
         conflicts.add(1);
         sleep(Math.random() * 0.15);
         const news = call('poll_changes', {sincerevision: revision, layoutsince: 0});
+        if (news.data) {
+            poll.add(news.took);
+        }
         revision = news.data ? news.data.revision : revision;
     }
     errors.add(1);
@@ -85,10 +91,13 @@ export default function () {
 }
 
 export function handleSummary(data) {
+    // Without a single conflict the writers never had to ask.
+    const times = name => (data.metrics[name] && data.metrics[name].values.max > 0
+        ? {p50: data.metrics[name].values['p(50)'], p95: data.metrics[name].values['p(95)'], p99: data.metrics[name].values['p(99)']} : null);
     const of = (name, key) => (data.metrics[name] ? data.metrics[name].values[key] : 0);
     return {[__ENV.SUMMARY]: JSON.stringify({
         confirmed: of('push_confirmed', 'count'), conflicts: of('push_conflicts', 'count'), errors: of('push_errors', 'count'),
         late: of('push_late', 'rate'), requests: of('http_reqs', 'count'), received: of('data_received', 'count'), sent: of('data_sent', 'count'),
-        write: {p50: of('push_write', 'p(50)'), p95: of('push_write', 'p(95)'), p99: of('push_write', 'p(99)')},
+        budget, write: times('push_write'), poll: times('push_poll'),
     })};
 }

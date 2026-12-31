@@ -27,6 +27,9 @@
 import React, {act} from 'react';
 import {ApiClient} from '../src/api/service';
 import {EditorApp} from '../src/components/EditorApp';
+import {decodeLayout} from '../src/canvas/layout_codec';
+import {ownSize} from '../src/canvas/map_geometry';
+import {boxOf, Item, overlap} from '../src/graph/tidy/space';
 import {WorkspaceState} from '../src/types';
 import {createValueTransport, ValueTransportHandle} from '../src/value_transport';
 import {forms} from './support/reference';
@@ -326,6 +329,112 @@ describe('directions and types', () => {
     });
 });
 
+describe('a new or copied node gets a free place', () => {
+    const node = (stableid: string, label: string, metadatajson = ''): object => ({stableid, type: 'concept', label, metadatajson});
+    const LONG = 'A very long label that needs far more room than any other one here';
+    /** The boxes on the screen: the frame that every node has, at its place. */
+    const boxes = (): Item[] => server.getState().nodes.map(({stableid, label}) => {
+        const [x, y] = (stage.one(`[data-vimipad-id="${stableid}"]`).getAttribute('transform') ?? '').match(/-?[\d.]+/g)!.map(Number);
+        const {w, h} = decodeLayout(server.getState().layoutjson).sizes[stableid] ?? ownSize(label);
+        return {id: label, x, y, w, h};
+    });
+    /** The pairs of nodes that lie on each other. */
+    const piles = (): string[] => boxes().flatMap((one, i, all) =>
+        all.slice(i + 1).filter(other => overlap(boxOf(one), boxOf(other))).map(other => `${one.id} / ${other.id}`));
+    const add = async (label: string): Promise<void> => {
+        await stage.type('#vimipad-node-label', label);
+        await stage.click('.vimipad-control:nth-child(1) button');
+    };
+    const copy = async (label: string): Promise<void> => {
+        // The last one: another press on the same node would be a double click.
+        const own = stage.all('.vimipad-canvas-node').filter(el => el.textContent?.includes(label));
+        await select(own[own.length - 1], 600, 400);
+        await stage.click(stage.named('editor:fmt_duplicate', dock));
+    };
+    const map = (nodes: object[], pos: object, more: object = {}): object =>
+        ({profile: 'conceptmap', revision: 1, nodes, relations: [], containers: [], layoutjson: JSON.stringify({v: 1, pos, size: {}}), ...more});
+
+    test('a new node beside the one that has the usual place', async () => {
+        await start({}, map([node('a', 'Water')], {a: {x: 1200, y: 630}}));
+        await add('Ice');
+        expect(piles()).toEqual([]);
+        expect(nodeOf('Water').getAttribute('transform')).toBe('translate(1200, 630)');
+    });
+
+    test('a copy where the usual distance leads onto another node', async () => {
+        await start({}, map([node('a', 'Water'), node('b', 'Ice')], {a: {x: 600, y: 400}, b: {x: 640, y: 440}}));
+        const before = piles();
+        await copy('Water');
+        expect(piles()).toEqual(before);
+    });
+
+    test('many new nodes and copies, with long labels, leave everybody in place', async () => {
+        await start({}, map([node('a', LONG)], {a: {x: 1200, y: 800}}));
+        for (let i = 0; i < 4; i++) {
+            const before = boxes();
+            await add(i % 2 ? LONG : `Node ${i}`);
+            await copy(LONG);
+            expect(piles()).toEqual([]);
+            expect(boxes().slice(0, before.length)).toEqual(before);
+        }
+    });
+
+    test('nodes that nobody has placed yet stay where they are shown, and one step takes it all back', async () => {
+        for (const profile of ['conceptmap', 'tree']) {
+            await start({}, map([node('a', 'Water'), node('b', 'Ice'), node('c', 'Snow')], {a: {x: 700, y: 500}}, {profile}));
+            const [before, shown] = [content(), boxes()];
+            await add('Steam');
+            expect(piles()).toEqual([]);
+            expect(boxes().slice(0, 3)).toEqual(shown);
+            const after = content();
+            await stage.click(stage.named('editor:undo'));
+            expect(boxes()).toEqual(shown);
+            expect(JSON.parse(content())[0]).toEqual(JSON.parse(before)[0]);
+            await stage.click(stage.named('editor:redo'));
+            expect(content()).toBe(after);
+            await stage.close();
+            stage = new Stage();
+        }
+    });
+
+    test.each(['tree', 'fishbone'])('a form that arranges itself goes on doing so until something is placed (%s)', async profile => {
+        await start({}, map([], {}, {profile}));
+        await add('Root');
+        await add('Branch');
+        expect(server.getState().layoutjson).not.toContain('node_');
+        expect(piles()).toEqual([]);
+        // Its columns are too narrow for this one.
+        await add(LONG);
+        expect(piles()).toEqual([]);
+    });
+
+    test('a full view: the node goes outside of it, and the picture follows', async () => {
+        const nodes = Array.from({length: 99}, (_, i) => node(`n${i}`, `Node ${i}`));
+        const at = (i: number): object => ({x: -5000 + (i % 11) * 110, y: -3000 + Math.floor(i / 11) * 100});
+        await start({}, map(nodes, Object.fromEntries(nodes.map((_, i) => [`n${i}`, at(i)]))));
+        const view = (): number[] => (stage.one('svg.vimipad-canvas').getAttribute('viewBox') ?? '').split(' ').map(Number);
+        const before = view();
+        await add(LONG);
+        expect(piles()).toEqual([]);
+        const {x, y, w, h} = boxes()[99];
+        const [left, top, width, height] = view();
+        expect([left, top]).not.toEqual(before.slice(0, 2));
+        expect([width, height]).toEqual(before.slice(2));
+        expect(x - w / 2 >= left && y - h / 2 >= top && x + w / 2 <= left + width && y + h / 2 <= top + height).toBe(true);
+        // Outside of it, but no further away than necessary.
+        expect(Math.hypot(x + 4450, y + 2600)).toBeLessThan(1500);
+    });
+
+    test('in the list, without a canvas, a node gets its place as well', async () => {
+        await start({initialView: 'list'}, map([node('a', 'Water')], {a: {x: 1200, y: 630}}));
+        await stage.type('#vimipad-node-label', 'Ice');
+        await stage.click('.vimipad-control:nth-child(1) button');
+        const {pos} = JSON.parse(server.getState().layoutjson);
+        expect(Object.keys(pos)).toHaveLength(2);
+        expect(Object.values(pos)[1]).not.toEqual({x: 1200, y: 630});
+    });
+});
+
 describe('places and sizes', () => {
     test.each(['conceptmap', 'fishbone'])('moving one node leaves those alone that nobody has placed yet (%s)', async profile => {
         const {layoutjson: _, ...value} = {...VALUE, profile, relations: []};
@@ -363,7 +472,7 @@ describe('places and sizes', () => {
         expect(operations()).toEqual([]);
     });
 
-    test('a failed save is reported, for a move, a resize, a copy, a tidy-up and an undo', async () => {
+    test('a failed save is reported, for a move, a resize, a tidy-up and an undo', async () => {
         extra = {canmanage: true, formconfig: forms.conceptmap};
         await start();
         await stage.drag(nodeOf('Ice'), [1000, 700], [1050, 700]);
@@ -373,10 +482,8 @@ describe('places and sizes', () => {
         await stage.pointer(stage.all('.vimipad-canvas-node-selected rect[fill="transparent"]')[3], 'pointerdown', 760, 480);
         await stage.pointer('svg.vimipad-canvas', 'pointerup', 800, 500);
         expect(alert()).toBe('no room');
-        await stage.click(stage.named('editor:fmt_duplicate', dock));
-        expect(alert()).toBe('no room');
         delete failing.mod_vimipad_save_layout;
-        await stage.drag(nodeOf('Water'), [600, 400], [620, 400]);
+        await stage.drag(nodeOf('Ice'), [1050, 700], [1080, 700]);
         failing.mod_vimipad_save_layout = 'no room';
         const loads = sent('get_workspace').length;
         await stage.click(stage.named('editor:undo'));
@@ -398,12 +505,17 @@ describe('places and sizes', () => {
             ['Water', '{"shape":"rect"}'], ['Ice', ''],
         ]);
         const layout = JSON.parse(server.getState().layoutjson);
-        expect(layout.pos[copies[0].stableid]).toEqual({x: 640, y: 440});
+        // Above it: to the right and below runs the relation.
+        expect(layout.pos[copies[0].stableid]).toEqual({x: 640, y: 314});
         expect(layout.size[copies[0].stableid]).toEqual({w: 120, h: 60});
+        // Node and place came together, and a refusal leaves neither behind.
+        expect(sent('save_layout')).toEqual([]);
         failing.mod_vimipad_apply_operation = 'full';
+        const before = content();
         await select(nodeOf('Water'), 600, 400);
         await stage.click(stage.named('editor:fmt_duplicate', dock));
-        expect(server.getState().nodes).toHaveLength(4);
+        expect(alert()).toBe('full');
+        expect(content()).toBe(before);
     });
 
     test('a copy of a locked node is locked only for whom may lift the lock', async () => {

@@ -102,6 +102,15 @@ $functions = [
         'capabilities' => 'mod/vimipad:view',
     ],
 
+    'mod_vimipad_get_push_subscription' => [
+        'classname' => 'mod_vimipad\external\get_push_subscription',
+        'methodname' => 'execute',
+        'description' => 'Subscribe once more to the hints about changes of a map, after the connection to the hub was lost.',
+        'type' => 'read',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:view',
+    ],
+
     'mod_vimipad_acquire_lock' => [
         'classname' => 'mod_vimipad\external\acquire_lock',
         'methodname' => 'execute',

@@ -195,6 +195,26 @@ describe('the revisions in the journal', () => {
         await revision.init(7);
         expect(exception.mock.calls[0][0].message).toContain('did not expose mountRevision()');
     });
+
+    test('a click without a viewer says why instead of doing nothing', async() => {
+        document.body.innerHTML = page;
+        serve(null, new Error('offline'));
+        await revision.init(7);
+        exception.mockClear();
+        document.querySelector('button')?.click();
+        await settle();
+        expect(exception.mock.calls.map(([error]) => error.message)).toEqual(['offline']);
+        expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    test('a viewer that breaks down is reported', async() => {
+        document.body.innerHTML = page;
+        mountPlayer.mockImplementationOnce(() => { throw new Error('broken'); });
+        await revision.init(7);
+        document.querySelectorAll('button')[1].click();
+        await settle();
+        expect(exception.mock.calls.map(([error]) => error.message)).toEqual(['broken']);
+    });
 });
 
 describe('the contributions to a submission', () => {

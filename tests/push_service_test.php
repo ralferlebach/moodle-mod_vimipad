@@ -16,6 +16,7 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\external\get_push_subscription;
 use mod_vimipad\local\service\operation_service;
 use mod_vimipad\local\service\push_service;
 
@@ -27,6 +28,7 @@ use mod_vimipad\local\service\push_service;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\service\push_service
  * @covers     \mod_vimipad\local\push_url_setting
+ * @covers     \mod_vimipad\external\get_push_subscription
  */
 final class push_service_test extends \advanced_testcase {
     /**
@@ -291,6 +293,63 @@ final class push_service_test extends \advanced_testcase {
         $state = \mod_vimipad\external\get_workspace::execute($instance->cmid, $own->id);
         $this->assertSame(['', ''], [$state['collab']['pushtopic'], $state['collab']['pushtoken']]);
         $this->assertTrue($DB->record_exists('vimipad_workspace', ['id' => $state['workspaceid']]));
+    }
+
+    /**
+     * A subscription is renewed by whoever may read the map at that moment, and for this map only.
+     *
+     * @return void
+     */
+    public function test_renewed_subscription(): void {
+        $this->enable();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $instance = $generator->create_module('vimipad', ['course' => $course->id, 'collaborationmode' => 1]);
+        $member = $generator->create_and_enrol($course, 'student');
+        $own = $generator->create_group(['courseid' => $course->id]);
+        $other = $generator->create_group(['courseid' => $course->id]);
+        $stranger = $generator->create_and_enrol($course, 'student');
+        groups_add_member($own, $member);
+        groups_add_member($other, $stranger);
+        $this->setUser($member);
+        $id = (int) \mod_vimipad\external\get_workspace::execute($instance->cmid, $own->id)['workspaceid'];
+        $ask = static fn(): array => \core_external\external_api::clean_returnvalue(
+            get_push_subscription::execute_returns(),
+            get_push_subscription::execute($instance->cmid, $id)
+        );
+
+        $answer = $ask();
+        $this->assertSame([1, push_service::topic($id)], [$answer['pushenabled'], $answer['pushtopic']]);
+        $this->assertSame(get_config('mod_vimipad', 'pushendpoint'), $answer['pushendpoint']);
+        [, $payload] = $this->decode($answer['pushtoken'], 'shared-secret');
+        $this->assertSame(['subscribe' => [push_service::topic($id)]], $payload['mercure']);
+        $this->assertGreaterThan(time(), $payload['exp']);
+
+        $refused = [];
+        $people = ['stranger' => $stranger, 'member without group' => $member, 'member without course' => $member];
+        foreach ($people as $who => $user) {
+            if ($who === 'member without group') {
+                groups_remove_member($own, $member);
+            } else if ($who === 'member without course') {
+                groups_add_member($own, $member);
+                enrol_get_plugin('manual')->unenrol_user(
+                    current(array_filter(enrol_get_instances($course->id, true), static fn($way) => $way->enrol === 'manual')),
+                    $member->id
+                );
+            }
+            $this->setUser($user);
+            try {
+                $ask();
+            } catch (\moodle_exception $e) {
+                $refused[] = $who;
+            }
+        }
+        $this->assertSame(['stranger', 'member without group', 'member without course'], $refused);
+
+        // Without a hub there is an answer, but nothing in it.
+        $this->setAdminUser();
+        set_config('pushenabled', 0, 'mod_vimipad');
+        $this->assertSame(['pushenabled' => 0, 'pushendpoint' => '', 'pushtopic' => '', 'pushtoken' => ''], $ask());
     }
 
     /**

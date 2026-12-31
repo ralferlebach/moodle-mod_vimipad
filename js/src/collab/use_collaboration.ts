@@ -165,6 +165,7 @@ export function useCollaboration(
         // Behind another tab nobody sees the changes. Whoever holds an element keeps
         // asking, because that is what keeps the element.
         const paused = (): boolean => document.visibilityState === 'hidden' && !lock.holdsAny();
+        let push: PushClient | null = null;
         const poll = api.createPollClient(workspaceid, adaptive, {
             paused,
             onOperations: (ops) => opsHandler.current(ops),
@@ -177,6 +178,8 @@ export function useCollaboration(
                 }
             },
             onWorkspaceState: (s: {locked: number; profile: string}) => {
+                // Moodle has answered, so the person may read the map.
+                push?.resume();
                 const key = `${s.locked}|${s.profile}`;
                 if (key !== lastWsState.current) {
                     lastWsState.current = key;
@@ -194,7 +197,14 @@ export function useCollaboration(
                 // Renew our own held leases on the same tick (heartbeat).
                 void lock.heartbeat();
             },
-            onError: handleError,
+            onError: (error) => {
+                // An answer with a code is a refusal: logged out, no access any more. Then there is nothing to
+                // subscribe to either. Without a code there was no answer, which says nothing about the hub.
+                if ((error as {errorcode?: string}).errorcode) {
+                    push?.suspend();
+                }
+                handleError(error);
+            },
         });
         pollRef.current = poll;
         // Start the cursor at the already-applied revision so the first fetch
@@ -211,18 +221,25 @@ export function useCollaboration(
         // Optional real-time accelerator: if an admin configured a hub, wake an
         // immediate poll on each push event. Purely additive — the poll loop
         // above stays the transport and the fallback.
-        let push: PushClient | null = null;
         if (pushAvailable(pushCfg)) {
-            push = new PushClient(pushCfg, () => {
+            const ask = (): void => {
                 if (!paused()) {
                     void poll.pollOnce();
                 }
+            };
+            push = new PushClient(pushCfg, ask, undefined, undefined, {
+                renew: () => api.renewPush(workspaceid), onReconnect: ask, paused,
             });
             push.start();
         }
 
+        // Should the browser bring the page back as it was, the next answer of Moodle makes a connection again.
+        const onLeave = (): void => push?.suspend();
+        window.addEventListener('pagehide', onLeave);
+
         return () => {
             document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('pagehide', onLeave);
             push?.stop();
             poll.stop();
             pollRef.current = null;

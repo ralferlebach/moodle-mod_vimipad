@@ -65,6 +65,9 @@ class operation_service {
      * @param array $payload The decoded, schema-validated payload.
      * @param int $userid The acting user id.
      * @param string $origin 'undo' or 'redo' if it takes back or repeats an earlier one, otherwise 'edit'.
+     * @param string $layoutjson Places and sizes that change with it, as a patch of the layout, or ''. So a new element
+     *     and its place come together: whoever sees the one can take the other into account.
+     * @param string $profile The diagram profile whose layout that is.
      * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
      * @throws \moodle_exception On lock, conflict, unknown type or invalid references.
      */
@@ -74,8 +77,13 @@ class operation_service {
         string $type,
         array $payload,
         int $userid,
-        string $origin = 'edit'
+        string $origin = 'edit',
+        string $layoutjson = '',
+        string $profile = ''
     ): array {
+        if ($layoutjson !== '') {
+            layout_service::assert_valid($layoutjson, '', true);
+        }
         // Serialize every semantic mutation on the shared per-workspace write
         // lock so operations cannot interleave with each other or with an
         // import/submission (which would otherwise let a snapshot capture a
@@ -83,7 +91,9 @@ class operation_service {
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire($workspaceid);
         try {
             \mod_vimipad\local\access::recheck_edit($workspaceid, $userid);
-            $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid, $origin);
+            $result = $layoutjson === ''
+                ? $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid, $origin)
+                : $this->apply_with_layout($workspaceid, $baserevision, $type, $payload, $userid, $origin, $layoutjson, $profile);
         } finally {
             $lock->release();
         }
@@ -91,6 +101,54 @@ class operation_service {
         // never affects the committed result.
         push_service::publish($workspaceid, $result['revision']);
         return $result;
+    }
+
+    /**
+     * Apply an operation and a change of the layout, both or neither. They are one step in the history.
+     *
+     * @param int $workspaceid The map, whose write lock the caller holds.
+     * @param int $baserevision The revision the client based this on.
+     * @param string $type The operation type.
+     * @param array $payload The payload.
+     * @param int $userid The acting user id.
+     * @param string $origin 'edit', 'undo' or 'redo'.
+     * @param string $layoutjson The valid patch of the layout.
+     * @param string $profile The diagram profile whose layout that is.
+     * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
+     * @throws \moodle_exception If one of the two is refused.
+     */
+    private function apply_with_layout(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid,
+        string $origin,
+        string $layoutjson,
+        string $profile
+    ): array {
+        global $DB;
+
+        $layouts = new layout_service();
+        $lock = layout_service::acquire_lock($workspaceid, $profile);
+        try {
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $batch = $baserevision + 1;
+                $pinned = $this->bypasslocks ? [] : $layouts->move_locked_node_stableids($workspaceid);
+                $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid, $origin, $batch);
+                $layouts->save_locked($workspaceid, $profile, $layoutjson, '', $userid, 'merge', $pinned, $origin, $batch);
+                $transaction->allow_commit();
+                return $result;
+            } catch (\Throwable $e) {
+                if (!$transaction->is_disposed()) {
+                    $transaction->rollback($e);
+                }
+                throw $e;
+            }
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

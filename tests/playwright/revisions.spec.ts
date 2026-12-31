@@ -45,6 +45,12 @@ async function drawnSize(page: Page, label: string, scope = 'body'): Promise<Siz
 /** Drag the lower right corner of a node and wait until the size is stored. */
 async function enlarge(page: Page, label: string, dx: number, dy: number): Promise<Size> {
     const node = canvasNode(page, label);
+    // The bar of a node that is still chosen could lie above this one.
+    const canvas = page.locator('svg.vimipad-canvas');
+    await canvas.focus();
+    await page.keyboard.press('Escape');
+    // Something dragged towards the edge of the window moves the picture, so the whole canvas has to be in sight.
+    await canvas.evaluate(el => el.scrollIntoView({block: 'center'}));
     const saved = page.waitForResponse(r => /save_layout/.test(r.url()) || /save_layout/.test(r.request().postData() ?? ''));
     await node.hover();
     const handle = node.locator('.vimipad-canvas-handle').last();

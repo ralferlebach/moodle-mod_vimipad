@@ -126,6 +126,7 @@ final class contract_test extends \advanced_testcase {
             'get_workspace_elements' => [['kind' => 'nodes', 'afterid' => 0, 'limit' => 10], true],
             'get_constraint_status' => [[], true],
             'poll_changes' => [['sincerevision' => 0], true],
+            'get_push_subscription' => [[], true],
             'get_revision_state' => [['revision' => 1], true],
             'get_operations' => [['torevision' => 5, 'fromrevision' => 1], true],
             'get_layout_history' => [[], true],

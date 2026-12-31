@@ -25,11 +25,13 @@
 import React, {act} from 'react';
 import {CanvasView} from '../src/components/CanvasView';
 import {
-    armSides, edgeSpeed, fitView, FIT_MARGIN, Frame, regularView, ViewBox, VIEW_ASPECT, withinWorld, zoomView,
+    armSides, edgeSpeed, fitView, FIT_MARGIN, Frame, regularView, ViewBox, VIEW_ASPECT, viewWith, visiblePart,
+    withinWorld, zoomView,
 } from '../src/canvas/viewport';
 import {drawnBounds} from '../src/canvas/content_bounds';
 import {placeMap} from '../src/canvas/map_geometry';
 import {withinReach} from '../src/graph/autolayout';
+import {CanvasHandle} from '../src/hooks/use_viewport';
 import {installBrowser, Stage} from './support/stage';
 import {forms, maps, reader} from './support/reference';
 
@@ -110,6 +112,32 @@ test('nobody gets lost beyond what can be stored', () => {
     expect(withinReach({x: -12, y: -7.5})).toEqual({x: -12, y: -7.5});
 });
 
+describe.each(FRAMES)('showing a part of the map in a frame: %s', (_name, at) => {
+    const view = regularView({x: -700, y: -300, w: 1500, h: 1000}, at);
+    const corners = ({x, y, w, h}: ViewBox): {x: number; y: number}[] => [onScreen(view, at, x, y), onScreen(view, at, x + w, y + h)];
+
+    test('what is seen ends at the toolbar and the edges, with a margin', () => {
+        const [first, last] = corners(visiblePart(view, at));
+        expect([first.x - at.left, first.y - at.top, at.right - last.x, at.bottom - last.y].map(Math.round))
+            .toEqual([FIT_MARGIN, FIT_MARGIN, FIT_MARGIN, FIT_MARGIN]);
+    });
+
+    test('the picture is moved as little as possible, and not at all without a reason', () => {
+        const seen = visiblePart(view, at);
+        const node = {w: 80, h: 40};
+        expect(viewWith(view, at, {x: seen.x, y: seen.y, ...node})).toBe(view);
+        for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [1, 1], [-1, -1]]) {
+            const part = {x: seen.x + (dx > 0 ? seen.w : dx < 0 ? -80 : 0), y: seen.y + (dy > 0 ? seen.h : dy < 0 ? -40 : 0), ...node};
+            const next = viewWith(view, at, part);
+            expect([next.x - view.x, next.y - view.y, next.w, next.h].map(Math.round))
+                .toEqual([dx * 80, dy * 40, view.w, view.h].map(Math.round));
+        }
+        const large = {x: 5000, y: 6000, w: 9000, h: 7000};
+        const next = visiblePart(viewWith(view, at, large), at);
+        expect([next.x + next.w / 2, next.y + next.h / 2].map(Math.round)).toEqual([9500, 9500]);
+    });
+});
+
 describe('the edges of the picture', () => {
     const seen = {left: 0, top: 0, right: 1000, bottom: 600};
     const all = {left: true, top: true, right: true, bottom: true};
@@ -158,6 +186,18 @@ describe('what there is to see', () => {
         const boxes = [...Object.values(map.expect.nodes), ...Object.values(map.expect.containers)];
         expect(all.w).toBeLessThan(Math.max(...boxes.map(b => Number(b.x) + Number(b.w)))
             - Math.min(...boxes.map(b => Number(b.x) - Number(b.w))) + 200);
+    });
+
+    test('a label that is wider than its nodes counts as well', () => {
+        const label = 'a label much wider than the two nodes that it stands between';
+        const all = drawnBounds(placeMap({
+            nodes: ['a', 'b'].map(stableid => ({stableid, type: 'concept', label: stableid})), profile: 'conceptmap', formconfig: forms.conceptmap,
+            relations: [{stableid: 'r', sourceid: 'a', targetid: 'b', type: 'related', label, direction: 1}],
+            positions: {a: {x: 0, y: 0}, b: {x: 0, y: 300}}, sizes: {},
+        } as unknown as Parameters<typeof placeMap>[0]))!;
+        // Five pixels for each letter is less than any font of this size takes.
+        expect(all.w).toBeGreaterThan(5 * label.length);
+        expect(all.x + all.w / 2).toBeCloseTo(0, 0);
     });
 
     test('an empty map has none', () => {
@@ -382,6 +422,76 @@ describe('on the canvas', () => {
         await stage.click(stage.named('editor:fitview'));
         expect(viewbox()).toEqual([x, y, w, h]);
         expect(reader.compare(map.expect, reader.read(stage.one(canvas), reader.idsOf(map.stored)))).toEqual([]);
+    });
+
+    test('another size of the window: fitted stays fitted, regular stays regular, and the middle stays in the middle', async () => {
+        let size = [1200, 800];
+        const observers: (() => void)[] = [];
+        (globalThis as unknown as Record<string, unknown>).ResizeObserver = class {
+            constructor(private readonly callback: () => void) {}
+            observe(): void { observers.push(this.callback); }
+            disconnect = jest.fn();
+        };
+        Element.prototype.getBoundingClientRect = () => ({
+            left: 0, top: 0, right: size[0], bottom: size[1], width: size[0], height: size[1], x: 0, y: 0,
+        } as DOMRect);
+        const resize = async (width: number, height: number): Promise<void> => {
+            size = [width, height];
+            await act(async () => { observers.forEach(callback => callback()); });
+        };
+        const middle = ([x, y, w, h]: number[]): number[] => [x + w / 2, y + h / 2];
+        try {
+            await show();
+            await stage.click(stage.named('editor:regularsize'));
+            const start = viewbox();
+            expect(start[2]).toBe(1200);
+            // Portrait, landscape, a flat strip, full screen: a unit of the map stays one pixel.
+            for (const [width, height, unit] of [[480, 900, 480], [900, 480, 720], [1400, 300, 450], [2560, 1080, 1620]]) {
+                await resize(width, height);
+                expect(viewbox()[2]).toBeCloseTo(unit, 6);
+                middle(viewbox()).forEach((value, i) => expect(Math.abs(value - middle(start)[i])).toBeLessThan(1));
+            }
+            await stage.click(stage.named('editor:fitview'));
+            for (const [width, height] of [[480, 900], [1400, 300], [1200, 800]]) {
+                await resize(width, height);
+                const [x, y, w, h] = viewbox();
+                const scale = Math.min(width, height / VIEW_ASPECT) / w;
+                // Box and node, from 700, 500 to 1250, 820.
+                expect((x + w / 2 - 700) * scale).toBeLessThanOrEqual(width / 2);
+                expect((1250 - x - w / 2) * scale).toBeLessThanOrEqual(width / 2);
+                expect((y + h / 2 - 500) * scale).toBeLessThanOrEqual(height / 2);
+                expect((820 - y - h / 2) * scale).toBeLessThanOrEqual(height / 2);
+            }
+            // Whoever has chosen a part of the map keeps it.
+            await stage.fire(stage.one(canvas), new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}));
+            const chosen = viewbox();
+            await resize(700, 700);
+            expect(viewbox()).toEqual(chosen);
+        } finally {
+            delete (globalThis as unknown as Record<string, unknown>).ResizeObserver;
+        }
+    });
+
+    test('others may ask what is seen, and have a part shown', async () => {
+        const handle: {current: CanvasHandle | null} = {current: null};
+        await show({handle});
+        const before = viewbox();
+        const seen = handle.current!.visible()!;
+        expect([seen.x > before[0], seen.y > before[1], seen.w < before[2], seen.h < before[3]]).toEqual([true, true, true, true]);
+        await act(async () => { handle.current!.reveal({x: 1150, y: 780, w: 100, h: 40}); });
+        expect(viewbox()).toEqual(before);
+        await act(async () => { handle.current!.reveal({x: -9000, y: 780, w: 100, h: 40}); });
+        const after = viewbox();
+        expect(after.slice(1)).toEqual(before.slice(1));
+        expect(handle.current!.visible()!.x).toBeCloseTo(-9000, 3);
+        // A drawing that is hidden shows nothing.
+        Element.prototype.getBoundingClientRect = () => ({left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0} as DOMRect);
+        expect(handle.current!.visible()).toBeNull();
+        await act(async () => { handle.current!.reveal({x: 9000, y: 9000, w: 100, h: 40}); });
+        expect(viewbox()[0]).toBeGreaterThan(5000);
+        await stage.close();
+        expect(handle.current).toBeNull();
+        stage = new Stage();
     });
 
     test('an operation on its way does not change the picture', async () => {

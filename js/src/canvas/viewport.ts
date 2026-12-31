@@ -181,6 +181,45 @@ export function regularView(view: ViewBox, frame: Frame): ViewBox {
 }
 
 /**
+ * The part of the map that is seen in the free space, with a margin.
+ *
+ * @param view The view.
+ * @param frame Where it is seen.
+ * @returns The part, in canvas units.
+ */
+export function visiblePart(view: ViewBox, frame: Frame): ViewBox {
+    const scale = frame.unit / view.w;
+    const margin = Math.min(FIT_MARGIN, (frame.right - frame.left) / 4, (frame.bottom - frame.top) / 4);
+    return {
+        x: view.x + view.w / 2 + (frame.left + margin - frame.cx) / scale,
+        y: view.y + view.h / 2 + (frame.top + margin - frame.cy) / scale,
+        w: (frame.right - frame.left - 2 * margin) / scale,
+        h: (frame.bottom - frame.top - 2 * margin) / scale,
+    };
+}
+
+/**
+ * The view moved just as far as it takes to see a part of the map, in the same size.
+ *
+ * @param view The present view.
+ * @param frame Where it is seen.
+ * @param part What is to be seen. If it is too large, its middle is.
+ * @returns The view, or the same one if there is no need to move it.
+ */
+export function viewWith(view: ViewBox, frame: Frame, part: ViewBox): ViewBox {
+    const seen = visiblePart(view, frame);
+    const shift = (from: number, size: number, start: number, room: number): number => {
+        if (size > room) {
+            return from + size / 2 - start - room / 2;
+        }
+        return Math.min(0, from - start) + Math.max(0, from + size - start - room);
+    };
+    const dx = shift(part.x, part.w, seen.x, seen.w);
+    const dy = shift(part.y, part.h, seen.y, seen.h);
+    return dx === 0 && dy === 0 ? view : {...view, x: view.x + dx, y: view.y + dy};
+}
+
+/**
  * Zoom while one point stays where it is on the screen.
  *
  * @param view The present view.

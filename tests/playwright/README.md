@@ -62,6 +62,7 @@ the specs read via `support/env.ts` — including `VIMIPAD_BASE_URL`, taken from
 | Story | Checks |
 |---|---|
 | E1–E4 | carrying a node beyond the edges, fit and 100 %, giving up a drag, full view and other frames |
+| E5 | new and copied nodes of two people get free places, kept by undo, reload, player and submission |
 | F1 | the same with fingers |
 | T1, T2 | tidying up a part and the whole map in both modes, undo, two people at once |
 | Z1 | interim states, submissions, opened again and handed in once more |

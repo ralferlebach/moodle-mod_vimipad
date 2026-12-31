@@ -87,7 +87,10 @@ Revisionsnummer; die eigentlichen Operationen holt der Client weiterhin über de
 serverautoritativen `get_operations`-Pfad (dem Hub wird nicht vertraut). Die
 Ereignisse sind als privat gekennzeichnet: Der Hub gibt sie nur an Abonnenten
 weiter, deren Token genau diese Map nennt. Ein solches Token bekommt nur, wer die
-Map öffnen darf; es gilt eine Stunde. Antwortet der Hub nicht, wartet der Server
+Map öffnen darf; es gilt eine Stunde. Bricht die Verbindung ab, meldet sich der Editor ohne
+Neuladen wieder an, zuerst nach zwei Sekunden, dann in wachsenden, zufällig gestreuten Abständen
+bis zu einer Minute. Für jeden Versuch holt er bei Moodle ein neues Token. Wer die Map nicht
+mehr öffnen darf, bekommt keines, und eine bestehende Verbindung endet. Antwortet der Hub nicht, wartet der Server
 höchstens zwei Sekunden, und die Änderung ist trotzdem gespeichert. Gemeldet wird erst,
 wenn alles gespeichert ist: ein Import meldet jede Map einmal am Ende, ein abgebrochener
 gar nichts.
@@ -169,7 +172,8 @@ dort, zum Beispiel auf `127.0.0.1`, müssen Adresse und Port freigegeben sein.
 **Prüfen:** Zwei Nutzer in einer geteilten Map; eine Änderung des einen erscheint
 beim anderen **nahezu sofort** (statt erst nach dem Poll-Intervall). Bei
 gestopptem Mercure-Dienst funktioniert die Zusammenarbeit unverändert weiter,
-nur wieder mit Poll-Latenz.
+nur wieder mit Poll-Latenz. Läuft der Dienst wieder, ist der Editor spätestens nach gut
+einer Minute neu angemeldet, ohne dass jemand die Seite neu lädt.
 
 ### 1.4 KI-Subsystem aktivieren
 

@@ -20,7 +20,7 @@
 
 import {Browser, CDPSession, expect, Locator, Page, test} from '@playwright/test';
 import {readEnv} from './support/env';
-import {addConcept, canvasNode, login, openEditor, storedMap, tidyUp} from './support/vimipad';
+import {addConcept, canvasNode, login, openEditor, openTab, scriptsReady, storedMap, tidyUp} from './support/vimipad';
 
 const env = readEnv();
 
@@ -185,6 +185,105 @@ test.describe('The canvas', () => {
     });
 });
 
+test('E5 - new and copied concepts of two people get free places, which stay in the map, the player and the submission', async({browser}) => {
+    test.setTimeout(150_000);
+    const path = env.storyPaths.insertion;
+    const ada = await enter(browser, env.userA, path);
+    /** Pairs of nodes that lie on each other on the screen. */
+    const piles = async(page: Page): Promise<string[]> => page.locator('.vimipad-canvas-node').evaluateAll(nodes => {
+        const boxes = nodes.map(node => ({name: node.textContent, box: (node.querySelector('rect, ellipse, polygon, path') ?? node).getBoundingClientRect()}));
+        return boxes.flatMap((one, i) => boxes.slice(i + 1).filter(({box}) => box.left < one.box.right - 1 && one.box.left < box.right - 1
+            && box.top < one.box.bottom - 1 && one.box.top < box.bottom - 1).map(({name}) => `${one.name} / ${name}`));
+    });
+    const inSight = async(page: Page, node: Locator): Promise<void> => {
+        const [frame, box] = [(await canvas(page).boundingBox())!, (await node.boundingBox())!];
+        expect(box.x >= frame.x - 1 && box.y >= frame.y - 1 && box.x + box.width <= frame.x + frame.width + 1
+            && box.y + box.height <= frame.y + frame.height + 1).toBe(true);
+    };
+    const nodes = (page: Page): Locator => page.locator('svg.vimipad-canvas .vimipad-canvas-node');
+    const places = (page: Page, within = ''): Promise<string[]> => page.locator(`${within} svg.vimipad-canvas .vimipad-canvas-node`)
+        .evaluateAll(all => all.map(node => `${node.textContent} ${node.getAttribute('transform')}`).sort());
+
+    // Far away from where a map usually begins, where all coordinates are negative.
+    await concepts(ada, ['Home']);
+    await canvas(ada).focus();
+    for (let i = 0; i < 36; i++) {
+        await ada.keyboard.press('ArrowLeft');
+        await ada.keyboard.press('ArrowUp');
+    }
+    const [x, y, w, h] = await view(ada);
+    expect(Math.max(x + w, y + h)).toBeLessThan(0);
+    const long = 'A concept with a name that takes much more room than usual';
+    await concepts(ada, [long, 'Second', 'Third']);
+    for (const label of [long, 'Second', 'Third']) {
+        const place = await placeOf(ada, label);
+        expect(Math.max(place.x, place.y)).toBeLessThan(0);
+        await inSight(ada, canvasNode(ada, label));
+    }
+    expect(await view(ada)).toEqual([x, y, w, h]);
+    for (let i = 0; i < 4; i++) {
+        const before = await places(ada);
+        const count = await nodes(ada).count();
+        // The bar of the node that was chosen before lies above it, maybe over the next one.
+        await canvas(ada).focus();
+        await ada.keyboard.press('Escape');
+        await nodes(ada).filter({hasText: long}).last().click();
+        await ada.locator('.vimipad-node-dock').getByRole('button', {name: 'Duplicate'}).click();
+        await expect(nodes(ada)).toHaveCount(count + 1);
+        await inSight(ada, nodes(ada).last());
+        // Nobody else has moved.
+        expect((await places(ada)).filter(place => before.includes(place)).length).toBeGreaterThanOrEqual(count);
+    }
+    await canvas(ada).focus();
+    await ada.keyboard.press('Escape');
+    expect(await piles(ada)).toEqual([]);
+
+    // Both at once: whoever comes second is told, and gets another place next time.
+    const ben = await enter(browser, env.userB, path);
+    await Promise.all([ada, ben].map((page, i) => addConcept(page, `Together ${i}`)));
+    await ada.waitForTimeout(4000);
+    for (const [i, page] of [ada, ben].entries()) {
+        if (await nodes(page).filter({hasText: `Together ${i}`}).count() === 0) {
+            await expect(page.locator('.alert-danger')).toBeVisible();
+            await addConcept(page, `Together ${i}`);
+        }
+    }
+    for (const page of [ada, ben]) {
+        await expect(nodes(page)).toHaveCount(10, {timeout: 30_000});
+        await button(page, 'Fit to view').click();
+        await expect.poll(() => piles(page), {timeout: 30_000}).toEqual([]);
+    }
+    await expect.poll(() => places(ben), {timeout: 30_000}).toEqual(await places(ada));
+
+    const stored = async(): Promise<unknown> => (await storedMap(ada, path)).places;
+    const all = await stored();
+    expect(Object.values(all as object)).toHaveLength(6);
+    await concepts(ada, ['Once more']);
+    const more = await stored();
+    await button(ada, 'Undo').click();
+    await expect.poll(stored, {timeout: 15_000}).toEqual(all);
+    await button(ada, 'Redo').click();
+    await expect.poll(stored, {timeout: 15_000}).toEqual(more);
+    const shown = await places(ada);
+    await ada.reload();
+    await expect(nodes(ada)).toHaveCount(11, {timeout: 30_000});
+    expect(await places(ada)).toEqual(shown);
+
+    await openTab(ada, env.baseURL, path, {tab: 'journal'});
+    const viewer = '#vimipad-revision-viewer';
+    await ada.getByRole('button', {name: 'Play from the beginning until now'}).click();
+    await expect(ada.locator(`${viewer} svg.vimipad-canvas`)).toBeVisible({timeout: 30_000});
+    await ada.locator(`${viewer} [data-vimipad-player="last"]`).click();
+    expect(await places(ada, viewer)).toEqual(shown);
+    await ada.getByRole('button', {name: 'Submit for grading'}).click();
+    await expect(ada.getByRole('button', {name: 'Show Submission 1', exact: true})).toBeVisible();
+    await scriptsReady(ada);
+    await ada.getByRole('button', {name: 'Show Submission 1', exact: true}).click();
+    await expect(ada.locator(`${viewer} .vimipad-revision-still`)).toBeVisible({timeout: 30_000});
+    expect(await places(ada, viewer)).toEqual(shown);
+    await Promise.all([ada, ben].map(page => page.context().close()));
+});
+
 test('F1 - with fingers: one moves the picture or a node, two zoom, and a second one ends a drag', async({browser}) => {
     const path = env.storyPaths.touch;
     const page = await enter(browser, env.userA, path, {hasTouch: true, viewport: {width: 900, height: 700}});
@@ -231,6 +330,9 @@ test.describe('Tidying up', () => {
     };
     /** Put a node somewhere with the mouse. */
     const put = async(page: Page, label: string, onto: string, dx: number, dy: number): Promise<void> => {
+        // The bar of a node that is still chosen could lie above this one.
+        await canvas(page).focus();
+        await page.keyboard.press('Escape');
         const [from, to] = [await middle(canvasNode(page, label)), await middle(canvasNode(page, onto))];
         await page.mouse.move(from.x, from.y);
         await page.mouse.down();

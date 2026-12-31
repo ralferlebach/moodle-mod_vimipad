@@ -27,6 +27,7 @@
  *
  * The comparison of polling and push, see push.mjs, uses two more: "push on|off|deaf|restore"
  * switches the site between them, and "hint <workspaceid> <revision>" sends a hint once more.
+ * "leave <username>" takes somebody of the test out of the groups.
  *
  * Intended for a disposable site. Never point it at production.
  *
@@ -96,7 +97,7 @@ if ($action === 'seed') {
         'name' => 'ViMi Pad together ' . $now, 'shortname' => 'vimipadtogether' . $now, 'enabled' => 1,
         'restrictedusers' => 0, 'downloadfiles' => 0, 'uploadfiles' => 0, 'timecreated' => $now, 'timemodified' => $now,
     ]);
-    foreach (['get_workspace', 'poll_changes', 'apply_operation', 'save_layout'] as $name) {
+    foreach (['get_workspace', 'poll_changes', 'apply_operation', 'save_layout', 'get_push_subscription'] as $name) {
         $DB->insert_record('external_services_functions', (object) [
             'externalserviceid' => $serviceid, 'functionname' => 'mod_vimipad_' . $name,
         ]);
@@ -168,6 +169,14 @@ if ($action === 'hint') {
     exit($sent ? 0 : 1);
 }
 
+if ($action === 'leave' && str_starts_with($argv[2] ?? '', 'vimi_together_')) {
+    $userid = (int) $DB->get_field('user', 'id', ['username' => $argv[2]], MUST_EXIST);
+    foreach ($DB->get_fieldset_select('groups_members', 'groupid', 'userid = ?', [$userid]) as $groupid) {
+        groups_remove_member($groupid, $userid);
+    }
+    exit(0);
+}
+
 if ($action === 'verify') {
     [$fixture, $summary] = $documents;
     $workspace = $DB->get_record('vimipad_workspace', ['id' => (int) $fixture->workspaceid], '*', MUST_EXIST);
@@ -224,5 +233,5 @@ if ($action === 'verify') {
 }
 
 fwrite(STDERR, "Usage: collaboration.php seed [people] [groups] | verify <fixture> <summary>"
-    . " | push on|off|deaf|restore | hint <workspaceid> <revision>\n");
+    . " | push on|off|deaf|restore | hint <workspaceid> <revision> | leave <username>\n");
 exit(1);
