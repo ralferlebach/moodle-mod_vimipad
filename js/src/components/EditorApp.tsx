@@ -41,7 +41,7 @@ import {FA, Icon} from '../canvas/icons';
 import {LayoutMap, Point, PolledOperation, RouteMap, Size, SizeMap, VimiContainer, VimiNode, VimiRelation} from '../types';
 import {decodeLayout, encodeLayout, encodePatch, LayoutPatch, patchLayout} from '../canvas/layout_codec';
 import {Bounds, drawnBounds} from '../canvas/content_bounds';
-import {ownSize, placeMap} from '../canvas/map_geometry';
+import {hasSpine, ownSize, placeMap} from '../canvas/map_geometry';
 import {isGroupLocked, writeGroupLocks} from '../canvas/element_lock';
 import {useCollaboration} from '../collab/use_collaboration';
 import {useKeepFocus} from '../hooks/use_keep_focus';
@@ -50,7 +50,7 @@ import {useConstraintHints} from '../hooks/use_constraint_hints';
 import {ConstraintBanner} from './ConstraintBanner';
 import {LockKind} from './LockPanel';
 import {operationToAction} from '../collab/apply_remote';
-import {newStableId} from '../value_transport';
+import {newStableId, nextStableId} from '../value_transport';
 
 /**
  * Operation that recreates a node (used to undo a deletion / redo a creation).
@@ -985,8 +985,9 @@ export function EditorApp(props: Props): React.ReactElement {
      * there is no place for it, nothing happens but a message.
      */
     const insertNode = useCallback(async (parts: Omit<VimiNode, 'stableid'>, original?: string): Promise<boolean> => {
-        const node: VimiNode = {stableid: newStableId('node'), ...parts};
         const {nodes, relations, containers, profile, formconfig} = stateRef.current;
+        const stableid = hasSpine(formconfig, profile) ? nextStableId('node', nodes.map(one => one.stableid)) : newStableId('node');
+        const node: VimiNode = {stableid, ...parts};
         const own = original === undefined ? undefined : sizes[original];
         const size = own ?? ownSize(node.label);
         const map = {nodes, relations, containers, profile, formconfig, positions: layout, sizes, routes};

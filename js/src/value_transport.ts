@@ -361,6 +361,22 @@ export function newStableId(prefix: string): string {
 }
 
 /**
+ * A new id that comes after all others of its kind.
+ *
+ * In a fishbone the first id has the spine as long as there are no relations, and what belongs to no bone is lined up
+ * by the ids. Drawn by lot, a new node could take the spine away from another one or push others aside.
+ *
+ * @param prefix The prefix, for example 'node'.
+ * @param ids The ids that there are.
+ * @returns The id. If there is none left behind the last one, it is any new one.
+ */
+export function nextStableId(prefix: string, ids: string[]): string {
+    const last = ids.filter(id => id.startsWith(prefix + '_') && /^[0-9a-f]{12}$/.test(id.slice(prefix.length + 1))).sort().pop();
+    const next = last === undefined ? NaN : parseInt(last.slice(prefix.length + 1), 16) + 1 + parseInt(randomHex(6), 16);
+    return next < 2 ** 48 ? prefix + '_' + next.toString(16).padStart(12, '0') : newStableId(prefix);
+}
+
+/**
  * Random lowercase hex characters.
  *
  * @param length How many characters.

@@ -8,6 +8,18 @@
 
 
 
+## 1.2.0-dev, build 2027010100
+
+A state for development, not for real use. The other three plugins need their builds of the same number with it.
+
+### Fixed
+- In a fishbone without any relations, a new or copied concept no longer takes the spine away from the one that has it, and it no longer
+  pushes others aside that nobody has placed. Maps that there are look as before. (#60)
+
+### Tests
+- New and copied concepts are tested in all 14 forms: overlapping sets, a valve on its flow, the spine, sequences, locked concepts and
+  containers, full containers, undo, redo and loading again. (#60)
+
 ## 1.2.0-dev, build 2026123102
 
 A state for development, not for real use. mod_vimigallery 2026123102 needs it. The other two plugins work with it as they are.

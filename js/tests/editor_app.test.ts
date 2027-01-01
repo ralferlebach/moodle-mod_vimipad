@@ -27,10 +27,11 @@
 import React, {act} from 'react';
 import {ApiClient} from '../src/api/service';
 import {EditorApp} from '../src/components/EditorApp';
+import {centerInBox} from '../src/canvas/container_geometry';
 import {decodeLayout} from '../src/canvas/layout_codec';
 import {ownSize} from '../src/canvas/map_geometry';
 import {boxOf, Item, overlap} from '../src/graph/tidy/space';
-import {WorkspaceState} from '../src/types';
+import {Point, WorkspaceState} from '../src/types';
 import {createValueTransport, ValueTransportHandle} from '../src/value_transport';
 import {forms} from './support/reference';
 import {Stage, installBrowser} from './support/stage';
@@ -366,6 +367,63 @@ describe('a new or copied node gets a free place', () => {
         const before = piles();
         await copy('Water');
         expect(piles()).toEqual(before);
+    });
+
+    describe.each(Object.keys(forms))('in the form %s', profile => {
+        const at = (x: number, y: number, w: number, h: number): string => JSON.stringify({x, y, w, h});
+        const metadatajson = '{"locked":true}';
+        const value = {
+            ...map([node('n1', 'Roomy', metadatajson), node('n2', 'Tight', metadatajson), node('n3', 'Free')],
+                {n1: {x: 600, y: 400}, n2: {x: 200, y: 200}, n3: {x: 1000, y: 700}}),
+            profile, relations: [{stableid: 'r', sourceid: 'n1', targetid: 'n3', type: '', label: 'on', direction: 1, metadatajson}],
+            containers: [
+                {stableid: 'c', type: 'group', label: 'Room', geometryjson: at(450, 250, 400, 300), metadatajson},
+                {stableid: 'd', type: 'group', label: '', geometryjson: at(130, 160, 140, 80), metadatajson},
+            ],
+        };
+        const around = ({x, y}: Point): string[] => server.getState().containers!
+            .filter(({geometryjson}) => centerInBox({x, y}, JSON.parse(geometryjson!))).map(({stableid}) => stableid);
+        beforeEach(async () => {
+            extra = {formconfig: forms[profile]};
+            await start({}, value);
+        });
+
+        test('a copy stays with its original, a new node belongs to nothing, and nothing else changes', async () => {
+            const {nodes, relations, containers} = server.getState();
+            const [before, places] = [content(), boxes()];
+            await copy('Roomy');
+            await add('New');
+            const made = boxes().slice(3);
+            expect(made.map(({id}) => id)).toEqual(['Roomy', 'New']);
+            expect(made.map(around)).toEqual([['c'], []]);
+            expect(piles()).toEqual([]);
+            expect(boxes().slice(0, 3)).toEqual(places);
+            expect(server.getState()).toMatchObject({relations, containers});
+            expect(server.getState().nodes.slice(0, 3)).toEqual(nodes);
+            expect(operations().map(([type]) => type)).toEqual(['node_create', 'node_create']);
+            await stage.click(stage.named('editor:undo'));
+            await stage.click(stage.named('editor:undo'));
+            expect(content()).toBe(before);
+            await stage.click(stage.named('editor:redo'));
+            await stage.click(stage.named('editor:redo'));
+            expect(boxes().slice(3)).toEqual(made);
+
+            // The same after loading it again.
+            const stored = server.getValue();
+            await stage.close();
+            stage = new Stage();
+            await start({}, JSON.parse(stored));
+            expect(boxes()).toEqual([...places, ...made]);
+        });
+
+        test('in a full container there is a message, and no copy, revision or step to undo', async () => {
+            const [before, {revision}] = [content(), server.getState()];
+            await copy('Tight');
+            expect(alert()).toBe('editor:noroom');
+            expect([content(), server.getState().revision]).toEqual([before, revision]);
+            expect([...sent('apply_operation'), ...sent('save_layout'), ...sent('apply_arrangement')]).toEqual([]);
+            expect(stage.named('editor:undo')).toHaveProperty('disabled', true);
+        });
     });
 
     test('no copy if the containers of the original are full: a message, and nothing has happened', async () => {
