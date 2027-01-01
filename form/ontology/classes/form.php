@@ -83,42 +83,16 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Per-type layout: is-a is directed (taxonomy), part-of binds tightly.
+     * What is a kind or a part of something stands below it. An association says nothing about that.
      *
      * @return array
      */
-    public function get_relation_layout(): array {
+    public function get_tidy_rules(): array {
         return [
-            'isa' => ['directed' => true],
-            'partof' => ['restscale' => 0.6],
-            'associated' => ['directed' => false],
+            'structure' => 'layers',
+            'direction' => ['x' => 0.0, 'y' => -1.0],
+            'types' => ['isa', 'partof'],
+            'arrows' => true,
         ];
-    }
-
-    /**
-     * The is-a taxonomy flows upward toward superclasses: direction -y.
-     *
-     * @return array|null
-     */
-    public function get_layout_direction(): ?array {
-        return ['x' => 0.0, 'y' => -1.0];
-    }
-
-    /**
-     * Relations carry direction (used by is-a).
-     *
-     * @return bool
-     */
-    public function is_layout_directed(): bool {
-        return true;
-    }
-
-    /**
-     * Siblings are ordered left to right along +x.
-     *
-     * @return array|null
-     */
-    public function get_layout_order_axis(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
     }
 }

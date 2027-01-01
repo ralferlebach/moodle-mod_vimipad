@@ -16,10 +16,11 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
 use mod_vimipad\local\id\stable_id;
+use mod_vimipad\local\lock\element_lock;
 use mod_vimipad\local\operation\operation_type;
 use mod_vimipad\local\policy\limits;
-use mod_vimipad\local\lock\element_lock;
 
 /**
  * Applies validated operations to a workspace and maintains the operation log.
@@ -63,10 +64,26 @@ class operation_service {
      * @param string $type The operation type (see operation_type).
      * @param array $payload The decoded, schema-validated payload.
      * @param int $userid The acting user id.
+     * @param string $origin 'undo' or 'redo' if it takes back or repeats an earlier one, otherwise 'edit'.
+     * @param string $layoutjson Places and sizes that change with it, as a patch of the layout, or ''. So a new element
+     *     and its place come together: whoever sees the one can take the other into account.
+     * @param string $profile The diagram profile whose layout that is.
      * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
      * @throws \moodle_exception On lock, conflict, unknown type or invalid references.
      */
-    public function apply(int $workspaceid, int $baserevision, string $type, array $payload, int $userid): array {
+    public function apply(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid,
+        string $origin = 'edit',
+        string $layoutjson = '',
+        string $profile = ''
+    ): array {
+        if ($layoutjson !== '') {
+            layout_service::assert_valid($layoutjson, '', true);
+        }
         // Serialize every semantic mutation on the shared per-workspace write
         // lock so operations cannot interleave with each other or with an
         // import/submission (which would otherwise let a snapshot capture a
@@ -74,7 +91,9 @@ class operation_service {
         $lock = \mod_vimipad\local\lock\workspace_writelock::acquire($workspaceid);
         try {
             \mod_vimipad\local\access::recheck_edit($workspaceid, $userid);
-            $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid);
+            $result = $layoutjson === ''
+                ? $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid, $origin)
+                : $this->apply_with_layout($workspaceid, $baserevision, $type, $payload, $userid, $origin, $layoutjson, $profile);
         } finally {
             $lock->release();
         }
@@ -82,6 +101,54 @@ class operation_service {
         // never affects the committed result.
         push_service::publish($workspaceid, $result['revision']);
         return $result;
+    }
+
+    /**
+     * Apply an operation and a change of the layout, both or neither. They are one step in the history.
+     *
+     * @param int $workspaceid The map, whose write lock the caller holds.
+     * @param int $baserevision The revision the client based this on.
+     * @param string $type The operation type.
+     * @param array $payload The payload.
+     * @param int $userid The acting user id.
+     * @param string $origin 'edit', 'undo' or 'redo'.
+     * @param string $layoutjson The valid patch of the layout.
+     * @param string $profile The diagram profile whose layout that is.
+     * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
+     * @throws \moodle_exception If one of the two is refused.
+     */
+    private function apply_with_layout(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid,
+        string $origin,
+        string $layoutjson,
+        string $profile
+    ): array {
+        global $DB;
+
+        $layouts = new layout_service();
+        $lock = layout_service::acquire_lock($workspaceid, $profile);
+        try {
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $batch = $baserevision + 1;
+                $pinned = $this->bypasslocks ? [] : $layouts->move_locked_node_stableids($workspaceid);
+                $result = $this->apply_locked($workspaceid, $baserevision, $type, $payload, $userid, $origin, $batch);
+                $layouts->save_locked($workspaceid, $profile, $layoutjson, '', $userid, 'merge', $pinned, $origin, $batch);
+                $transaction->allow_commit();
+                return $result;
+            } catch (\Throwable $e) {
+                if (!$transaction->is_disposed()) {
+                    $transaction->rollback($e);
+                }
+                throw $e;
+            }
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
@@ -98,11 +165,25 @@ class operation_service {
      * @param string $type The operation type (see operation_type).
      * @param array $payload The decoded, schema-validated payload.
      * @param int $userid The acting user id.
+     * @param string $origin How it came about, one of operation_type::ORIGINS.
+     * @param int $batch The step it is a part of, or 0 if it is one by itself.
      * @return array{revision: int, stableid: ?string} New revision and any server-assigned stable id.
      * @throws \moodle_exception On conflict, unknown type or invalid references.
      */
-    public function apply_locked(int $workspaceid, int $baserevision, string $type, array $payload, int $userid): array {
+    public function apply_locked(
+        int $workspaceid,
+        int $baserevision,
+        string $type,
+        array $payload,
+        int $userid,
+        string $origin = 'edit',
+        int $batch = 0
+    ): array {
         global $DB;
+
+        if (!in_array($origin, operation_type::ORIGINS, true)) {
+            throw new \invalid_parameter_exception('Unknown origin: ' . $origin);
+        }
 
         if (!operation_type::is_known($type)) {
             throw new \invalid_parameter_exception('Unknown operation type: ' . $type);
@@ -114,7 +195,7 @@ class operation_service {
         // given its lock back, and an enclosing one could not be undone at all.
         $transaction = $DB->start_delegated_transaction();
         try {
-            $result = $this->write_operation($workspaceid, $baserevision, $type, $payload, $userid);
+            $result = $this->write_operation($workspaceid, $baserevision, $type, $payload, $userid, $origin, $batch);
             $transaction->allow_commit();
         } catch (\Throwable $e) {
             if ($transaction->is_disposed()) {
@@ -135,6 +216,8 @@ class operation_service {
      * @param string $type The operation type.
      * @param array $payload The validated operation payload.
      * @param int $userid The acting user id.
+     * @param string $origin How it came about.
+     * @param int $batch The step it is a part of, or 0.
      * @return array{revision: int, stableid: string|null} The new revision and affected stable id.
      * @throws \moodle_exception On conflict or invalid references.
      */
@@ -143,7 +226,9 @@ class operation_service {
         int $baserevision,
         string $type,
         array $payload,
-        int $userid
+        int $userid,
+        string $origin,
+        int $batch
     ): array {
         global $DB;
 
@@ -165,23 +250,16 @@ class operation_service {
         $newrevision = (int) $workspace->currentrevision + 1;
         $stableid = $this->mutate($workspaceid, $type, $payload, $userid);
 
-        // Ensure the logged operation carries the server-assigned stable id.
-        // Create operations are sent without one (the server assigns it), so
-        // without this a collaborator applying the operation from the poll feed
-        // would have no id to add and would drop it (the element would only
-        // appear for them after a full reload).
-        if ($stableid !== null && !isset($payload['stableid'])) {
-            $payload['stableid'] = $stableid;
-        }
-
         // Append to the operation log.
         $DB->insert_record('vimipad_operation', (object) [
             'workspaceid' => $workspaceid,
             'revision' => $newrevision,
             'operationtype' => $type,
-            'payloadjson' => json_encode($payload),
+            'payloadjson' => json_encode(operation_type::canonical_payload($payload, $stableid)),
+            'origin' => $origin,
+            'batch' => $batch,
             'userid' => $userid,
-            'timecreated' => time(),
+            'timecreated' => clock::now(),
         ]);
 
         // Who has agreed to hand the map in agreed to what it was before.
@@ -191,7 +269,7 @@ class operation_service {
         $DB->update_record('vimipad_workspace', (object) [
             'id' => $workspaceid,
             'currentrevision' => $newrevision,
-            'timemodified' => time(),
+            'timemodified' => clock::now(),
         ]);
 
         return ['revision' => $newrevision, 'stableid' => $stableid];
@@ -237,7 +315,7 @@ class operation_service {
     private function mutate(int $workspaceid, string $type, array $payload, int $userid): ?string {
         global $DB;
 
-        $now = time();
+        $now = clock::now();
         $this->enforce_limits($workspaceid, $type, $payload);
 
         switch ($type) {
@@ -259,6 +337,7 @@ class operation_service {
                 // soft-deleted node), so undo of a deletion / redo of a creation
                 // does not violate the unique (workspaceid, stableid) index.
                 $existing = $this->get_deleted_element('vimipad_node', $workspaceid, $stableid);
+                $this->assert_type($payload['type'], $existing->type ?? null);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_node', (object) $record);
@@ -272,6 +351,7 @@ class operation_service {
             case operation_type::NODE_UPDATE:
                 $node = $this->get_live_node($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($node->metadatajson, 'update', $payload);
+                $this->assert_type($payload['type'] ?? $node->type, $node->type);
                 $update = ['id' => $node->id, 'modifiedby' => $userid, 'timemodified' => $now];
                 foreach (['label', 'type', 'content', 'metadatajson'] as $field) {
                     if (array_key_exists($field, $payload)) {
@@ -317,6 +397,7 @@ class operation_service {
                 // Reuse any existing row with this stable id (revives a
                 // soft-deleted relation), unique-index safe as for nodes.
                 $existing = $this->get_deleted_element('vimipad_relation', $workspaceid, $stableid);
+                $this->assert_type($payload['type'], $existing->type ?? null);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_relation', (object) $record);
@@ -330,6 +411,7 @@ class operation_service {
             case operation_type::RELATION_UPDATE:
                 $relation = $this->get_live_relation($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($relation->metadatajson, 'update', $payload);
+                $this->assert_type($payload['type'] ?? $relation->type, $relation->type);
                 $update = ['id' => $relation->id, 'modifiedby' => $userid, 'timemodified' => $now];
                 foreach (['type', 'label', 'metadatajson'] as $field) {
                     if (array_key_exists($field, $payload)) {
@@ -355,11 +437,11 @@ class operation_service {
                 $relation = $this->get_live_relation($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($relation->metadatajson, 'update', $payload);
                 $update = ['id' => $relation->id, 'modifiedby' => $userid, 'timemodified' => $now];
-                if (!empty($payload['newsource'])) {
+                if (isset($payload['newsource'])) {
                     $this->assert_node_exists($workspaceid, $payload['newsource']);
                     $update['sourceid'] = $payload['newsource'];
                 }
-                if (!empty($payload['newtarget'])) {
+                if (isset($payload['newtarget'])) {
                     $this->assert_node_exists($workspaceid, $payload['newtarget']);
                     $update['targetid'] = $payload['newtarget'];
                 }
@@ -380,6 +462,7 @@ class operation_service {
                 // Reuse any existing row with this stable id (revive a
                 // soft-deleted container), keeping the unique index intact.
                 $existing = $this->get_deleted_element('vimipad_container', $workspaceid, $stableid);
+                $this->assert_type($payload['type'], $existing->type ?? null);
                 if ($existing) {
                     $record['id'] = $existing->id;
                     $DB->update_record('vimipad_container', (object) $record);
@@ -391,6 +474,7 @@ class operation_service {
             case operation_type::CONTAINER_UPDATE:
                 $container = $this->get_live_container($workspaceid, $payload['stableid']);
                 $this->assert_element_editable($container->metadatajson, 'update', $payload);
+                $this->assert_type($payload['type'] ?? $container->type, $container->type);
                 $update = ['id' => $container->id];
                 foreach (['type', 'label', 'geometryjson', 'metadatajson'] as $field) {
                     if (array_key_exists($field, $payload)) {
@@ -457,8 +541,34 @@ class operation_service {
                 ]);
                 return null;
 
+            case operation_type::ARRANGE:
+                foreach ($payload['containers'] as $entry) {
+                    limits::check_geometry($entry['geometryjson']);
+                    $container = $this->get_live_container($workspaceid, $entry['stableid']);
+                    $this->assert_element_editable($container->metadatajson, 'update', $entry);
+                    $DB->set_field('vimipad_container', 'geometryjson', $entry['geometryjson'], ['id' => $container->id]);
+                }
+                return null;
+
             default:
                 throw new \invalid_parameter_exception('Unhandled operation type: ' . $type);
+        }
+    }
+
+    /**
+     * Refuse an element type that is not a plain identifier.
+     *
+     * An element keeps the type it was once stored with, so that an older map can
+     * still be edited and a deletion in it be undone.
+     *
+     * @param string $type The requested type.
+     * @param string|null $stored The type the element has now, or null for a new one.
+     * @return void
+     * @throws \invalid_parameter_exception If the type is unusable.
+     */
+    private function assert_type(string $type, ?string $stored): void {
+        if ($type !== $stored && !operation_type::is_element_type($type)) {
+            throw new \invalid_parameter_exception('Invalid element type');
         }
     }
 
@@ -471,7 +581,7 @@ class operation_service {
      * @throws \invalid_parameter_exception If a supplied stable id is malformed.
      */
     private function pick_stable_id(array $payload, string $kind): string {
-        if (!empty($payload['stableid'])) {
+        if (($payload['stableid'] ?? '') !== '') {
             if (!stable_id::is_valid($payload['stableid'], $kind)) {
                 throw new \invalid_parameter_exception('Malformed stable id for ' . $kind);
             }
@@ -502,6 +612,9 @@ class operation_service {
     /**
      * Fetch a non-deleted node by stable id.
      *
+     * Not every database tells upper from lower case or notices a space at the end. An id that is
+     * only similar is another one: logged, it would name an element nobody has.
+     *
      * @param int $workspaceid The workspace id.
      * @param string $stableid The node stable id.
      * @return \stdClass
@@ -513,7 +626,7 @@ class operation_service {
             'vimipad_node',
             ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
         );
-        if (!$node) {
+        if (!$node || $node->stableid !== $stableid) {
             throw new \moodle_exception('error:nodenotfound', 'mod_vimipad');
         }
         return $node;
@@ -533,7 +646,7 @@ class operation_service {
             'vimipad_relation',
             ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
         );
-        if (!$relation) {
+        if (!$relation || $relation->stableid !== $stableid) {
             throw new \moodle_exception('error:relationnotfound', 'mod_vimipad');
         }
         return $relation;
@@ -553,7 +666,7 @@ class operation_service {
             'vimipad_container',
             ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
         );
-        if (!$container) {
+        if (!$container || $container->stableid !== $stableid) {
             throw new \moodle_exception('error:containernotfound', 'mod_vimipad');
         }
         return $container;
@@ -640,14 +753,7 @@ class operation_service {
      * @throws \moodle_exception If not found.
      */
     private function assert_node_exists(int $workspaceid, string $stableid): void {
-        global $DB;
-        $exists = $DB->record_exists(
-            'vimipad_node',
-            ['workspaceid' => $workspaceid, 'stableid' => $stableid, 'deleted' => 0]
-        );
-        if (!$exists) {
-            throw new \moodle_exception('error:nodenotfound', 'mod_vimipad');
-        }
+        $this->get_live_node($workspaceid, $stableid);
     }
 
     /**

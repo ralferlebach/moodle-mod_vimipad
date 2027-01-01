@@ -16,6 +16,7 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
 use stdClass;
 
 /**
@@ -47,8 +48,10 @@ class export_service {
             'formatversion' => self::FORMAT_VERSION,
             'generator' => 'mod_vimipad',
             'activity' => $instance->name,
-            'exportedat' => time(),
-            'data' => $snapshotservice->build_normalized($workspace, $profile),
+            'exportedat' => clock::now(),
+            // Without the characters that Moodle takes for no text: an older map can have them, and
+            // the import refuses them.
+            'data' => fix_utf8($snapshotservice->build_normalized($workspace, $profile)),
         ];
     }
 
@@ -91,7 +94,7 @@ class export_service {
         $writer->startElement('vimipad');
         $writer->writeAttribute('formatversion', (string) $envelope['formatversion']);
         $writer->writeAttribute('generator', (string) $envelope['generator']);
-        $writer->writeElement('activity', (string) $envelope['activity']);
+        $writer->writeElement('activity', self::xml_text((string) $envelope['activity']));
         $writer->writeElement('exportedat', (string) $envelope['exportedat']);
         $writer->writeElement('profile', (string) ($data['profile'] ?? ''));
         $writer->writeElement('revision', (string) ($data['revision'] ?? 0));
@@ -130,11 +133,23 @@ class export_service {
                 if ($value === null) {
                     continue;
                 }
-                $writer->writeElement((string) $field, (string) $value);
+                $writer->writeElement((string) $field, self::xml_text((string) $value));
             }
             $writer->endElement();
         }
         $writer->endElement();
+    }
+
+    /**
+     * A text without the control characters that XML has no way to write.
+     *
+     * With one of them the whole document could not be read any more.
+     *
+     * @param string $text The text.
+     * @return string
+     */
+    private static function xml_text(string $text): string {
+        return preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', $text);
     }
 
     /**
@@ -165,6 +180,12 @@ class export_service {
             'xml' => $this->export_xml($instance, $workspace, $profile),
             default => throw new \moodle_exception('error:unknownexportformat', 'mod_vimipad', '', $format),
         };
+        $cm = get_coursemodule_from_instance('vimipad', (int) $instance->id, (int) $instance->course, false, MUST_EXIST);
+        \mod_vimipad\event\map_exported::create([
+            'context' => \context_module::instance($cm->id),
+            'objectid' => (int) $workspace->id,
+            'other' => ['format' => $format],
+        ])->trigger();
         return ['content' => $content, 'name' => $this->filename($instance, $profile, $format), 'type' => "application/$format"];
     }
 }

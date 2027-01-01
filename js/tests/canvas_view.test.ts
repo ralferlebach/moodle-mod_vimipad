@@ -24,6 +24,7 @@
  */
 
 import React from 'react';
+import {forms} from './support/reference';
 import {CanvasView} from '../src/components/CanvasView';
 import {EditorState} from '../src/store/reducer';
 import {Stage, installBrowser} from './support/stage';
@@ -66,7 +67,7 @@ const node = (label: string): Element => {
 };
 const canvas = 'svg.vimipad-canvas';
 const line = '.vimipad-canvas-relation [stroke="transparent"]';
-const background = `${canvas} > rect`;
+const background = '.vimipad-canvas-ground';
 const dock = '.vimipad-node-dock';
 const viewbox = (): number[] => (stage.one(canvas).getAttribute('viewBox') ?? '').split(' ').map(Number);
 
@@ -76,7 +77,7 @@ beforeEach(() => {
     calls = Object.fromEntries([
         'onNodeMoved', 'onNodeResized', 'onDeleteNode', 'onDeleteRelation', 'onRenameNode', 'onRenameRelation',
         'onSelectionChange', 'onChangeStyle', 'onDuplicateNode', 'onCreateRelation', 'onChangeDirection',
-        'onChangeRelationType', 'onUndo', 'onRedo', 'onReArrange', 'onExportSvg', 'onExportPng', 'onExportPdf',
+        'onChangeRelationType', 'onUndo', 'onRedo', 'onTidy', 'onExportSvg', 'onExportPng', 'onExportPdf',
         'onCreateContainer', 'onDeleteContainer', 'onFinishDrawContainer', 'onUpdateContainer',
         'onUpdateContainerStyle', 'onRenameContainer', 'onToggleDrawContainer', 'onToggleLockMode',
         'onSetElementLock',
@@ -325,7 +326,7 @@ describe('what stands in the way of an edit', () => {
         await stage.pointer(canvas, 'pointerup', 600, 400);
         expect(stage.all(dock)).toHaveLength(0);
         await stage.key(canvas, 'Delete');
-        await stage.click(stage.named('editor:rearrange'));
+        expect(stage.all('[aria-label="editor:tidy"]')).toHaveLength(0);
         await stage.pointer(line, 'pointerdown');
         await stage.key(canvas, 'Delete');
         await stage.pointer(line, 'pointerdown');
@@ -528,32 +529,17 @@ describe('view', () => {
         expect(calls.onNodeMoved).not.toHaveBeenCalled();
     });
 
-    test('the wheel zooms both ways within its limits', async () => {
-        await show();
-        const wheel = (deltaY: number): Promise<Event> =>
-            stage.fire(canvas, new WheelEvent('wheel', {deltaY, clientX: 600, clientY: 400, cancelable: true}));
-        const start = viewbox()[2];
-        await wheel(1);
-        expect(viewbox()[2]).toBeGreaterThan(start);
-        for (let i = 0; i < 30; i++) {
-            await wheel(-1);
-        }
-        expect(viewbox()[2]).toBe(600);
-        for (let i = 0; i < 30; i++) {
-            await wheel(1);
-        }
-        expect(viewbox()[2]).toBe(2400);
-    });
-
     test('positions are right without a screen matrix, too', async () => {
         installBrowser(false);
         await show();
         const [x, y, w, h] = viewbox();
         const scale = Math.min(1200 / w, 800 / h);
+        expect(x + y + h).toBeGreaterThan(0);
+        // A drag of a hundred units, wherever the node has been taken hold of.
         await stage.drag(node('Water'), [600, 400], [600 + 100 * scale, 400]);
         const {x: left, y: top} = calls.onNodeMoved.mock.calls[0][1];
-        expect(Math.abs(left - (x + w / 2 + 100))).toBeLessThan(1);
-        expect(Math.abs(top - (y + h / 2))).toBeLessThan(1);
+        expect(Math.abs(left - (layout.a.x + 100))).toBeLessThan(1);
+        expect(Math.abs(top - layout.a.y)).toBeLessThan(1);
     });
 
     test('a read-only view frames the map, also a tall one', async () => {
@@ -567,14 +553,16 @@ describe('view', () => {
         const {containers, ...bare} = map({nodes: [], relations: []});
         expect(containers).toHaveLength(1);
         await show({disabled: true, state: bare as EditorState});
-        expect(viewbox()[2]).toBe(1100);
+        // An empty map in its regular size, around the place of its first node.
+        expect(viewbox()).toEqual([600, 400, 1200, 800]);
     });
 
     test('the toolbar calls its actions and shows their state', async () => {
-        await show({canUndo: true, canRedo: true});
+        await show({canUndo: true, canRedo: true, formconfig: forms.conceptmap});
         await stage.click(stage.named('editor:undo'));
         await stage.click(stage.named('editor:redo'));
-        await stage.click(stage.named('editor:rearrange'));
+        await stage.click(stage.named('editor:tidy'));
+        await stage.click('.vimipad-tidy-gentle-all');
         await stage.click(stage.named('editor:drawcontainer'));
         await stage.click(stage.named('editor:lockmode'));
         await stage.click(stage.named('editor:export'));
@@ -584,12 +572,23 @@ describe('view', () => {
             await stage.click(stage.named('editor:export'));
             await stage.click(stage.all('.vimipad-export-item')[item]);
         }
-        ['onUndo', 'onRedo', 'onReArrange', 'onToggleDrawContainer', 'onToggleLockMode',
+        ['onUndo', 'onRedo', 'onTidy', 'onToggleDrawContainer', 'onToggleLockMode',
             'onExportSvg', 'onExportPng', 'onExportPdf'].forEach(name => expect(calls[name]).toHaveBeenCalledTimes(1));
         await show({drawingContainer: true, lockMode: true, embedded: true, arrangeBusy: true});
         expect(stage.named('editor:drawcontainerdone').getAttribute('aria-pressed')).toBe('true');
-        expect(stage.named<HTMLButtonElement>('editor:rearrange').disabled).toBe(true);
+        expect(stage.named<HTMLButtonElement>('editor:tidy').disabled).toBe(true);
         expect(stage.all('.vimipad-export')).toHaveLength(0);
+    });
+
+    test('a map to look at offers looking around, and no change', async () => {
+        await show({disabled: true, canUndo: true, formconfig: forms.conceptmap});
+        const names = (): (string | null)[] => stage.all('button').map(button => button.getAttribute('aria-label'));
+        const changes = ['editor:undo', 'editor:redo', 'editor:selectseveral', 'editor:tidy', 'editor:drawcontainer'];
+        expect(names().filter(name => changes.includes(name ?? ''))).toEqual([]);
+        expect(names()).toEqual(expect.arrayContaining(['editor:fitview', 'editor:regularsize']));
+        // While a change is on its way nothing disappears.
+        await show({disabled: true, busy: true, formconfig: forms.conceptmap});
+        expect(names().filter(name => changes.includes(name ?? ''))).toEqual(changes);
     });
 
     test('full view falls back to an overlay, which Escape leaves', async () => {

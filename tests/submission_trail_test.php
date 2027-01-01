@@ -106,5 +106,24 @@ final class submission_trail_test extends \advanced_testcase {
             $this->assertSame((string) $instance->cmid, $event->get_url()->param('id'));
             $this->assertArrayHasKey('db', $class::get_objectid_mapping());
         }
+        // The same for the events about single steps, all of them.
+        $steps = \core_component::get_component_classes_in_namespace('mod_vimipad', 'event');
+        $steps = array_filter(
+            array_keys($steps),
+            static fn(string $one): bool => is_subclass_of($one, local\activity_event::class)
+        );
+        $this->assertCount(11, $steps);
+        foreach ($steps as $class) {
+            $event = $class::create([
+                'objectid' => (int) $instance->id, 'context' => $context, 'other' => ['count' => 3, 'format' => 'json'],
+            ]);
+            $event->trigger();
+            $this->assertStringNotContainsString('[[', $event->get_name());
+            $this->assertStringContainsString("'" . $instance->cmid . "'", $event->get_description());
+            $this->assertSame((string) $instance->cmid, $event->get_url()->param('id'));
+            $this->assertSame($event->objecttable, $class::get_objectid_mapping()['db']);
+            $this->assertFalse($class::get_other_mapping());
+        }
+        $this->assertDebuggingNotCalled();
     }
 }

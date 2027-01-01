@@ -66,10 +66,46 @@ $functions = [
         'capabilities' => 'mod/vimipad:editown, mod/vimipad:editgroup',
     ],
 
+    'mod_vimipad_apply_arrangement' => [
+        'classname' => 'mod_vimipad\external\apply_arrangement',
+        'methodname' => 'execute',
+        'description' => 'Give a map a new arrangement of nodes, containers and relations, all of it or nothing.',
+        'type' => 'write',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:editown, mod/vimipad:editgroup',
+    ],
+
+    'mod_vimipad_get_contributions' => [
+        'classname' => 'mod_vimipad\external\get_contributions',
+        'methodname' => 'execute',
+        'description' => 'Who has done what up to a submission, for the person who grades it.',
+        'type' => 'read',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:grade',
+    ],
+
+    'mod_vimipad_get_history' => [
+        'classname' => 'mod_vimipad\external\get_history',
+        'methodname' => 'execute',
+        'description' => 'How a map came about between two of its states, step by step.',
+        'type' => 'read',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:view',
+    ],
+
     'mod_vimipad_poll_changes' => [
         'classname' => 'mod_vimipad\external\poll_changes',
         'methodname' => 'execute',
         'description' => 'Poll for operations since a revision, the current layout and active element leases.',
+        'type' => 'read',
+        'ajax' => true,
+        'capabilities' => 'mod/vimipad:view',
+    ],
+
+    'mod_vimipad_get_push_subscription' => [
+        'classname' => 'mod_vimipad\external\get_push_subscription',
+        'methodname' => 'execute',
+        'description' => 'Subscribe once more to the hints about changes of a map, after the connection to the hub was lost.',
         'type' => 'read',
         'ajax' => true,
         'capabilities' => 'mod/vimipad:view',

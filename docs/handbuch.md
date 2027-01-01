@@ -12,12 +12,15 @@ Abschnitt ist als **Schritt-für-Schritt-Checkliste** angelegt. Legende:
   - [1.4 KI-Subsystem aktivieren](#14-ki-subsystem-aktivieren)
   - [1.5 Aktivität anlegen](#15-aktivität-anlegen)
 - [2. Darstellungsformen](#2-darstellungsformen)
+  - [2.1 Zeichenfläche und Aufräumen](#21-zeichenfläche-und-aufräumen)
+  - [2.2 Zwischenstände und Wiedergabe](#22-zwischenstände-und-wiedergabe)
 - [3. Bewertung](#3-bewertung)
   - [3.1 Bewertung einrichten](#31-bewertung-einrichten)
   - [3.2 Rubrik / Bewertungsleitfaden](#32-rubrik--bewertungsleitfaden)
   - [3.3 Automatische Bewertungsmechanismen](#33-automatische-bewertungsmechanismen)
   - [3.4 Peer-Review](#34-peer-review)
   - [3.5 KI-gestütztes Feedback](#35-ki-gestütztes-feedback)
+  - [3.6 Beiträge zu einer Abgabe](#36-beiträge-zu-einer-abgabe)
 - [Verwandte Dokumente](#verwandte-dokumente)
 
 ---
@@ -53,8 +56,8 @@ werden beim Upgrade automatisch mitinstalliert.
 
 | Einstellung | Wirkung |
 |-------------|---------|
-| `arrangeiterations` ✅ | Iterationsobergrenze des „Anordnen"-Solvers pro Klick (Default 500). |
-| `arrangeshrink` ✅ | Ob „Anordnen" zu große Container auf ihre Mitglieder schrumpfen darf (Default an). |
+| `arrangeiterations` ✅ | Wie lange ein Netz bei „Neu anordnen" verbessert wird (Default 500). |
+| `arrangeshrink` ✅ | Ob „Neu anordnen" zu große Container auf ihre Mitglieder schrumpfen darf (Default an). |
 | `pollinterval`, `polladaptive`, `pollmin`, `pollmax`, `leasetimeout` ✅ | Kollaborations-Polling (siehe 1.3). |
 | `enableai` ✅ | Globaler KI-Schalter (siehe 1.4). |
 
@@ -84,10 +87,20 @@ Revisionsnummer; die eigentlichen Operationen holt der Client weiterhin über de
 serverautoritativen `get_operations`-Pfad (dem Hub wird nicht vertraut). Die
 Ereignisse sind als privat gekennzeichnet: Der Hub gibt sie nur an Abonnenten
 weiter, deren Token genau diese Map nennt. Ein solches Token bekommt nur, wer die
-Map öffnen darf; es gilt eine Stunde. Antwortet der Hub nicht, wartet der Server
+Map öffnen darf; es gilt eine Stunde. Bricht die Verbindung ab, meldet sich der Editor ohne
+Neuladen wieder an, zuerst nach zwei Sekunden, dann in wachsenden, zufällig gestreuten Abständen
+bis zu einer Minute. Für jeden Versuch holt er bei Moodle ein neues Token. Wer die Map nicht
+mehr öffnen darf, bekommt keines, und eine bestehende Verbindung endet. Antwortet der Hub nicht, wartet der Server
 höchstens zwei Sekunden, und die Änderung ist trotzdem gespeichert. Gemeldet wird erst,
 wenn alles gespeichert ist: ein Import meldet jede Map einmal am Ende, ein abgebrochener
 gar nichts.
+
+**Lohnt sich das?** Push macht das gemeinsame Arbeiten schneller, entlastet den Server aber nicht: Beim Arbeiten fallen
+etwas mehr Abfragen an. Treffen viele Hinweise kurz nacheinander ein, holt eine Abfrage alles zusammen, und je langsamer
+der Server antwortet, desto größer werden die Abstände. Sinnvoll für kleine Gruppen, die gleichzeitig an einer Map arbeiten,
+wenn der Server Reserven hat. **Empfehlung:** Push ausgeschaltet lassen, bis die eigene Anlage gemessen ist. Auf einem Server mit zwei
+Kernen und acht PHP-Prozessen war bei 40 Personen, die im selben Moment schreiben, die Grenze von 1500 ms gerade noch eingehalten, für mehr
+ist keine Reserve da. Messung: [`tests/load/README.md`](../tests/load/README.md).
 
 **Warum Mercure:** ein einzelnes, eigenständiges Go-Binary (Caddy-basiert, mit
 eigenem TLS) — **keine Abhängigkeit von nginx oder Apache**, keine mitgelieferte
@@ -162,7 +175,8 @@ dort, zum Beispiel auf `127.0.0.1`, müssen Adresse und Port freigegeben sein.
 **Prüfen:** Zwei Nutzer in einer geteilten Map; eine Änderung des einen erscheint
 beim anderen **nahezu sofort** (statt erst nach dem Poll-Intervall). Bei
 gestopptem Mercure-Dienst funktioniert die Zusammenarbeit unverändert weiter,
-nur wieder mit Poll-Latenz.
+nur wieder mit Poll-Latenz. Läuft der Dienst wieder, ist der Editor spätestens nach gut
+einer Minute neu angemeldet, ohne dass jemand die Seite neu lädt.
 
 ### 1.4 KI-Subsystem aktivieren
 
@@ -254,7 +268,7 @@ Bifurkation und ihr Layout-Verhalten (Richtung/Ordnung) selbst.
 
 **Umgesetzt ✅**
 
-| Profil | Charakter | Layout-Verhalten (Anordnen) |
+| Profil | Charakter | Layout-Verhalten |
 |--------|-----------|-----------------------------|
 | **Concept Map** | Begriffe + benannte Relationen | Geschwisterordnung horizontal, keine erzwungene Richtung |
 | **Mindmap** | zentraler Knoten, radiale Äste | zyklischer Ordnungserhalt um Hubs |
@@ -274,19 +288,45 @@ Bifurkation und ihr Layout-Verhalten (Richtung/Ordnung) selbst.
 **Typisierte Relationen:** Mehrere Formen bieten feste Relationstypen: Argumentkarte *Stütze*/*Angriff*,
 Wirkungskarte *positiv (+)*/*negativ (−)*, Ontologie und semantisches Netz
 *is-a*/*Instanz-von*/*part-of*/*hat-Eigenschaft*/*assoziiert*, Flussdiagramm
-*Abfolge*/*Ja*/*Nein*. Einige tragen Layout-Wirkung (Angriff stößt ab, is-a
-gerichtet in der Ontologie, part-of bindet enger). Angriffskanten ruhen länger (Zweig-
-Repulsion), sodass angreifende Äste weiter abstehen. Der Auswahl-Dialog zum
-Setzen des Relationstyps und die farbliche Unterscheidung folgen als nächster
-Schritt; die Layout- und Contract-Grundlage ist umgesetzt.
-
-Damit sind alle für 0.8.x geplanten Darstellungsformen umgesetzt (Details und Formeln der Layout-Terme: [`design/potential-arrange-1.1.md`](design/potential-arrange-1.1.md)).
+*Abfolge*/*Ja*/*Nein*. Einige wirken beim Aufräumen: Welche Relationen die Anordnung führen und wie lang sie
+werden, legt das Subplugin der Form fest ([`design/tidying-up.md`](design/tidying-up.md)).
 
 **So wählen/prüfen Sie eine Form:**
 1. Beim Anlegen unter **Standard-Profil** wählen (1.5).
-2. Im Editor Knoten/Relationen anlegen; **Anordnen** ordnet gemäß dem Profil.
+2. Im Editor Knoten/Relationen anlegen; **Aufräumen → Neu anordnen** ordnet gemäß dem Profil.
 3. In der **Container-Formleiste** lassen sich Container-Formen (Rechteck/
    abgerundet/Ellipse) einstellen.
+
+---
+
+### 2.1 Zeichenfläche und Aufräumen
+
+- Die Zeichenfläche hat **keinen Rand**. Wird ein Element an die Kante gezogen, läuft der Ausschnitt mit.
+- **Einpassen** zeigt die gesamte Map. **100 %** stellt die reguläre Größe her, die Bildmitte bleibt, wo sie ist. Beides
+  gibt es auch bei Maps, die nur angezeigt werden. Umsehen ändert weder die Map noch die Ansicht anderer.
+- **Aufräumen** gibt es in zwei Arten, jeweils für die gesamte Map oder die Auswahl:
+
+| Art | Wirkung |
+|---|---|
+| **Behutsam aufräumen** | verschiebt nur, was anderem im Weg ist |
+| **Neu anordnen** | berechnet die Anordnung aus der Struktur der Map |
+
+- Auswählen: Klick mit Umschalt oder Strg, oder die Schaltfläche **Mehrere Elemente auswählen** (auch mit Tastatur und Finger).
+- Inhalte von Containern bleiben darin, Gesperrtes bleibt liegen. Geht etwas nicht auf, ändert sich nichts, und die
+  Meldung nennt die Elemente, an denen es liegt.
+- Aufräumen ist **ein** Schritt und lässt sich mit einem Klick zurücknehmen.
+
+### 2.2 Zwischenstände und Wiedergabe
+
+1. Reiter **Journal & Abgabe** → **Aktuellen Stand festhalten**. Das ist keine Abgabe: Nichts wird gesperrt, bewertet
+   oder abgeschlossen, und in einer Galerie erscheint der Stand nicht. Je Map sind 200 Zwischenstände möglich.
+2. In der Liste **Stände der Map** lässt sich jeder Stand anzeigen oder bis zu ihm abspielen, auch von einem anderen
+   Stand aus.
+3. Die Wiedergabe geht Schritt für Schritt vor, nennt, wer etwas getan hat, und hebt hervor, was sich geändert hat.
+   Bis zu 60 Sekunden zwischen zwei Schritten laufen in der gewählten Geschwindigkeit. Längere Abstände werden durch eine
+   Pause ersetzt: keine, 1 Sekunde, 3 Sekunden oder flexibel.
+
+Lehrende finden die Wiedergabe auch bei der Abgabe im Reiter **Bewertung**. In einer Galerie gibt es keine Wiedergabe.
 
 ---
 
@@ -331,6 +371,13 @@ heißt „keine Bewertung“ und ist etwas anderes als 0. Alles andere wird mit 
 abgelehnt, und nichts ändert sich. Feedback ohne Punkte ist möglich und erreicht die
 Lernenden. Bei einer gemeinsamen Map bekommen nur Mitglieder eine Bewertung, die abgeben
 dürfen; wer eine Gruppe nur betreut, bekommt keine.
+
+**Wieder öffnen:** Öffnet eine Lehrkraft eine Abgabe wieder, ist sie keine Abgabe mehr. Sie
+fehlt in der Abgabenliste, in Live-Galerien und bei den offenen Peer-Reviews, bis die Map neu
+abgegeben wird. Eine Galerie mit gespeicherten Kopien folgt bei der nächsten Aktualisierung.
+Ohne Note lässt sie sich so lange nicht bewerten; eine vergebene Note bleibt und lässt sich
+berichtigen. Jede Abgabe wird mit ihrem Zeitpunkt für sich gespeichert, auch frühere bleiben
+erhalten. Als Abgabe zählt immer nur die letzte.
 
 **Gesperrte Elemente (Vorlagen):** Lehrende können Elemente sperren, zum Beispiel in
 einer vorgegebenen Map. Lernende können gesperrte Elemente nicht ändern und die Sperre
@@ -421,13 +468,22 @@ sendet **nie** ungeprüft an Lernende.
 `aienabled` ist der Entwurfs-Button nicht verfügbar; mit allen drei aktiv liefert
 er einen editierbaren Textvorschlag.
 
+### 3.6 Beiträge zu einer Abgabe
+
+Wer eine Abgabe bewerten darf, kann darunter die **Beiträge** abrufen: Schritte nach Art, Tage, Elemente und Texte jeder
+Person bis zu dieser Abgabe, dazu der Vergleich mit der Gruppe und den anderen Maps der Aktivität. Import und
+Aufräumen zählen als je ein Schritt.
+
+Die Zahlen sind Einträge eines Protokolls. Sie sagen nichts über Qualität und nichts darüber, wessen Idee etwas war. Eine
+Note wird daraus nicht berechnet. Lernende sehen die Auswertung nicht.
+
 ---
 
 ## Verwandte Dokumente
-- Roadmap & Versionsplanung: [`design/roadmap.md`](design/roadmap.md)
+- Roadmap & Versionsplanung: [`roadmap.md`](roadmap.md)
 - Bewertungs-Architektur (Scorer, Verfahren): [`design/assessment_architecture.md`](design/assessment_architecture.md)
 - Öffentliche API / abgeleitete Plugins: [`design/public-api.md`](design/public-api.md)
-- Anordnen-Umbau 1.1 (rein potenzialbasiert): [`design/potential-arrange-1.1.md`](design/potential-arrange-1.1.md)
+- Aufräumen: [`design/tidying-up.md`](design/tidying-up.md)
 - Nicht-CI-Tests (JMeter/k6/Playwright): [`testing/non-ci-tests.md`](testing/non-ci-tests.md)
 - Testumgebung aufsetzen: [`dev/moodle-test-environment-setup.md`](dev/moodle-test-environment-setup.md)
 - Barrierefreiheit: [`design/barrierearmut.md`](design/barrierearmut.md)

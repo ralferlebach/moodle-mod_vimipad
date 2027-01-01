@@ -95,10 +95,27 @@ class scorer extends base_scorer {
 
         $reference = reset($references);
 
-        [$conceptf1, $cmatched, $cmissing, $cextra] =
-            $this->compare_labels($submission->concept_labels(), $reference->concept_labels(), $matcher);
-        [$propf1, $pmatched, $pmissing, $pextra] =
-            $this->compare_propositions($submission->propositions, $reference->propositions, $matcher);
+        // The concepts are also the ends of the propositions. A map can have thousands of them,
+        // so each label is compared with each only once.
+        $subnumbers = self::numbers($submission);
+        $refnumbers = self::numbers($reference);
+        $weights = [];
+        foreach ($subnumbers as $label => $i) {
+            foreach ($refnumbers as $candidate => $j) {
+                $weights[$i][$j] = $matcher->weight((string) $label, (string) $candidate);
+            }
+        }
+        [$conceptf1, $cmatched, $cmissing, $cextra] = $this->compare_labels(
+            $submission->concept_labels(),
+            $reference->concept_labels(),
+            $weights
+        );
+        [$propf1, $pmatched, $pmissing, $pextra] = $this->compare_propositions(
+            array_values($submission->propositions),
+            array_values($reference->propositions),
+            [$subnumbers, $refnumbers, $weights],
+            $matcher
+        );
 
         // Only what the reference contains can be asked for. Without relations in it,
         // the concepts alone decide, and an identical map gets the full score.
@@ -115,150 +132,113 @@ class scorer extends base_scorer {
     }
 
     /**
+     * The distinct labels of a map, numbered. The concepts come first and in order.
+     *
+     * @param submission $map The map.
+     * @return array<string|int,int> The numbers by label.
+     */
+    private static function numbers(submission $map): array {
+        $ends = [];
+        foreach ($map->propositions as $proposition) {
+            $ends[$proposition['source']] = $proposition['source'];
+            $ends[$proposition['target']] = $proposition['target'];
+        }
+        return array_flip(array_values(array_unique([...$map->concept_labels(), ...array_values($ends)])));
+    }
+
+    /**
      * Compare two label sets, returning [f1, matched, missing, extra].
      *
      * @param string[] $sub Submission labels.
      * @param string[] $ref Reference labels.
-     * @param matcher $matcher The matcher.
+     * @param array[] $weights How well they match, by their numbers.
      * @return array{0: float, 1: string[], 2: string[], 3: string[]}
      */
-    private function compare_labels(array $sub, array $ref, matcher $matcher): array {
-        $recall = $this->coverage($ref, $sub, $matcher);
-        $precision = $this->coverage($sub, $ref, $matcher);
-        $f1 = ($precision + $recall) > 0 ? (2 * $precision * $recall) / ($precision + $recall) : 0.0;
-
-        $matched = [];
-        $missing = [];
-        foreach ($ref as $label) {
-            if ($this->best_weight($label, $sub, $matcher) >= self::MATCH_THRESHOLD) {
-                $matched[] = $label;
-            } else {
-                $missing[] = $label;
+    private function compare_labels(array $sub, array $ref, array $weights): array {
+        $bestsub = array_fill(0, count($sub), 0.0);
+        $bestref = array_fill(0, count($ref), 0.0);
+        foreach (array_keys($bestsub) as $i) {
+            foreach (array_keys($bestref) as $j) {
+                $weight = $weights[$i][$j];
+                $bestsub[$i] = max($bestsub[$i], $weight);
+                $bestref[$j] = max($bestref[$j], $weight);
             }
         }
-        $extra = [];
-        foreach ($sub as $label) {
-            if ($this->best_weight($label, $ref, $matcher) < self::MATCH_THRESHOLD) {
-                $extra[] = $label;
-            }
-        }
-        return [$f1, $matched, $missing, $extra];
-    }
-
-    /**
-     * Average best match weight of each needle against the haystack.
-     *
-     * @param string[] $needles The labels to cover.
-     * @param string[] $haystack The labels to cover them with.
-     * @param matcher $matcher The matcher.
-     * @return float
-     */
-    private function coverage(array $needles, array $haystack, matcher $matcher): float {
-        if (empty($needles)) {
-            return 0.0;
-        }
-        $sum = 0.0;
-        foreach ($needles as $needle) {
-            $sum += $this->best_weight($needle, $haystack, $matcher);
-        }
-        return $sum / count($needles);
-    }
-
-    /**
-     * The best match weight of a label against a set of candidates.
-     *
-     * @param string $label The label.
-     * @param string[] $candidates The candidate labels.
-     * @param matcher $matcher The matcher.
-     * @return float
-     */
-    private function best_weight(string $label, array $candidates, matcher $matcher): float {
-        $best = 0.0;
-        foreach ($candidates as $candidate) {
-            $weight = $matcher->weight($label, $candidate);
-            if ($weight > $best) {
-                $best = $weight;
-            }
-        }
-        return $best;
+        return $this->breakdown($sub, $ref, $bestsub, $bestref);
     }
 
     /**
      * Compare two proposition sets, returning [f1, matched, missing, extra].
      *
+     * Endpoints must both match in the same direction; the relation label then
+     * modulates the weight (unlabelled on both sides counts as a match). The labels of
+     * the relations are compared only where they can still make a difference.
+     *
      * @param array[] $sub Submission propositions.
      * @param array[] $ref Reference propositions.
+     * @param array $ends The numbers of the labels on both sides, and how well these match.
      * @param matcher $matcher The matcher.
      * @return array{0: float, 1: string[], 2: string[], 3: string[]}
      */
-    private function compare_propositions(array $sub, array $ref, matcher $matcher): array {
-        $recall = $this->proposition_coverage($ref, $sub, $matcher);
-        $precision = $this->proposition_coverage($sub, $ref, $matcher);
+    private function compare_propositions(array $sub, array $ref, array $ends, matcher $matcher): array {
+        [$subnumbers, $refnumbers, $weights] = $ends;
+        $refends = array_map(
+            static fn(array $candidate): array => [$refnumbers[$candidate['source']], $refnumbers[$candidate['target']]],
+            $ref
+        );
+        $bestsub = array_fill(0, count($sub), 0.0);
+        $bestref = array_fill(0, count($ref), 0.0);
+        foreach ($sub as $i => $proposition) {
+            $sources = $weights[$subnumbers[$proposition['source']]] ?? [];
+            $targets = $weights[$subnumbers[$proposition['target']]] ?? [];
+            foreach ($refends as $j => [$source, $target]) {
+                $atmost = $sources[$source] * $targets[$target];
+                if ($atmost <= $bestsub[$i] && $atmost <= $bestref[$j]) {
+                    continue;
+                }
+                $relation = $this->relation_weight($proposition['relation'], $ref[$j]['relation'], $matcher);
+                $weight = $atmost * (0.5 + 0.5 * $relation);
+                $bestsub[$i] = max($bestsub[$i], $weight);
+                $bestref[$j] = max($bestref[$j], $weight);
+            }
+        }
+        return $this->breakdown(
+            array_map([self::class, 'propstr'], $sub),
+            array_map([self::class, 'propstr'], $ref),
+            $bestsub,
+            $bestref
+        );
+    }
+
+    /**
+     * The F1 value of a comparison, and what was found, is missing or superfluous.
+     *
+     * @param string[] $sub What the submission has.
+     * @param string[] $ref What the reference has.
+     * @param float[] $bestsub The best weight of each part of the submission.
+     * @param float[] $bestref The best weight of each part of the reference.
+     * @return array{0: float, 1: string[], 2: string[], 3: string[]}
+     */
+    private function breakdown(array $sub, array $ref, array $bestsub, array $bestref): array {
+        $precision = $sub === [] ? 0.0 : array_sum($bestsub) / count($sub);
+        $recall = $ref === [] ? 0.0 : array_sum($bestref) / count($ref);
         $f1 = ($precision + $recall) > 0 ? (2 * $precision * $recall) / ($precision + $recall) : 0.0;
 
         $matched = [];
         $missing = [];
-        foreach ($ref as $proposition) {
-            if ($this->best_proposition_weight($proposition, $sub, $matcher) >= self::MATCH_THRESHOLD) {
-                $matched[] = self::propstr($proposition);
+        foreach ($ref as $j => $name) {
+            if ($bestref[$j] >= self::MATCH_THRESHOLD) {
+                $matched[] = $name;
             } else {
-                $missing[] = self::propstr($proposition);
+                $missing[] = $name;
             }
         }
-        $extra = [];
-        foreach ($sub as $proposition) {
-            if ($this->best_proposition_weight($proposition, $ref, $matcher) < self::MATCH_THRESHOLD) {
-                $extra[] = self::propstr($proposition);
-            }
-        }
+        $extra = array_values(array_filter(
+            $sub,
+            static fn(int $i): bool => $bestsub[$i] < self::MATCH_THRESHOLD,
+            ARRAY_FILTER_USE_KEY
+        ));
         return [$f1, $matched, $missing, $extra];
-    }
-
-    /**
-     * Average best proposition match weight of each needle against the haystack.
-     *
-     * @param array[] $needles The propositions to cover.
-     * @param array[] $haystack The propositions to cover them with.
-     * @param matcher $matcher The matcher.
-     * @return float
-     */
-    private function proposition_coverage(array $needles, array $haystack, matcher $matcher): float {
-        if (empty($needles)) {
-            return 0.0;
-        }
-        $sum = 0.0;
-        foreach ($needles as $needle) {
-            $sum += $this->best_proposition_weight($needle, $haystack, $matcher);
-        }
-        return $sum / count($needles);
-    }
-
-    /**
-     * The best directional match weight of a proposition against candidates.
-     *
-     * Endpoints must both match in the same direction; the relation label then
-     * modulates the weight (unlabelled on both sides counts as a match).
-     *
-     * @param array $proposition The proposition ['source','relation','target'].
-     * @param array[] $candidates The candidate propositions.
-     * @param matcher $matcher The matcher.
-     * @return float
-     */
-    private function best_proposition_weight(array $proposition, array $candidates, matcher $matcher): float {
-        $best = 0.0;
-        foreach ($candidates as $candidate) {
-            $sourceweight = $matcher->weight($proposition['source'], $candidate['source']);
-            $targetweight = $matcher->weight($proposition['target'], $candidate['target']);
-            if ($sourceweight <= 0.0 || $targetweight <= 0.0) {
-                continue;
-            }
-            $relationweight = $this->relation_weight($proposition['relation'], $candidate['relation'], $matcher);
-            $weight = $sourceweight * $targetweight * (0.5 + 0.5 * $relationweight);
-            if ($weight > $best) {
-                $best = $weight;
-            }
-        }
-        return $best;
     }
 
     /**

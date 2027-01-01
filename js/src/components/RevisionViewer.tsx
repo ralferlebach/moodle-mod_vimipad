@@ -20,7 +20,6 @@ import {RelationListView} from './RelationListView';
 import {computeLayout} from '../graph/autolayout';
 import {decodeLayout} from '../canvas/layout_codec';
 import {EditorState} from '../store/reducer';
-import {isHistoryIncomplete} from './RevisionPlayer';
 
 interface Props {
     api: ApiClient;
@@ -39,6 +38,48 @@ const noop = (): void => {
     // Read-only: element mutations are intentionally inert.
 };
 
+/** A deterministic per-element fingerprint over the fields that affect rendering. */
+function stateFingerprint(s: EditorState): string {
+    const parts: string[] = [];
+    for (const n of s.nodes ?? []) {
+        parts.push('n|' + n.stableid + '|' + n.type + '|' + n.label + '|'
+            + (n.content ?? '') + '|' + (n.metadatajson ?? ''));
+    }
+    for (const r of s.relations ?? []) {
+        parts.push('r|' + r.stableid + '|' + r.type + '|' + r.sourceid + '|' + r.targetid
+            + '|' + String(r.direction) + '|' + r.label + '|' + (r.metadatajson ?? ''));
+    }
+    for (const c of s.containers ?? []) {
+        parts.push('c|' + c.stableid + '|' + c.type + '|' + c.label + '|'
+            + (c.geometryjson ?? '') + '|' + (c.metadatajson ?? ''));
+    }
+    parts.sort();
+    return parts.join('\n');
+}
+
+/**
+ * Whether the op-log history is incomplete for this map: the live current map
+ * is not an exact reproduction of what the replay reconstructs at its final
+ * revision. This happens when elements were created before the op-log existed
+ * (or imported by a legacy path). Only compared when both refer to the same
+ * workspace.
+ *
+ * The comparison is a content fingerprint over every element's rendering fields
+ * (type, label, content, endpoints, direction, geometry, metadata), not merely
+ * the stable-id sets, so a mismatch that keeps the same ids but changes content
+ * (e.g. a rename or retarget the replay is missing) is still detected.
+ *
+ * @param live The live current state (from get_workspace).
+ * @param reconstructed The reconstruction at the final revision.
+ * @returns True if the replay cannot faithfully show the map's development.
+ */
+export function isHistoryIncomplete(live: EditorState, reconstructed: EditorState): boolean {
+    if (live.workspaceid !== reconstructed.workspaceid) {
+        return false;
+    }
+    return stateFingerprint(live) !== stateFingerprint(reconstructed);
+}
+
 /**
  * Render a reconstructed, read-only snapshot of a map at a past revision.
  *
@@ -50,8 +91,8 @@ const noop = (): void => {
  * When the op-log is incomplete, however (elements created before the op-log
  * existed, or imported by a legacy path, have no create-operations to replay),
  * a faithful past state is impossible and the reconstruction would be missing
- * those elements entirely. In that case — detected exactly as RevisionPlayer
- * does, by fingerprinting the full replay against the live map — the viewer
+ * those elements entirely. In that case — detected
+ * by fingerprinting the full replay against the live map — the viewer
  * shows the current map with a clear notice instead of an empty canvas.
  *
  * @param props Component props.
@@ -72,7 +113,7 @@ export function RevisionViewer(props: Props): React.ReactElement {
         setLoading(true);
         (async () => {
             try {
-                // Detect an incomplete op-log the same way the player does: does
+                // Detect an incomplete op-log: does
                 // replaying the whole log reproduce the live map? Compare the live
                 // state to the reconstruction at the latest revision.
                 const live = await api.getWorkspace() as EditorState;
@@ -166,6 +207,7 @@ export function RevisionViewer(props: Props): React.ReactElement {
                     profile={state.profile}
                     formconfig={state.formconfig}
                     sizes={recorded.sizes}
+                    routes={recorded.routes}
                     disabled={true}
                     onNodeMoved={noop}
                     t={t}

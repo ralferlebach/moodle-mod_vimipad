@@ -28,6 +28,9 @@ namespace mod_vimipad\local\assess;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class exact_matcher implements matcher {
+    /** @var string[] Labels in the form in which they are compared, by the label. A map is compared label by label. */
+    private array $normalised = [];
+
     /**
      * 1.0 if the normalised labels are equal, else 0.0.
      *
@@ -36,8 +39,8 @@ class exact_matcher implements matcher {
      * @return float
      */
     public function weight(string $a, string $b): float {
-        $na = self::normalise($a);
-        $nb = self::normalise($b);
+        $na = $this->normalised[$a] ??= self::normalise($a);
+        $nb = $this->normalised[$b] ??= self::normalise($b);
         if ($na === '' || $nb === '') {
             return 0.0;
         }

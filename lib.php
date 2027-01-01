@@ -85,7 +85,7 @@ function vimipad_prepare_scorer_fields(stdClass $data): void {
 function vimipad_add_instance(stdClass $data, ?mod_vimipad_mod_form $mform = null): int {
     global $DB;
 
-    $data->timecreated = time();
+    $data->timecreated = \mod_vimipad\local\clock::now();
     $data->timemodified = $data->timecreated;
     vimipad_prepare_completion_fields($data);
     vimipad_prepare_scorer_fields($data);
@@ -113,7 +113,7 @@ function vimipad_update_instance(stdClass $data, ?mod_vimipad_mod_form $mform = 
     global $DB;
 
     $data->id = $data->instance;
-    $data->timemodified = time();
+    $data->timemodified = \mod_vimipad\local\clock::now();
     vimipad_prepare_completion_fields($data);
     vimipad_prepare_scorer_fields($data);
     \mod_vimipad\local\activity_settings::clean($data);
@@ -345,15 +345,21 @@ function vimipad_enforce_group_consistency(stdClass $data): void {
  * when the checkbox is off (or missing) the stored threshold is zeroed, which is
  * how the rule is treated as "off".
  *
+ * While the completion settings are locked, because somebody has already completed the
+ * activity, the form does not send the rules. The stored ones are then left alone.
+ *
  * @param stdClass $data Form data (modified in place).
+ * @param string $suffix The suffix of the element names in this form.
  * @return void
  */
-function vimipad_prepare_completion_fields(stdClass $data): void {
-    if (empty($data->completionminnodesenabled)) {
-        $data->completionminnodes = 0;
-    } else {
-        $data->completionminnodes = max(0, (int) ($data->completionminnodes ?? 0));
+function vimipad_prepare_completion_fields(stdClass $data, string $suffix = ''): void {
+    $minnodes = 'completionminnodes' . $suffix;
+    $enabled = 'completionminnodesenabled' . $suffix;
+    if (isset($data->completionunlocked) && !$data->completionunlocked) {
+        unset($data->$minnodes, $data->$enabled, $data->{'completionsubmit' . $suffix}, $data->{'completiongraded' . $suffix});
+        return;
     }
+    $data->$minnodes = empty($data->$enabled) ? 0 : max(0, (int) ($data->$minnodes ?? 0));
 }
 
 /**
@@ -505,19 +511,19 @@ function vimipad_get_user_grades(stdClass $instance, int $userid = 0): array {
  * @param stdClass $instance The vimipad instance record.
  * @param int $userid A specific user id, or 0 for all users.
  * @param bool $nullifnone Whether to push a null grade if none is found for a user.
- * @return void
+ * @return int GRADE_UPDATE_OK, or why the gradebook has not taken it, for example because it is locked.
  */
-function vimipad_update_grades(stdClass $instance, int $userid = 0, bool $nullifnone = true): void {
+function vimipad_update_grades(stdClass $instance, int $userid = 0, bool $nullifnone = true): int {
     $grades = vimipad_get_user_grades($instance, $userid);
 
     if (!empty($grades)) {
-        vimipad_grade_item_update($instance, $grades);
+        return vimipad_grade_item_update($instance, $grades);
     } else if ($userid && $nullifnone) {
-        $null = (object) ['userid' => $userid, 'rawgrade' => null];
-        vimipad_grade_item_update($instance, [$userid => $null]);
-    } else {
-        vimipad_grade_item_update($instance);
+        // The feedback goes with the grade. The gradebook keeps what it is not told about.
+        $null = (object) ['userid' => $userid, 'rawgrade' => null, 'feedback' => null];
+        return vimipad_grade_item_update($instance, [$userid => $null]);
     }
+    return vimipad_grade_item_update($instance);
 }
 
 /**

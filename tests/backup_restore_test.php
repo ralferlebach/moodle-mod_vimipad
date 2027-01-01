@@ -43,9 +43,10 @@ final class backup_restore_test extends \advanced_testcase {
      *
      * @param \stdClass $course The source course.
      * @param bool $userdata Whether to include user data.
+     * @param callable|null $change Changes the file with the activity in between.
      * @return int The new course id.
      */
-    private function backup_and_restore(\stdClass $course, bool $userdata): int {
+    private function backup_and_restore(\stdClass $course, bool $userdata, ?callable $change = null): int {
         global $USER, $CFG;
 
         $CFG->backup_file_logger_level = backup::LOG_NONE;
@@ -63,6 +64,11 @@ final class backup_restore_test extends \advanced_testcase {
         $backupid = $bc->get_backupid();
         $bc->execute_plan();
         $bc->destroy();
+        if ($change !== null) {
+            $files = glob(make_backup_temp_directory($backupid) . '/activities/vimipad_*/vimipad.xml');
+            $this->assertCount(1, $files);
+            file_put_contents($files[0], $change(file_get_contents($files[0])));
+        }
 
         $newcourseid = restore_dbops::create_new_course(
             $course->fullname,
@@ -140,7 +146,9 @@ final class backup_restore_test extends \advanced_testcase {
             'workspaceid' => $workspaceid, 'revision' => 2, 'snapshotjson' => '{"nodes":2}',
             'submittedby' => $USER->id, 'status' => 1, 'timecreated' => $now,
         ]);
-        $DB->set_field('vimipad_workspace', 'submittedsnapshotid', $snapshotid, ['id' => $workspaceid]);
+        $DB->update_record('vimipad_workspace', (object) [
+            'id' => $workspaceid, 'submittedsnapshotid' => $snapshotid, 'locked' => 1,
+        ]);
         $DB->insert_record('vimipad_annotation', (object) [
             'snapshotid' => $snapshotid, 'targettype' => 'node', 'targetstableid' => 'node_aaaaaaaaaaaa',
             'commenttext' => 'Good starting point', 'commentformat' => FORMAT_HTML,
@@ -271,6 +279,100 @@ final class backup_restore_test extends \advanced_testcase {
     }
 
     /**
+     * The history and the states in it lead to the same maps after a restore, under other ids.
+     *
+     * @return void
+     */
+    public function test_history_and_states(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $instance = $gen->create_module('vimipad', ['course' => $course->id]);
+        $learner = $gen->create_and_enrol($course, 'student');
+        $this->setUser($learner);
+        $context = \context_module::instance($instance->cmid);
+        $workspaces = new \mod_vimipad\local\service\workspace_service();
+        $workspace = $workspaces->get_or_create_for_user($instance, $context, (int) $learner->id);
+        $wsid = (int) $workspace->id;
+        $states = new \mod_vimipad\local\service\savepoint_service();
+        $make = static fn(
+            int $base,
+            string $id
+        ) => \mod_vimipad\external\apply_operation::execute($instance->cmid, $wsid, $base, 'node_create', json_encode(
+            ['stableid' => $id, 'type' => 'concept', 'label' => $id]
+        ));
+        $save = static fn(array $layout) => \mod_vimipad\external\save_layout::execute(
+            $instance->cmid,
+            $wsid,
+            json_encode(['v' => 1] + $layout),
+            '',
+            'merge'
+        );
+        $keep = static function (string $request) use ($DB, $states, $wsid, $learner): void {
+            $fresh = $DB->get_record('vimipad_workspace', ['id' => $wsid]);
+            $states->keep($fresh, 'conceptmap', (int) $learner->id, $states::position($fresh, 'conceptmap'), $request);
+        };
+        [$a, $b] = ['node_aaaaaaaaaaaa', 'node_bbbbbbbbbbbb'];
+        $make(0, $a);
+        $save(['pos' => [$a => ['x' => 1, 'y' => 1]]]);
+        $keep('one');
+        $make(1, $b);
+        $save(['pos' => [$b => ['x' => 9, 'y' => 9]], 'route' => ['rel_aaaaaaaaaaaa' => [
+            'a' => ['x' => 1, 'y' => 1], 'b' => ['x' => 9, 'y' => 9], 'p' => [['x' => 5, 'y' => 0]],
+        ]]]);
+        $save(['pos' => [$a => ['x' => 3, 'y' => 1]]]);
+        $keep('two');
+        (new \mod_vimipad\local\service\snapshot_service())->create_submission($instance, $workspace, $context, (int) $learner->id);
+        $films = static function (\stdClass $instance) use ($DB, $states): array {
+            $workspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $instance->id], '*', MUST_EXIST);
+            $cmid = (int) get_coursemodule_from_instance('vimipad', $instance->id)->id;
+            $out = [];
+            foreach ($states->states((int) $workspace->id, 'conceptmap') as $state) {
+                $film = \mod_vimipad\external\get_history::execute($cmid, (int) $workspace->id, 'start', $state->key);
+                $steps = array_map(static fn(array $step): array => array_diff_key($step, ['actor' => 1]), $film['steps']);
+                $out[] = [
+                    $state->submission,
+                    $state->number,
+                    $state->revision,
+                    $film['begin']['lastjson'],
+                    $film['begin']['layoutgap'],
+                    $steps,
+                ];
+            }
+            return $out;
+        };
+        $this->setAdminUser();
+        $before = $films($instance);
+        $this->assertCount(3, $before);
+        $copy = static fn(int $courseid): \stdClass => $DB->get_record('vimipad', ['course' => $courseid], '*', MUST_EXIST);
+        $this->assertEquals($before, $films($copy($this->backup_and_restore($course, true))));
+
+        // A backup of a former version has neither states nor a word about gaps. With 400 layouts there was one.
+        $old = static fn(string $xml): string => preg_replace(
+            ['~<savepoints>.*?</savepoints>~s', '~<historyfrom>.*?</historyfrom>~', '~<(layouthistid|origin|batch)>.*?</\\1>~'],
+            '',
+            $xml
+        );
+        $former = $copy($this->backup_and_restore($course, true, $old));
+        $this->assertCount(1, $films($former));
+        $this->assertFalse($films($former)[0][4]);
+        $row = [
+            'workspaceid' => $wsid,
+            'profile' => 'conceptmap',
+            'revision' => 2,
+            'layoutjson' => '{"v":1,"pos":{}}',
+            'timecreated' => 1,
+        ];
+        $DB->insert_records('vimipad_layouthist', array_fill(0, 400, (object) $row));
+        $this->assertTrue($films($copy($this->backup_and_restore($course, true, $old)))[0][4]);
+        $this->assertSame(0, $DB->count_records('vimipad_savepoint', ['workspaceid' => $DB->get_field('vimipad_workspace', 'id', [
+            'vimipadid' => $former->id,
+        ])]));
+    }
+
+    /**
      * Backup without user info restores the activity but no user content.
      *
      * @return void
@@ -393,6 +495,7 @@ final class backup_restore_test extends \advanced_testcase {
             FORMAT_PLAIN,
             2
         );
+        $DB->set_field('vimipad_snapshot', 'gradepending', 1, ['id' => $snapshot->id]);
 
         $newcourseid = $this->backup_and_restore($course, true);
         $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
@@ -401,7 +504,7 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertEquals($newgroup->id, $newworkspace->groupid);
         $this->assertNull($newworkspace->userid);
         $newsnapshot = $DB->get_record('vimipad_snapshot', ['workspaceid' => $newworkspace->id], '*', MUST_EXIST);
-        $this->assertEquals($newsnapshot->id, $newworkspace->submittedsnapshotid);
+        $this->assertEquals([$newsnapshot->id, 1], [$newworkspace->submittedsnapshotid, $newsnapshot->gradepending]);
         $this->assertEqualsCanonicalizing($members, array_map('intval', json_decode($newsnapshot->cohortjson, true)));
         $grades = $DB->get_records('vimipad_grade', ['vimipadid' => $restored->id]);
         $this->assertEqualsCanonicalizing($members, array_map('intval', array_column($grades, 'userid')));
@@ -505,5 +608,67 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame('Nice', $DB->get_field('vimipad_peerreview', 'reviewcomment', ['snapshotid' => $newsnapshot]));
         $this->assertSame('Today', $DB->get_field('vimipad_journalentry', 'entrytext', ['workspaceid' => $newworkspace->id]));
         $this->assertFalse($DB->record_exists('vimipad_gradeinstance', ['snapshotid' => $newsnapshot]));
+    }
+
+    /**
+     * Texts come back as they were. An element without a usable id of its own, which only a
+     * changed file can have, is left out instead of making the whole map unreadable or ending
+     * the restore.
+     *
+     * @return void
+     */
+    public function test_unusual_texts_and_broken_elements(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course();
+        $student = (int) $generator->create_and_enrol($course, 'student')->id;
+        $instance = $generator->create_module('vimipad', ['course' => $course->id]);
+        $maps = $generator->get_plugin_generator('mod_vimipad');
+        $workspace = $maps->create_workspace($instance, $student, [
+            ['stableid' => 'node_aaaaaaaaaaaa', 'label' => 'a<b'],
+            ['stableid' => 'node_bbbbbbbbbbbb', 'label' => '<script>x</script>', 'type' => 'is a'],
+            ['stableid' => 'node_<b>', 'label' => 'Broken'],
+        ]);
+        $relation = ['sourceid' => 'node_aaaaaaaaaaaa', 'targetid' => 'node_bbbbbbbbbbbb'];
+        $maps->create_relation($workspace, $relation + ['stableid' => 'rel_aaaaaaaaaaaa', 'label' => '<=']);
+        $maps->create_relation($workspace, $relation + ['stableid' => 'rel "x"', 'label' => 'Broken']);
+        foreach (['cont_aaaaaaaaaaaa' => 'x > y', '<c>' => 'Broken'] as $id => $label) {
+            $container = $maps->create_container($workspace, ['stableid' => $id, 'label' => $label]);
+            $maps->create_membership($container, ['itemstableid' => 'node_aaaaaaaaaaaa']);
+        }
+
+        $twice = static function (string $xml): string {
+            foreach (['node', 'relation', 'container'] as $kind) {
+                $copy = static fn(array $match): string => $match[0] . preg_replace(
+                    ['~ id="\d+"~', '~<label>.*?</label>~s'],
+                    [' id="99999"', '<label>Twice</label>'],
+                    $match[0],
+                    1
+                );
+                $xml = preg_replace_callback("~<$kind id=.*?</$kind>~s", $copy, $xml, 1, $count);
+                self::assertSame(1, $count);
+            }
+            return $xml;
+        };
+        $newcourseid = $this->backup_and_restore($course, true, $twice);
+        $restored = $DB->get_record('vimipad', ['course' => $newcourseid], '*', MUST_EXIST);
+        $cmid = (int) get_coursemodule_from_instance('vimipad', $restored->id)->id;
+        $map = \core_external\external_api::clean_returnvalue(
+            external\get_workspace::execute_returns(),
+            external\get_workspace::execute($cmid, 0, $student)
+        );
+        $this->assertSame(['a<b', '<script>x</script>'], array_column($map['nodes'], 'label'));
+        $this->assertSame(['concept', 'is a'], array_column($map['nodes'], 'type'));
+        $this->assertSame(['<='], array_column($map['relations'], 'label'));
+        $this->assertSame(['x > y'], array_column($map['containers'], 'label'));
+        $this->assertSame(1, $DB->count_records_sql(
+            'SELECT COUNT(1) FROM {vimipad_membership} m JOIN {vimipad_container} c ON c.id = m.containerid
+              WHERE c.workspaceid = ?',
+            [$map['workspaceid']]
+        ));
+        $log = $DB->get_fieldset_select('backup_logs', 'message', "message LIKE '%no id of its own%'");
+        $this->assertCount(6, $log);
     }
 }

@@ -4,9 +4,293 @@
 > (`$plugin->release` / `$plugin->version`). Some early Session-002 entries below
 > used an exploratory 0.5.0–0.9.1 numbering that was later reset to the 0.2.x
 > line; those entries are kept for historical reference only. The current
-> release line is **1.1.0**.
+> release line is **1.2.0**.
 
 
+
+## 1.2.0-dev, build 2027010100
+
+A state for development, not for real use. The other three plugins need their builds of the same number with it.
+
+### Fixed
+- In a fishbone without any relations, a new or copied concept no longer takes the spine away from the one that has it, and it no longer
+  pushes others aside that nobody has placed. Maps that there are look as before. (#60)
+
+### Tests
+- New and copied concepts are tested in all 14 forms: overlapping sets, a valve on its flow, the spine, sequences, locked concepts and
+  containers, full containers, undo, redo and loading again. (#60)
+
+## 1.2.0-dev, build 2026123102
+
+A state for development, not for real use. mod_vimigallery 2026123102 needs it. The other two plugins work with it as they are.
+
+### Added
+- For other plugins: `api\score::similarity()` says how alike two maps are, and `api\submissions::visible()` can leave out the maps, so that a
+  list does not need the memory for all of them. (ralferlebach/moodle-mod_vimigallery#26)
+
+### Fixed
+- Comparing two maps by their contents compares each pair of labels once. Before, every relation took its labels apart again for each other
+  relation, and two maps with 200 concepts needed more than 30 seconds. The results are the same.
+  (ralferlebach/moodle-mod_vimigallery#26)
+
+## 1.2.0-dev, build 2026123101
+
+A state for development, not for real use. The other three plugins work with it as they are.
+
+### Changed
+- A copy always belongs to the same containers as its original. If they have no room left, there is no copy, a message says why, and nothing has
+  been changed. Before, the copy was put outside of them. (#60)
+- With push switched on the server gets fewer requests. Several hints in a short time are followed by one request that fetches everything, no client asks
+  twice at the same time, and the slower the server answers, the longer the distance. A single change arrives as quickly as before. (#63)
+
+### Fixed
+- What is let go of in the middle of a quick movement stays where the pointer is. If the last movement and the release came before the browser had
+  drawn again, that movement was lost. This goes for concepts, sizes, new relations, containers and the frame for a selection. (#62, #51)
+- If somebody else holds a concept already, it goes back to its place, also when the answer comes only after the release. Before, the movement was
+  stored nevertheless. (#62)
+- Pressing a corner of a concept without moving it no longer stores its size again. (#62)
+- With a pen and a hand on the screen only the pointer that carries something moves it. A finger that the browser takes away no longer
+  counts as a second one later on. (#62)
+
+### Build and tests
+- Jest kept old translations of the AMD modules after a change of the converter, so that a machine with such a cache counted 141 lines and a
+  fresh one 124. The converter is part of the key of the cache now. (#42)
+- `tests/load/push.mjs` tells where the requests come from, and with `TIMING` how long the server works on them. (#63)
+
+## 1.2.0-dev, build 2026123100
+
+A state for development, not for real use. Update all four plugins together.
+
+### Changed
+- A new concept gets a free place in what is seen of the map, and a copy one beside its original. Labels, relations and their texts count as
+  well. Nothing else moves for it. A new concept belongs to no container; a copy stays in those of its original as long as there is
+  room. If there is none in the picture, the concept goes to the nearest free place outside, and the picture follows. A tree and a fishbone go on
+  arranging themselves until somebody places something by hand. (#60)
+- A new concept and its place are stored together, both or neither. Two people who add something at the same moment do not get
+  the same place: the later one is told that the map has changed. (#60)
+- After the push service was away, the editor connects to it again without the page being loaded. The attempts come after 2 seconds, then at growing
+  and random distances up to a minute. Meanwhile the editor polls as before, and once connected it asks for what it has missed. (#61)
+
+### Fixed
+- Whoever may no longer open a map, or has logged out, kept the connection to the push service until its token expired, up to an hour. Now
+  it ends with the first refusal by Moodle, and there is a new one only if Moodle gives out a new token. (#61)
+- The connection to the push service also ended after an hour, when its token expired. It is renewed now. (#61)
+- After a short press on a concept it could remain "being edited" for everybody else until the page was left, if the request to give it
+  back overtook the one to take it. (#60)
+
+### For developers
+- `mod_vimipad_apply_operation` takes `layoutjson`: places and sizes that are stored together with the operation.
+- New web service `mod_vimipad_get_push_subscription`, which gives a new token to whoever may read the map.
+
+### Build and tests
+- The coverage of the AMD modules named lines of the translated code instead of ours, and a click on "Show" or "Play" without a viewer had no
+  test. Both are put right; the limits are what they were. (#42)
+- The tests of the canvas also cover another size of the window, portrait, and labels that are wider than their nodes. (#51)
+- `tests/load/push.mjs` checks the limit of 1500 ms for writing and polling, shows the times for polling, and takes two pages and
+  the clients through several breakdowns of the hub. (#58, #61)
+
+## 1.2.0-dev, build 2026123002
+
+A state for development, not for real use. Update all four plugins together.
+
+### Added
+- The canvas has no end. A map can be moved to in every direction, dragging something to the edge scrolls on, and
+  coordinates may be negative. Two buttons show the whole map or bring back the regular size of 100 %, keeping what is in
+  the middle of the picture where it is. They are there for maps to look at as well. Looking around changes neither the map
+  nor what others see. (#51)
+- Tidying up takes the place of "Arrange", in two ways: gently, which moves only what is in the way of something else, or anew,
+  from the structure of the diagram form. Either for the whole map or for what is selected. Several elements
+  can be selected with Shift, Ctrl or a button of its own, and with the keyboard. What is in a container stays in it, what is locked stays
+  where it is, lines are led around elements, and labels get a free place. If that is impossible, nothing changes and the
+  elements are named. Tidying up is one step that can be undone, and is stored completely or not at all. (#53)
+- Every diagram form says in its subplugin how it is tidied up (`get_tidy_rules()`). A form of others without
+  such rules is left alone, with a message. (#53)
+- "Keep the current state" in the tab "Journal & submission" stores an interim state of a map. It is no
+  submission: it locks nothing, needs no consent, is not graded and shows up in no gallery. At most 200 for a map. (#52)
+- Every state of a map can be looked at, and played from the beginning or from any other state. The player goes from
+  step to step, shows who has done it and marks what has changed. Up to 60 seconds between two steps are played at the chosen speed;
+  a longer time is replaced by a pause of 0, 1 or 3 seconds or one that follows its length. The first and the last picture are the
+  stored states themselves. If older arrangements are no longer known, the player says so. (#56)
+- Teachers who may grade a submission can call up who has done what to the map up to then: steps by kind, days, elements and texts of each
+  person, and a comparison with the group or the course. The figures say nothing about quality, and no grade follows
+  from them. (#54)
+
+### Changed
+- Every way to the screen draws a map the same: the editor, past states, the player, the grading page, galleries, answers and
+  entries. A map is always drawn by its own diagram form, also where the activity has another one by now. A set
+  of 20 reference maps with every form, shape and connector checks that. (#55)
+- A map to look at no longer shows greyed-out buttons for changes. (#51)
+- A click on "Show" or "Play" counts from the start. It got lost while the viewer was still being loaded. (#56)
+- The history of the arrangement has an origin (edited, undone, imported, tidied up), so that a step is a step in the
+  history as well. (#52, #56)
+
+### Fixed
+- With push switched on, a request of the timer and one after a hint could be under way together. Then a change was
+  applied twice, and if the older answer came last, it covered a later change or arrangement until the next one. (#58)
+- Moving one node no longer moves others that nobody had placed yet. They stay where they are shown, in the same step. (#55)
+- What a map looks like survives a submission, export, import, backup and restore completely: sizes, containers, routes
+  of lines, styles and negative places. (#55)
+
+### Database
+- New table `vimipad_savepoint`. New fields in `vimipad_operation` (`origin`, `batch`), in the history of the layout
+  (`origin`, `batch`, `isdelta`), in `vimipad_workspace` (`historyfrom`) and in `vimipad_snapshot` (`layouthistid`).
+- Backup, restore, privacy export, deletion, course reset and the check of the data know them.
+
+### For developers
+- New web services `mod_vimipad_get_history`, `mod_vimipad_apply_arrangement` and `mod_vimipad_get_contributions`.
+- `\mod_vimipad\profile\profiles::form_configs()` gives other plugins the forms for the maps that they are about to show.
+- The solver of "Arrange" from version 1.1 is gone, and with it `refine/`, `stockflow_layout.ts`, `player_timing.ts` and
+  `layout_history.ts` in `js/src/graph`. The limit for iterations still applies to nets, and whether containers may shrink applies as before.
+
+### Build and tests
+- `tests/fixtures/representation/` has the reference maps, their expected pictures and a comparison for PHPUnit, Jest and Playwright. (#55)
+- `tests/load/push.mjs` compares push with polling. The result and what follows from it is in `tests/load/README.md`. (#58)
+- `tests/playwright/ai.spec.ts` follows a suggestion of the AI from the submission to the gradebook, with a provider for tests that asks nobody. It
+  is not part of the released package. (#59)
+
+## 1.2.0-dev, build 2026123000
+
+A state for development, not for real use.
+
+### Fixed
+- The gradebook of Moodle can refuse a grade without an error, because the activity or the grade of one person is
+  locked there. The page said "Grade saved", the log said that the submission had been graded, and the activity became
+  complete. Now the teacher learns why and for whom the gradebook has not taken the grade. The grade is stored in the
+  activity as before. The rest follows when saving again succeeds. Grades that a teacher has locked or overridden in
+  the gradebook stay as they are. (#48)
+- A rubric or marking guide that was sent again without a change was logged as another assessment. Another level, score
+  or remark is a change, even if the points are the same in the end. (#45)
+- A correction that was cut off on its way to the gradebook was never logged, not even after the next attempt had
+  brought it there. (#45, #48)
+
+### Changed
+- `vimipad_snapshot` has a new field `gradepending`: a grade was saved but has not completely reached the gradebook.
+- `vimipad_update_grades()` returns what the gradebook has answered, as `vimipad_grade_item_update()` does.
+
+### Build and tests
+- The pipeline also builds `amd/src/transport.js` again and compares the result.
+
+## 1.2.0-dev, build 2026122907
+
+No changes to the plugin itself. A state for development, not for real use.
+
+### Build and tests
+- If the database breaks down while a grade is saved, nothing is logged and nobody's activity is complete, and saving
+  once more brings it to an end. The same goes for a peer review and an accepted AI draft. Tests with a database that
+  refuses to write show this. (#45, #48)
+- A browser story for saving something twice, for a request that is lost and for the next attempt. (#45)
+
+## 1.2.0-dev, build 2026122906
+
+A state for development, not for real use.
+
+### Fixed
+- If the connection is lost while somebody edits a map, the editor says so, in the language of the
+  reader. With Moodle 4.5 to 5.2 it said nothing, although the change was not stored. The view of
+  past revisions had the same fault.
+- When a teacher takes back both grade and feedback, the feedback disappears from the gradebook as well.
+  It stayed there, where learners can read it.
+- A map from an older version whose relation types or labels contain characters that are no text can be
+  checked against the conditions of the activity. The check broke off. (#42)
+- Saving a grade, a peer review or an accepted AI draft again without a change is not logged a second time.
+  Saving a grade once more still completes what was cut off before. A rubric or marking guide is always logged. (#45)
+
+### Changed
+- Grading a map that a whole course shares gets more time from PHP the more people there are. It takes about 30 milliseconds for
+  each person, which is the work of Moodle itself. tests/load/README.md has the figures. (#48)
+
+### Documentation
+- The working papers are gone from docs/. What is still of interest is in "How versions 0.1.0 to 1.0.0 came
+  about" below. (#30)
+
+## 1.2.0-dev, build 2026122905
+
+Work on the code itself. Nothing looks or works differently. A state for development, not for real use.
+
+### Changed
+- The pages for submissions and for grading, and the canvas of the editor, are made of smaller parts. (#30)
+- The time comes from the clock of Moodle everywhere. Tests can stop it. (#30)
+
+### Documentation
+- GOVERNANCE.md says who decides, who has which role and who has access. CODE_OF_CONDUCT.md says how
+  people treat each other here. (#32)
+- Commits have to be signed off, see CONTRIBUTING.md. It also says how dependencies are chosen. (#32)
+- docs/ has an index and only documents for people who use the plugin or build on it: new are
+  architecture.md, security.md and roadmap.md. Working papers have moved out of the repository. (#30, #32)
+- docs/design/public-api.md says what the field `content` of a concept is for and that it stays. (#30)
+- docs/architecture.md explains the mail to the administrator after the installation. It stays. (#30)
+- The README has a quick start and says how to verify a download.
+
+### Build and tests
+- A release is signed: a statement by Sigstore says from which commit and by which workflow the ZIP was
+  built. (#32)
+
+## 1.1.1, build 2026122904
+
+A maintenance release after an external review. Nothing has to be done after the update.
+
+The security advisories that 1.1.0 announced are about version 1.0.0. There is none for 1.1.1. (#47)
+
+### Fixed
+- A label with characters such as `<` made a map unreadable for everybody who opened it,
+  because the web service refused to hand it out. Labels are text and arrive as they were
+  written, in all three collaboration modes. (#42)
+- Two characters that are no text (U+FFFE and U+FFFF) had the same effect. They are refused now, and
+  a map that contains them already can be opened.
+- The type of a concept, relation or container is an identifier. Anything else is refused on
+  every way into a map: editing, import and restore. Maps with other types from before can
+  still be read, edited and restored.
+- An import that contains such a type is refused before anything is changed. An import that
+  works is logged, once for each map it has changed.
+- Backup and restore: rubrics and marking guides that were filled in belong to the restored
+  submission again. They were lost before.
+- The rubric or marking guide is shown when a teacher opens a submission. It only appeared
+  after the first attempt to save.
+- The completion rules work in the default and in the bulk completion form of a course. The
+  checkbox for the minimum number of concepts keeps its value when the settings are saved.
+- The grading page shows the name of the diagram form in the language of the reader.
+- The list of all activities in a course is logged like that of other activities.
+- Feedback, annotations, reviews and notes are kept as they were typed. From "If a<b, then c>d"
+  only "If ad" was stored. A label like that can be a required or forbidden concept as well.
+- A damaged import file is refused with a message, not with an error of PHP or the database. This
+  goes for elements with the same id, relations and memberships of something that is not in the
+  file, and values of a wrong kind as well. They were left out without a word, also when the
+  import replaced the map from before. (#42)
+- An export as XML can be read again when a label contains a control character, and an older map
+  with characters that are no text can be exported and imported.
+- An id is taken literally. One with a line break or other letters at the end could be stored but
+  not be found again, and other people did not get the element while they had the map open. An
+  element that was made with an empty id is the same for everybody, also in the history. (#42)
+- Restoring a course goes on if a map in a changed backup file has the same element twice. What is
+  left out is named in the log of the restore.
+- The list of submissions names the state of one that was opened again. It showed the technical
+  name of a missing text.
+- When a group hands in together through the web services, the submission is logged and the
+  others get the same messages as from the page.
+- A submission that a teacher has opened again is no submission any more. It leaves the list of
+  submissions, live galleries and the peer reviews still to be written, until the map is handed
+  in again. A gallery with stored copies follows with its next refresh. Without a grade it cannot
+  be graded in the meantime. Grades that were given stay, and so do reviews. (#46)
+- Points for parts of a map that a scorer from somebody else gives are shown with their name.
+  Reviewers no longer see "0%" where such a scorer gives no score.
+
+### Added
+- The log shows annotations, setting and removing the reference solution, drafts and assessments
+  by the AI service, reopened submissions, journal entries for teachers, allocated and saved peer
+  reviews, and exports. It contains no texts, does not say whose map a review is about, and does
+  not mention private journal entries. docs/design/events.md lists all events and what is left out. (#45)
+
+### Changed
+- The editor contains React 19.3.1 instead of 18.3.1.
+- A long journal is shown page by page where a teacher grades, as in the journal tab. The next
+  page opens at the journal. (#44)
+
+### Build and tests
+- Browser stories: two people go on after a failed change, a review by a peer, and texts with markup
+  in feedback.
+- The tests use the functions for activities of the Moodle version they run on.
+- Updates of the build tools, the test tools and the GitHub actions.
+- Tests for all of the above, with roles and through the pages and web services of Moodle.
 
 ## 1.1.0, build 2026122800
 
@@ -377,6 +661,43 @@ has changed since then.
   The form is the keyboard route to building a map without drawing, so it stays
   wherever editing exists, including on a locked map; where editing is never
   possible it is no longer rendered.
+
+## How versions 0.1.0 to 1.0.0 came about
+
+A summary of the reports that were written during the development. The entries below have the details of
+each version. The reports themselves are in the history of the repository. (#30)
+
+| Versions | What was the matter |
+|---|---|
+| 0.1 to 0.2 (July 2026) | Installable activity, data model, web services, first editor for five diagram forms, working together by a log of operations and polling |
+| 0.3 to 0.4 | Services and privacy, backup and restore, export, journal, annotations, undo and redo, rearranging |
+| 0.5 | Import, deadlines, handing in as a group, rubrics and marking guides, comparison with a reference solution by six scorers, drafts by an AI service, peer review |
+| 0.6 | Containers, templates with locked elements, conditions for a submission, SVG and PNG with import |
+| 0.7 | Hardening after a series of reviews: permissions, limits for all texts, locks, privacy, replay of the history |
+| 0.8 | Eight more diagram forms, typed relations, optional push by Mercure, arranging by potentials, load tests and faster loading of large maps |
+| 0.9 (August 2026) | Beta. Public interfaces for scoring and for embedding the editor, which made the question type, the database field and the gallery possible |
+| 1.0 (September and October 2026) | Joint release of all four plugins with Moodle 5.3 |
+
+Decisions from that time that still hold, and why:
+
+- **No server of its own.** Changes are operations that the server checks, numbers and hands out by
+  polling. A hub can speed that up, but nothing depends on it. So the plugin runs wherever Moodle does.
+- **What is graded does not change.** Grades, reviews and AI drafts refer to a snapshot, never to the
+  map that people go on working on.
+- **A machine makes proposals, a person decides.** AI is used through Moodle only, and a draft becomes
+  feedback when a teacher accepts it.
+- **The list is an editor of equal rank,** with everything that the canvas can do, for the keyboard and
+  for screen readers.
+- **Diagram forms and scorers are subplugins** over one common model of concepts, relations and
+  containers. A form that is missing does not make a map unreadable.
+- **Shared code lives here,** in `\mod_vimipad\api` and `\mod_vimipad\profile`. There is no additional
+  plugin for it. Everything under `local` can change at any time.
+- **Large maps come page by page and every line is checked.** Handing them out unchecked would have been
+  faster and was refused.
+- **One reference solution for each activity.** Locks on elements tell others who is working where. They do not
+  protect the data, the revision number does.
+- **Peer review is a simple basis:** allocation, review, trimmed mean. A workflow with phases like the one of
+  the workshop was left out on purpose.
 
 ## 1.0.0 (2026-10-05)
 

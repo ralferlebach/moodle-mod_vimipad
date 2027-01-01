@@ -377,6 +377,28 @@ class mod_vimipad_generator extends testing_module_generator {
         return $this->create_operations($workspace, $count);
     }
 
+    /**
+     * Do something to an activity the way the running Moodle version wants it.
+     *
+     * @param string $action One of delete, duplicate and set_groupmode.
+     * @param int $cmid The course module.
+     * @param mixed ...$arguments What else the action needs.
+     * @return mixed The answer of Moodle.
+     */
+    public function act_on_activity(string $action, int $cmid, mixed ...$arguments): mixed {
+        [$course, $cm] = get_course_and_cm_from_cmid($cmid);
+        $actions = \core_courseformat\formatactions::cm($course);
+        if (is_callable([$actions, $action])) {
+            // Since Moodle 5.2.
+            return $actions->$action($cmid, ...$arguments);
+        }
+        return match ($action) {
+            'delete' => course_delete_module($cmid),
+            'duplicate' => duplicate_module($course, $cm),
+            'set_groupmode' => set_coursemodule_groupmode($cmid, ...$arguments),
+        };
+    }
+
     /** @var int Monotonic counter for deterministic, unique stable ids. */
     private $stableseq = 0;
 

@@ -117,6 +117,32 @@ final class score {
     }
 
     /**
+     * How alike two maps are (0.0-1.0), neither of which is the model for the other.
+     *
+     * A score only looks for what its reference contains. So with relations in just one of the
+     * maps the direction matters, and the lower score counts. Otherwise both directions give
+     * the same, and one is enough.
+     *
+     * @param string $onejson Serialised snapshot JSON of one map.
+     * @param string $otherjson Serialised snapshot JSON of the other map.
+     * @param int $matchmode One of the MATCH_* constants.
+     * @return float|null The fraction, or null when a map is unusable or the scorer is missing.
+     */
+    public static function similarity(string $onejson, string $otherjson, int $matchmode = self::MATCH_TOKEN): ?float {
+        $there = self::against_reference($onejson, $otherjson, 'reference', $matchmode);
+        if ($there === null) {
+            return null;
+        }
+        $found = static fn(string $where): bool => $there['propositions'][$where] !== [];
+        $inother = $found('matched') || $found('missing');
+        $inone = $found('extra') || $there['partscores']['propositions'] > 0;
+        if ($inone === $inother) {
+            return $there['score'];
+        }
+        return min($there['score'], (float) self::fraction($otherjson, $onejson, 'reference', $matchmode));
+    }
+
+    /**
      * Combine several peer fractions into one final fraction.
      *
      * Peer review compares each reviewer's map against the author's map with

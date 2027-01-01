@@ -392,7 +392,7 @@ final class lifecycle_test extends \advanced_testcase {
         $this->assertSame([get_string('date')], $this->reset($later));
         $this->assertEquals(['due' => $now + 4 * DAYSECS], $dates());
 
-        course_delete_module($this->instance->cmid);
+        $this->getDataGenerator()->get_plugin_generator('mod_vimipad')->act_on_activity('delete', (int) $this->instance->cmid);
         $this->assertSame(0, $DB->count_records('event', ['modulename' => 'vimipad']));
     }
 
@@ -471,7 +471,8 @@ final class lifecycle_test extends \advanced_testcase {
         $good = [
             'channelurl' => '', 'defaultprofile' => 'conceptmap', 'collaborationmode' => 0, 'matchmode' => 0,
             'grade' => 0, 'aienabled' => 1, 'peerreviewcount' => 0, 'referencemapjson' => null,
-            'requiredconcepts' => 'Rainalert(1)', 'allowcrossgroupview' => 0, 'duedate' => 1000000,
+            // Concepts are text. They are escaped where they are shown.
+            'requiredconcepts' => 'Rain<script>alert(1)</script>', 'allowcrossgroupview' => 0, 'duedate' => 1000000,
         ];
         $cm = get_coursemodule_from_id('vimipad', $this->instance->cmid);
         foreach (
@@ -485,7 +486,8 @@ final class lifecycle_test extends \advanced_testcase {
             ] as [$stored, $expected]
         ) {
             $DB->update_record('vimipad', (object) ($stored + ['id' => $this->instance->id]));
-            $copy = duplicate_module($this->course, $cm);
+            $copy = $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+                ->act_on_activity('duplicate', (int) $cm->id);
             $restored = (array) $DB->get_record('vimipad', ['id' => $copy->instance]);
             $this->assertEquals($expected, array_intersect_key($restored, $expected));
         }
@@ -655,6 +657,17 @@ final class lifecycle_test extends \advanced_testcase {
         [$ada, $cem] = [(int) $this->people['Ada']->id, (int) $this->people['Cem']->id];
         $this->assertSame([[$ada, $cem], [$ada, $cem], [$ada], []], array_map($sees, ['Teacher', 'Tutor', 'Ada', 'Ben']));
         $this->assertCount(1, api\submissions::visible($cmid, (int) $this->people['Teacher']->id, 1));
+        // A list can do without the maps, or ask for some of them. Nobody gets one this way that is not in the list.
+        $maps = fn(string $name, ?array $wanted): array => array_map(
+            static fn(\stdClass $entry): ?bool => $entry->mapjson === null ? null : json_decode($entry->mapjson) !== null,
+            array_column(api\submissions::visible($cmid, (int) $this->people[$name]->id, 0, $wanted), null, 'userid')
+        );
+        $of = (int) $snapshots['Cem']->id;
+        $this->assertSame([$ada => true, $cem => true], $maps('Teacher', null));
+        $this->assertSame([$ada => null, $cem => null], $maps('Teacher', []));
+        $this->assertSame([$ada => null, $cem => true], $maps('Teacher', [$of]));
+        $this->assertSame([$ada => null], $maps('Ada', [$of]));
+        $this->assertSame('conceptmap', api\submissions::visible($cmid, $ada)[0]->profile);
         $DB->update_record('course', (object) ['id' => $this->course->id, 'groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
         rebuild_course_cache($this->course->id, true);
         $this->assertSame([[$ada, $cem], [$ada], [$ada], []], array_map($sees, ['Teacher', 'Tutor', 'Ada', 'Ben']));

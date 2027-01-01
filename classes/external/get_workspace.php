@@ -24,6 +24,7 @@ use core_external\external_value;
 use mod_vimipad\local\access;
 use mod_vimipad\local\service\workspace_service;
 use mod_vimipad\local\service\layout_service;
+use mod_vimipad\local\form\base;
 use mod_vimipad\local\form\registry;
 
 /**
@@ -223,14 +224,15 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_node(\stdClass $node): array {
-        return [
-            'stableid' => $node->stableid,
+        // An older map can hold characters that Moodle takes for no text. Without them it can be opened. The same goes for ids.
+        return fix_utf8([
+            'stableid' => clean_param($node->stableid, PARAM_ALPHANUMEXT),
             'type' => $node->type,
             'label' => (string) $node->label,
             'content' => (string) ($node->content ?? ''),
             'contentformat' => (int) ($node->contentformat ?? 0),
             'metadatajson' => (string) ($node->metadatajson ?? ''),
-        ];
+        ]);
     }
 
     /**
@@ -240,15 +242,15 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_relation(\stdClass $relation): array {
-        return [
-            'stableid' => $relation->stableid,
-            'sourceid' => $relation->sourceid,
-            'targetid' => $relation->targetid,
+        return fix_utf8([
+            'stableid' => clean_param($relation->stableid, PARAM_ALPHANUMEXT),
+            'sourceid' => clean_param($relation->sourceid, PARAM_ALPHANUMEXT),
+            'targetid' => clean_param($relation->targetid, PARAM_ALPHANUMEXT),
             'type' => $relation->type,
             'label' => (string) $relation->label,
             'direction' => (int) $relation->direction,
             'metadatajson' => (string) ($relation->metadatajson ?? ''),
-        ];
+        ]);
     }
 
     /**
@@ -258,26 +260,30 @@ class get_workspace extends external_api {
      * @return array
      */
     public static function map_container(\stdClass $container): array {
-        return [
-            'stableid' => $container->stableid,
+        return fix_utf8([
+            'stableid' => clean_param($container->stableid, PARAM_ALPHANUMEXT),
             'type' => $container->type,
             'label' => (string) ($container->label ?? ''),
             'geometryjson' => (string) ($container->geometryjson ?? ''),
             'metadatajson' => (string) ($container->metadatajson ?? ''),
-        ];
+        ]);
     }
 
     /**
      * External structure for a single node. Shared by get_workspace and
      * get_workspace_elements so both validate node pages identically.
      *
+     * Labels are plain text and returned as they are stored: "a<b" is a label like any
+     * other. Whoever shows one has to treat it as text. The type is returned as stored
+     * as well, so that one unusual element does not make the whole map unreadable.
+     *
      * @return external_single_structure
      */
     public static function node_structure(): external_single_structure {
         return new external_single_structure([
             'stableid' => new external_value(PARAM_ALPHANUMEXT, 'Stable node id'),
-            'type' => new external_value(PARAM_ALPHANUMEXT, 'Node type'),
-            'label' => new external_value(PARAM_TEXT, 'Node label'),
+            'type' => new external_value(PARAM_RAW, 'Node type'),
+            'label' => new external_value(PARAM_RAW, 'Node label (plain text)'),
             'content' => new external_value(PARAM_RAW, 'Rich node content (HTML), empty if none'),
             'contentformat' => new external_value(PARAM_INT, 'Content format (1 = HTML)'),
             'metadatajson' => new external_value(PARAM_RAW, 'Style/profile metadata JSON, empty if none'),
@@ -295,9 +301,9 @@ class get_workspace extends external_api {
             'stableid' => new external_value(PARAM_ALPHANUMEXT, 'Stable relation id'),
             'sourceid' => new external_value(PARAM_ALPHANUMEXT, 'Source node stable id'),
             'targetid' => new external_value(PARAM_ALPHANUMEXT, 'Target node stable id'),
-            'type' => new external_value(PARAM_ALPHANUMEXT, 'Relation type'),
-            'label' => new external_value(PARAM_TEXT, 'Relation label'),
-            'direction' => new external_value(PARAM_INT, 'Direction 0/1/2'),
+            'type' => new external_value(PARAM_RAW, 'Relation type'),
+            'label' => new external_value(PARAM_RAW, 'Relation label (plain text)'),
+            'direction' => new external_value(PARAM_INT, 'Direction -1/0/1/2'),
             'metadatajson' => new external_value(PARAM_RAW, 'Style/profile metadata JSON, empty if none'),
         ]);
     }
@@ -311,8 +317,8 @@ class get_workspace extends external_api {
     public static function container_structure(): external_single_structure {
         return new external_single_structure([
             'stableid' => new external_value(PARAM_ALPHANUMEXT, 'Stable container id'),
-            'type' => new external_value(PARAM_ALPHANUMEXT, 'Container type'),
-            'label' => new external_value(PARAM_TEXT, 'Container label'),
+            'type' => new external_value(PARAM_RAW, 'Container type'),
+            'label' => new external_value(PARAM_RAW, 'Container label (plain text)'),
             'geometryjson' => new external_value(PARAM_RAW, 'Geometry JSON (x,y,w,h), empty if none'),
             'metadatajson' => new external_value(PARAM_RAW, 'Style/lock metadata JSON, empty if none'),
         ]);
@@ -353,23 +359,24 @@ class get_workspace extends external_api {
                     VALUE_OPTIONAL
                 ),
                 'layout' => new external_single_structure([
-                    'directed' => new external_value(PARAM_BOOL, 'Treat relations as directed for layout'),
-                    'cyclicorder' => new external_value(PARAM_BOOL, 'Preserve cyclic order of a hub\'s neighbours'),
-                    'ranklayered' => new external_value(PARAM_BOOL, 'Enforce discrete rank layers (flow/process)'),
-                    'clustered' => new external_value(PARAM_BOOL, 'Cluster container members (affinity boards)'),
-                    'direction' => new external_single_structure([
-                        'x' => new external_value(PARAM_FLOAT, 'Preferred direction x component'),
-                        'y' => new external_value(PARAM_FLOAT, 'Preferred direction y component'),
-                    ], 'Preferred flow direction for directed edges', VALUE_OPTIONAL),
-                    'orderaxis' => new external_single_structure([
-                        'x' => new external_value(PARAM_FLOAT, 'Order axis x component'),
-                        'y' => new external_value(PARAM_FLOAT, 'Order axis y component'),
-                    ], 'Cross-axis along which sibling order is preserved', VALUE_OPTIONAL),
-                    'lineaxis' => new external_single_structure([
-                        'x' => new external_value(PARAM_FLOAT, 'Line axis x component'),
-                        'y' => new external_value(PARAM_FLOAT, 'Line axis y component'),
-                    ], 'Axis onto whose parallel line nodes are confined', VALUE_OPTIONAL),
-                ], 'Layout-potential parameters for the arrange refiner'),
+                    'fishbone' => new external_value(PARAM_BOOL, 'Whether the relations are drawn along a backbone'),
+                    'tidy' => new external_single_structure([
+                        'structure' => new external_value(
+                            PARAM_ALPHA,
+                            'How the form is arranged: ' . implode(', ', base::STRUCTURES)
+                        ),
+                        'types' => new external_multiple_structure(
+                            new external_value(PARAM_ALPHANUMEXT, 'Relation type'),
+                            'The types that make up the structure, empty for all'
+                        ),
+                        'arrows' => new external_value(PARAM_BOOL, 'Whether the arrowhead tells the direction of a relation'),
+                        'overlap' => new external_value(PARAM_BOOL, 'Whether containers may cover each other'),
+                        'direction' => new external_single_structure([
+                            'x' => new external_value(PARAM_FLOAT, 'To the right'),
+                            'y' => new external_value(PARAM_FLOAT, 'Downwards'),
+                        ], 'Where the structure grows to', VALUE_OPTIONAL),
+                    ], 'How a map is tidied up. Without it, nothing is rearranged', VALUE_OPTIONAL),
+                ], 'How the form is laid out'),
             ]),
             'layoutjson' => new external_value(PARAM_RAW, 'Stored layout JSON, empty if none'),
             'nodes' => new external_multiple_structure(self::node_structure()),

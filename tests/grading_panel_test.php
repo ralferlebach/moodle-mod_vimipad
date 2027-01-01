@@ -16,6 +16,7 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\local\output\advanced_grading;
 use mod_vimipad\local\output\grading_panel;
 use mod_vimipad\local\service\workspace_service;
 
@@ -26,6 +27,11 @@ use mod_vimipad\local\service\workspace_service;
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\output\grading_panel
+ * @covers     \mod_vimipad\local\output\advanced_grading
+ * @covers     \mod_vimipad\local\output\journal_panel
+ * @covers     \mod_vimipad\local\output\result_panel
+ * @covers     \mod_vimipad\local\page\grading_actions
+ * @covers     \mod_vimipad\local\service\annotation_service
  * @covers     \mod_vimipad\local\policy\request_policy
  * @covers     \mod_vimipad\form\grade_form
  * @covers     \mod_vimipad\local\service\ai_feedback_service
@@ -51,13 +57,19 @@ final class grading_panel_test extends \advanced_testcase {
     private \stdClass $workspace;
 
     protected function tearDown(): void {
+        self::forget_form();
+        parent::tearDown();
+    }
+
+    /**
+     * Begin a new request: the advanced grading form of one is kept in its class.
+     */
+    private static function forget_form(): void {
         [$_GET, $_POST] = [[], []];
-        // The panel keeps the advanced grading form of a request in the class.
-        foreach (['advancedform', 'advancedcached'] as $name) {
-            $property = new \ReflectionProperty(grading_panel::class, $name);
+        foreach (['form', 'resolved'] as $name) {
+            $property = new \ReflectionProperty(advanced_grading::class, $name);
             $property->setValue(null, null);
         }
-        parent::tearDown();
     }
 
     /**
@@ -245,6 +257,32 @@ final class grading_panel_test extends \advanced_testcase {
     }
 
     /**
+     * The heading names the diagram form of the submission, whichever it is.
+     */
+    public function test_name_of_the_form(): void {
+        global $DB;
+        $this->prepare();
+        $map = json_decode($this->snapshot()->snapshotjson, true);
+        $heading = function (?string $profile) use ($DB, $map): string {
+            $json = json_encode(['profile' => $profile] + $map);
+            $DB->set_field('vimipad_snapshot', 'snapshotjson', $json, ['id' => $this->snapshot()->id]);
+            preg_match('~<h3>(.*?)</h3>~', $this->page(), $found);
+            return $found[1] ?? 'none';
+        };
+        $names = \mod_vimipad\local\form\registry::menu_options();
+        $this->assertGreaterThanOrEqual(14, count($names));
+        foreach ($names as $profile => $name) {
+            $this->assertStringNotContainsString('[[', $name);
+            $this->assertSame(s($name), $heading($profile));
+        }
+        // The form of an old submission may be gone, and a restored file may say anything.
+        $this->assertSame('ganttchart', $heading('ganttchart'));
+        $this->assertSame('&lt;b&gt;x', $heading('<b>x'));
+        $this->assertSame('', $heading(null));
+        $this->assertDebuggingNotCalled();
+    }
+
+    /**
      * A reference is a copy, and the other maps are compared with it.
      */
     public function test_reference(): void {
@@ -277,6 +315,318 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertStringContainsString(get_string('breakdown_missing', 'mod_vimipad'), $html);
         $this->assertStringContainsString('Sea &lt;i&gt;', $html);
         $this->assertStringNotContainsString('Sea <i>', $html);
+        $this->assertStringContainsString(get_string('scorepart:concepts', 'mod_vimipad') . ' ', $html);
+
+        // A scorer that somebody has added can have dimensions of its own.
+        $scorer = $this->createStub(\mod_vimipad\local\assess\scorer::class);
+        $scorer->method('supports_profile')->willReturn(true);
+        $scorer->method('get_name')->willReturn('New');
+        $scorer->method('score')->willReturn(
+            new \mod_vimipad\local\assess\result(0.5, ['<i>depth</i>' => 0.25], ['matched' => ['River']], [])
+        );
+        $known = new \ReflectionProperty(\mod_vimipad\local\assess\registry::class, 'cache');
+        $known->setValue(null, ['new' => $scorer]);
+        try {
+            $html = $this->page();
+        } finally {
+            \mod_vimipad\local\assess\registry::reset_cache();
+        }
+        $this->assertStringContainsString('&lt;i&gt;depth&lt;/i&gt; 25%', $html);
+        $this->assertStringNotContainsString('[[', $html);
+    }
+
+    /**
+     * Each step is logged once, without what was written. Nothing is logged if nothing has changed.
+     */
+    public function test_steps_in_the_log(): void {
+        global $DB;
+        $this->prepare();
+        $snapshotid = (int) $this->snapshot()->id;
+        $sink = $this->redirectEvents();
+        $news = function () use ($sink): array {
+            $steps = array_filter(
+                $sink->get_events(),
+                static fn(\core\event\base $one): bool => $one instanceof local\activity_event
+            );
+            $sink->clear();
+            return array_values(array_map(function (\core\event\base $one): array {
+                $this->assertEquals($this->teacher->id, $one->userid);
+                $this->assertEquals($this->context->id, $one->contextid);
+                $this->assertStringNotContainsString('Secret', json_encode($one->get_data()) . $one->get_description());
+                return [substr($one->eventname, strlen('\\mod_vimipad\\event\\')), (int) $one->objectid];
+            }, $steps));
+        };
+        $this->send(['addannotation' => 1, 'commenttext' => 'Secret']);
+        $this->assertSame([['annotation_created', (int) $DB->get_field('vimipad_annotation', 'id', [])]], $news());
+        $this->send(['addannotation' => 1, 'commenttext' => ' ']);
+        $this->assertSame([], $news());
+
+        $this->send(['setreference' => 1, 'makeref' => 0]);
+        $this->assertSame([], $news());
+        $this->send(['setreference' => 1, 'makeref' => 1]);
+        $this->assertSame([['reference_set', $snapshotid]], $news());
+        $this->send(['setreference' => 1, 'makeref' => 1]);
+        $this->assertSame([], $news());
+        $this->send(['setreference' => 1, 'makeref' => 0]);
+        $this->assertSame([['reference_removed', $snapshotid]], $news());
+
+        $this->ai('Secret. SCORE: 70', 2);
+        $this->send(['genai' => 1, 'ainotes' => 'Secret']);
+        $draftid = (int) $DB->get_field('vimipad_aifeedback', 'id', []);
+        $this->assertSame([['ai_draft_created', $draftid]], $news());
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret']);
+        $this->assertSame([['ai_draft_accepted', $draftid]], $news());
+        // The same text once more is no news, and does not touch the draft. Another text is.
+        $accepted = $DB->get_record('vimipad_aifeedback', ['id' => $draftid]);
+        $this->mock_clock_with_frozen(time() + 60);
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret']);
+        $this->assertSame([], $news());
+        $this->assertEquals($accepted, $DB->get_record('vimipad_aifeedback', ['id' => $draftid]));
+        // Neither is one that the database did not take.
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $another = ['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => 'Secret, too'];
+        $this->assertTrue(fixtures\failing_database::during('vimipad_aifeedback', 0, fn() => $this->send($another)));
+        $this->assertSame([], $news());
+        $this->assertEquals($accepted, $DB->get_record('vimipad_aifeedback', ['id' => $draftid]));
+        $this->send($another);
+        $this->assertSame([['ai_draft_accepted', $draftid]], $news());
+        try {
+            $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => str_repeat('x', 20001)]);
+            $this->fail('A text that is too long got through');
+        } catch (\moodle_exception $refused) {
+            $this->assertSame('error:textlimit', $refused->errorcode);
+        }
+        $this->assertSame([], $news());
+        $this->assertSame('Secret, too', $DB->get_field('vimipad_aifeedback', 'acceptedtext', ['id' => $draftid]));
+        $this->page_with_ai_score();
+        $this->assertSame([['ai_assessment_run', $snapshotid]], $news());
+        [$_GET, $_POST] = [[], []];
+        $this->page();
+        $this->assertSame([], $news());
+
+        $DB->delete_records('ai_policy_register');
+        $this->ai(new \moodle_exception('error'), 1);
+        $this->send(['genai' => 1]);
+        $this->assertSame([], $news());
+        $this->send(['reopen' => 1]);
+        $this->assertSame([['submission_reopened', (int) $this->workspace->id]], $news());
+        $this->send(['reopen' => 1]);
+        $this->assertSame([], $news());
+    }
+
+    /**
+     * What is refused is not logged, whichever step it is.
+     */
+    public function test_refused_steps_are_not_logged(): void {
+        global $DB;
+        $this->prepare();
+        $steps = [
+            ['addannotation' => 1, 'commenttext' => 'A'], ['setreference' => 1, 'makeref' => 1], ['genai' => 1],
+            ['acceptai' => 1, 'aifeedbackid' => 1, 'acceptedtext' => 'A'], ['reopen' => 1],
+            ['savegrade' => 1, 'grade' => '10', 'feedback' => ''],
+        ];
+        $sink = $this->redirectEvents();
+        foreach ($steps as $step) {
+            // Somebody who may not grade.
+            $this->setUser($this->student);
+            try {
+                $this->send($step);
+                $this->fail('A learner could: ' . key($step));
+            } catch (\moodle_exception $refused) {
+                $this->assertNotSame('redirecterrordetected', $refused->errorcode);
+            }
+            // A teacher who only follows a link, and one whose session is over.
+            $this->setUser($this->teacher);
+            $this->assertFalse($this->send($step, 'GET'));
+            $this->assertFalse($this->send($step, 'POST', false));
+        }
+        $steps = array_filter(
+            $sink->get_events(),
+            static fn(\core\event\base $one): bool => str_starts_with($one->eventname, '\\mod_vimipad\\event\\')
+        );
+        $this->assertSame([], $steps);
+        $this->assertSame(0, $DB->count_records('vimipad_annotation') + $DB->count_records('vimipad_grade'));
+    }
+
+    /**
+     * The journal costs the same number of queries for 1, 20 and 200 entries, and the page stops growing.
+     */
+    public function test_size_of_the_journal(): void {
+        global $DB;
+        $this->prepare();
+        $other = $this->getDataGenerator()->create_and_enrol($this->course, 'student');
+        $foreign = $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+            ->create_workspace($this->instance, (int) $other->id, [['stableid' => 'node_aaaaaaaaaaa1', 'label' => 'A']]);
+        $entry = fn(int $workspaceid, string $text, int $visibility, int $time) => (object) [
+            'workspaceid' => $workspaceid, 'userid' => $this->student->id, 'entrytext' => $text,
+            'entryformat' => FORMAT_PLAIN, 'visibility' => $visibility, 'timecreated' => $time, 'timemodified' => $time,
+        ];
+        $empty = $this->page();
+        $this->assertStringNotContainsString(get_string('journal:teacherheading', 'mod_vimipad'), $empty);
+        [$have, $queries, $bytes] = [0, [], []];
+        foreach ([1, 20, 200] as $count) {
+            for (; $have < $count; $have++) {
+                $DB->insert_records('vimipad_journalentry', [
+                    $entry((int) $this->workspace->id, sprintf('Own %03d.', $have + 1), 0, 1000 + $have),
+                    $entry((int) $this->workspace->id, 'Private.', 1, 1000 + $have),
+                    $entry((int) $foreign->id, 'Foreign.', 0, 1000 + $have),
+                ]);
+            }
+            // The first time also fills the caches of Moodle.
+            $this->page();
+            $before = $DB->perf_get_reads();
+            $page = $this->page();
+            $queries[$count] = $DB->perf_get_reads() - $before;
+            $bytes[$count] = strlen($page) - strlen($empty);
+            $this->assertSame(min($count, 50), substr_count($page, 'Own '));
+            $this->assertStringNotContainsString('Private.', $page);
+            $this->assertStringNotContainsString('Foreign.', $page);
+            // The newest entry comes first.
+            $newest = strpos($page, sprintf('Own %03d.', $count));
+            $this->assertNotFalse($newest);
+            $this->assertSame($newest, strpos($page, 'Own '));
+        }
+        $this->assertSame($queries[1], $queries[20]);
+        $this->assertSame($queries[1], $queries[200]);
+        $this->assertLessThan(4 * $bytes[20], $bytes[200]);
+
+        // All pages together show each entry once.
+        $all = '';
+        for ($number = 0; $number < 4; $number++) {
+            $_GET = ['journalpage' => $number];
+            $all .= $this->page();
+        }
+        for ($number = 1; $number <= 200; $number++) {
+            $this->assertSame(1, substr_count($all, sprintf('Own %03d.', $number)));
+        }
+    }
+
+    /**
+     * A long journal comes page by page.
+     */
+    public function test_long_journal(): void {
+        global $DB;
+        $this->prepare();
+        $add = fn(int $number, int $visibility) => $DB->insert_record('vimipad_journalentry', (object) [
+            'workspaceid' => $this->workspace->id, 'userid' => $this->student->id, 'entrytext' => "Entry $number.",
+            'entryformat' => FORMAT_PLAIN, 'visibility' => $visibility, 'timecreated' => 1000 + $number, 'timemodified' => 1,
+        ]);
+        for ($i = 1; $i <= 50; $i++) {
+            $add($i, 0);
+        }
+        $add(99, 1);
+        $page = $this->page();
+        $this->assertSame(50, substr_count($page, 'Entry '));
+        $this->assertStringNotContainsString('journalpage=', $page);
+        $add(51, 0);
+        $first = [50, 'Entry 51.'];
+        foreach ([0 => $first, 1 => [1, 'Entry 1.'], 2 => $first, -1 => $first] as $number => $want) {
+            $_GET = ['journalpage' => $number];
+            $page = $this->page();
+            $this->assertSame($want[0], substr_count($page, 'Entry '), (string) $number);
+            $this->assertStringContainsString($want[1], $page);
+            $this->assertStringContainsString('journalpage=', $page);
+            $this->assertStringNotContainsString('Entry 99.', $page);
+        }
+    }
+
+    /**
+     * Each submission has its own journal. Its pages belong to it: whoever goes on to the next
+     * submission or saves a grade in between finds what belongs there, and only that.
+     */
+    public function test_journal_of_the_next_submission(): void {
+        global $DB;
+        $this->prepare();
+        $gen = $this->getDataGenerator();
+        $maps = $gen->get_plugin_generator('mod_vimipad');
+        $sizes = ['Long' => 120, 'Short' => 1, 'None' => 0];
+        $submissions = [];
+        foreach ($sizes as $name => $count) {
+            $student = $gen->create_and_enrol($this->course, 'student');
+            $workspace = $maps->create_workspace($this->instance, (int) $student->id, [
+                ['stableid' => 'node_aaaaaaaaaaa1', 'label' => $name],
+            ]);
+            $entries = [];
+            for ($i = 0; $i < $count; $i++) {
+                $entries[] = (object) ['workspaceid' => $workspace->id, 'userid' => $student->id,
+                    'entrytext' => sprintf('%s %03d.', $name, $i), 'entryformat' => FORMAT_PLAIN, 'visibility' => 0,
+                    'timecreated' => 1000 + $i, 'timemodified' => 1000 + $i];
+            }
+            $DB->insert_records('vimipad_journalentry', $entries);
+            (new \mod_vimipad\local\service\snapshot_service())
+                ->create_submission($this->instance, $workspace, $this->context, (int) $student->id);
+            $submissions[$name] = [$workspace, $student];
+        }
+        $heading = get_string('journal:teacherheading', 'mod_vimipad');
+        $shown = [['Long', 0, 50], ['Long', 2, 20], ['Short', 2, 1], ['None', 2, 0], ['Long', 1, 50]];
+        foreach ($shown as [$name, $number, $count]) {
+            [$this->workspace] = $submissions[$name];
+            $_GET = ['journalpage' => $number];
+            $page = $this->page();
+            foreach (array_keys($sizes) as $other) {
+                $this->assertSame($other === $name ? $count : 0, preg_match_all("/$other \\d{3}\\./", $page), "$name, $other");
+            }
+            $this->assertSame((int) ($count > 0), substr_count($page, $heading));
+            // The links lead to this submission and down to the journal.
+            preg_match_all('/href="([^"]*journalpage=[^"]*)"/', $page, $links);
+            $this->assertSame($name === 'Long', $links[1] !== []);
+            foreach ($links[1] as $link) {
+                $link = new \moodle_url(html_entity_decode($link));
+                $this->assertEquals($this->snapshot()->id, $link->get_param('snapshotid'));
+                $this->assertStringEndsWith('#vimipad-journal', $link->out(false));
+            }
+        }
+        $this->assertStringContainsString('id="vimipad-journal"', $page);
+
+        // A mark that is refused, and then one that is not, leave the journal and other marks alone.
+        [, $student] = $submissions['Long'];
+        $journal = $DB->get_records('vimipad_journalentry', [], 'id');
+        $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '51', 'feedback' => 'x', 'journalpage' => 1]));
+        $this->assertSame(0, $DB->count_records('vimipad_grade'));
+        $this->assertTrue($this->send(['savegrade' => 1, 'grade' => '40', 'feedback' => 'x', 'journalpage' => 1]));
+        $this->assertEquals([$student->id => 40], $DB->get_records_menu('vimipad_grade', [], '', 'userid, grade'));
+        $grades = grade_get_grades($this->course->id, 'mod', 'vimipad', $this->instance->id, array_map(
+            static fn(array $submission): int => (int) $submission[1]->id,
+            array_values($submissions)
+        ))->items[0]->grades;
+        $this->assertEquals([40, null, null], array_values(array_map(static fn($grade) => $grade->grade, $grades)));
+        $this->assertEquals($journal, $DB->get_records('vimipad_journalentry', [], 'id'));
+    }
+
+    /**
+     * What a teacher writes is kept as it is, and is only text wherever it is shown.
+     */
+    public function test_texts_are_kept(): void {
+        global $DB;
+        $this->prepare();
+        $text = 'If a<b, then c>d. I <3 it & <script>alert(1)</script>';
+        $this->send(['addannotation' => 1, 'commenttext' => $text]);
+        $this->assertSame($text, $DB->get_field('vimipad_annotation', 'commenttext', []));
+        $this->send(['savegrade' => 1, 'grade' => '40', 'feedback' => $text]);
+        $this->assertSame($text, $DB->get_field('vimipad_grade', 'feedback', []));
+        $this->assertSame(
+            [$text, (string) FORMAT_PLAIN],
+            array_values((array) $DB->get_record(
+                'grade_grades',
+                ['userid' => $this->student->id, 'rawgrade' => 40],
+                'feedback, feedbackformat'
+            ))
+        );
+        $sent = $this->ai($text);
+        $this->send(['genai' => 1, 'ainotes' => $text]);
+        $this->assertStringContainsString($text, $sent->prompts[0]);
+        $draftid = $DB->get_field('vimipad_aifeedback', 'id', []);
+        $this->send(['acceptai' => 1, 'aifeedbackid' => $draftid, 'acceptedtext' => $text]);
+        $this->assertSame($text, $DB->get_field('vimipad_aifeedback', 'acceptedtext', []));
+
+        $page = $this->page();
+        $this->assertSame(3, substr_count($page, s($text)));
+        $instance = $DB->get_record('vimipad', ['id' => $this->instance->id]);
+        $feedback = \mod_vimipad\local\output\feedback_panel::render($this->context, $instance, (int) $this->student->id);
+        $this->assertStringContainsString('If a&lt;b, then c&gt;d. I &lt;3 it &amp; &lt;script', $feedback);
+        foreach ([$page, $feedback] as $html) {
+            $this->assertStringNotContainsString('<script>alert', $html);
+        }
     }
 
     /**
@@ -566,6 +916,258 @@ final class grading_panel_test extends \advanced_testcase {
         $this->assertEqualsWithDelta(37.5, (float) $grade->grade, 0.01);
         $this->assertSame('By the guide', $grade->feedback);
         $this->assertSame(1, $DB->count_records('vimipad_gradeinstance', ['snapshotid' => $snapshotid]));
+    }
+
+    /**
+     * Forms that Moodle offers for grading.
+     *
+     * @return array[]
+     */
+    public static function method_provider(): array {
+        return [
+            'rubric' => ['rubric', 'Spelling is important', 1, 2, 'gradingform_rubric_fillings'],
+            'marking guide' => ['guide', 'Spelling mistakes', 20, 5, 'gradingform_guide_fillings'],
+        ];
+    }
+
+    /**
+     * A rubric or marking guide that is sent again as it is changes nothing. Another criterion or remark is a
+     * change, even if the points are the same in the end. If the gradebook refuses, it is logged once that is over.
+     *
+     * @dataProvider method_provider
+     * @param string $method The form.
+     * @param string $criterion Its first criterion.
+     * @param int $points The points for that.
+     */
+    public function test_the_same_form_again(string $method, string $criterion, int $points): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $this->prepare();
+        $forms = $this->getDataGenerator()->get_plugin_generator("gradingform_$method");
+        $controller = $forms->{"get_test_$method"}($this->context, 'mod_vimipad', 'submissions');
+        $sink = $this->redirectEvents();
+        $fill = function (
+            array $scores,
+            string $remark = 'Fine',
+            string $feedback = 'All'
+        ) use (
+            $forms,
+            $controller,
+            $criterion
+        ): void {
+            $filled = $forms->get_submitted_form_data($controller, (int) $this->snapshot()->id, [
+                $criterion => ['score' => $scores[0], 'remark' => $remark],
+                'Pictures' => ['score' => $scores[1], 'remark' => ''],
+            ]);
+            self::forget_form();
+            $this->assertTrue($this->send(
+                form\grade_form::mock_generate_submit_keys(['advancedgrading' => $filled, 'feedback' => $feedback])
+            ));
+        };
+        $logged = function () use ($sink): int {
+            $graded = array_filter($sink->get_events(), static fn($one): bool => $one instanceof event\snapshot_graded);
+            $sink->clear();
+            return count($graded);
+        };
+        $grades = fn(): array => [
+            (float) $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]),
+            (float) grade_get_grades($this->course->id, 'mod', 'vimipad', $this->instance->id, $this->student->id)
+                ->items[0]->grades[$this->student->id]->grade,
+        ];
+        $fill([$points, 1]);
+        $this->assertSame(1, $logged());
+        $grade = $grades();
+        $this->assertSame($grade[0], $grade[1]);
+        $fill([$points, 1]);
+        $this->assertSame(0, $logged());
+
+        $fill([$points, 1], 'Better');
+        $this->assertSame(1, $logged());
+        $fill([$points, 1], 'Better');
+        $this->assertSame(0, $logged());
+        // Two points less here and one more there would be another grade, one each is the same.
+        $fill([$points - 1, 2], 'Better');
+        $this->assertSame(1, $logged());
+        $this->assertSame($grade, $grades());
+        $fill([$points - 1, 2], 'Better');
+        $this->assertSame(0, $logged());
+        $fill([$points - 1, 2], 'Better', 'All in all');
+        $this->assertSame(1, $logged());
+
+        // The database breaks down after the form has been stored.
+        $broken = fixtures\failing_database::during('grade_grades', 0, fn() => $fill([$points, 2], 'Better', 'All in all'));
+        $this->assertTrue($broken);
+        $this->assertSame(0, $logged());
+        $fill([$points, 2], 'Better', 'All in all');
+        $this->assertSame(1, $logged());
+
+        // The activity is locked in the gradebook.
+        $item = \grade_item::fetch(['itemmodule' => 'vimipad', 'iteminstance' => $this->instance->id]);
+        $item->set_locked(1, false, false);
+        [$old] = $grades();
+        $fill([$points - 1, 0], 'Better', 'All in all');
+        $this->assertSame(0, $logged());
+        [$here, $there] = $grades();
+        $this->assertSame($old, $there);
+        $this->assertLessThan($old, $here);
+        $reason = fn(array $refused): string => local\page\grading_actions::reason((int) $this->instance->id, $refused);
+        $this->assertSame(get_string('gradeitemislocked', 'grades'), $reason([(int) $this->student->id]));
+        $item->set_locked(0, false, false);
+        $fill([$points - 1, 0], 'Better', 'All in all');
+        $this->assertSame(1, $logged());
+        $this->assertSame([$here, $here], $grades());
+
+        // Only the grade of this learner is locked.
+        \grade_grade::fetch(['itemid' => $item->id, 'userid' => $this->student->id])->set_locked(1, false, false);
+        $fill([$points, 0], 'Better', 'All in all');
+        $this->assertSame(0, $logged());
+        $name = s(fullname($this->student));
+        $this->assertSame(get_string('gradelocked', 'grades') . " ($name)", $reason([(int) $this->student->id]));
+        // Of many a few are named. If it is not a lock, it says so.
+        $many = [(int) $this->student->id];
+        for ($i = 0; $i < 10; $i++) {
+            $many[] = (int) $this->getDataGenerator()->create_user()->id;
+        }
+        $this->assertStringStartsWith(get_string('errorsavegrade', 'grades') . ' (', $reason($many));
+        $this->assertStringEndsWith(', …)', $reason($many));
+    }
+
+    /**
+     * A filled rubric or marking guide belongs to the restored submission as it did to the
+     * old one: the grader sees it, and grading again changes it.
+     *
+     * @dataProvider method_provider
+     * @param string $method The form.
+     * @param string $criterion Its first criterion.
+     * @param int $points The points for that.
+     * @param int $better Other points for that.
+     * @param string $table Where the form keeps what was filled in.
+     */
+    public function test_filled_form_after_restore(
+        string $method,
+        string $criterion,
+        int $points,
+        int $better,
+        string $table
+    ): void {
+        global $DB;
+        $this->prepare();
+        $forms = $this->getDataGenerator()->get_plugin_generator("gradingform_$method");
+        $controller = $forms->{"get_test_$method"}($this->context, 'mod_vimipad', 'submissions');
+        $fill = function (int $score, string $remark) use ($forms, &$controller, $criterion): void {
+            $filled = $forms->get_submitted_form_data($controller, (int) $this->snapshot()->id, [
+                $criterion => ['score' => $score, 'remark' => $remark],
+                'Pictures' => ['score' => 1, 'remark' => 'One <b>picture'],
+            ]);
+            self::forget_form();
+            $this->assertTrue($this->send(
+                form\grade_form::mock_generate_submit_keys(['advancedgrading' => $filled, 'feedback' => 'All in all'])
+            ));
+        };
+        $fill($points, 'Mind the gap');
+        $this->assertStringContainsString('Mind the gap', $this->fresh_page());
+        $old = [$this->snapshot(), $DB->get_record('vimipad_gradeinstance', [], '*', MUST_EXIST), $DB->get_records($table)];
+        $grade = $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]);
+
+        // Neither a copy without the submissions nor one with them changes anything here.
+        $this->restore_course(false);
+        $this->assertSame(1, $DB->count_records('vimipad_gradeinstance'));
+        $new = $this->restore_course(true);
+        $this->assertEquals($old[1], $DB->get_record('vimipad_gradeinstance', ['id' => $old[1]->id]));
+        $this->assertEquals($old[2], array_intersect_key($DB->get_records($table), $old[2]));
+
+        [$source, $sourcecontext] = [$this->instance, $this->context];
+        $this->course = get_course($new);
+        $this->instance = $DB->get_record('vimipad', ['course' => $new], '*', MUST_EXIST);
+        $this->instance->cmid = get_coursemodule_from_instance('vimipad', $this->instance->id)->id;
+        $this->context = \context_module::instance($this->instance->cmid);
+        $this->workspace = $DB->get_record('vimipad_workspace', ['vimipadid' => $this->instance->id], '*', MUST_EXIST);
+        $snapshot = (int) $this->snapshot()->id;
+        $this->assertNotEquals($old[0]->id, $snapshot);
+
+        // One filled form, of this submission and in the grading area of this activity.
+        $link = $DB->get_record('vimipad_gradeinstance', ['snapshotid' => $snapshot], '*', MUST_EXIST);
+        $this->assertNotEquals($old[1]->instanceid, $link->instanceid);
+        $this->assertEquals([$this->teacher->id, $old[1]->timemodified], [$link->raterid, $link->timemodified]);
+        $filled = $DB->get_record('grading_instances', ['id' => $link->instanceid], '*', MUST_EXIST);
+        $this->assertEquals([$snapshot, $this->teacher->id], [$filled->itemid, $filled->raterid]);
+        $area = $DB->get_field_sql(
+            'SELECT a.contextid FROM {grading_areas} a JOIN {grading_definitions} d ON d.areaid = a.id WHERE d.id = ?',
+            [$filled->definitionid]
+        );
+        $this->assertEquals($this->context->id, $area);
+        $fillings = $DB->get_records($table, ['instanceid' => $filled->id], 'id');
+        $this->assertSame(['Mind the gap', 'One <b>picture'], array_values(array_column($fillings, 'remark')));
+        $this->assertEquals($grade, $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]));
+
+        // The grader finds it filled in, and changes it.
+        $this->assertStringContainsString('Mind the gap', $this->fresh_page());
+        $controller = get_grading_manager($this->context, 'mod_vimipad', 'submissions')->get_active_controller();
+        $fill($better, 'Better');
+        $this->assertNotEquals($grade, $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $this->instance->id]));
+        $this->assertSame(1, $DB->count_records('vimipad_gradeinstance', ['snapshotid' => $snapshot]));
+        $this->assertStringContainsString('Better', $this->fresh_page());
+
+        // The original is still what it was.
+        $this->assertEquals($grade, $DB->get_field('vimipad_grade', 'grade', ['vimipadid' => $source->id]));
+        $this->assertEquals($old[2], array_intersect_key($DB->get_records($table), $old[2]));
+        $this->assertNotEquals($sourcecontext->id, $this->context->id);
+    }
+
+    /**
+     * The page as the grader sees it when opening it again.
+     *
+     * @return string
+     */
+    private function fresh_page(): string {
+        self::forget_form();
+        $this->assertFalse($this->send([], 'GET'));
+        return $this->page();
+    }
+
+    /**
+     * Copy the course by backup and restore.
+     *
+     * @param bool $users Whether to take the submissions along.
+     * @return int The new course.
+     */
+    private function restore_course(bool $users): int {
+        global $CFG;
+        require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
+        require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
+        $CFG->backup_file_logger_level = \backup::LOG_NONE;
+        $this->setAdminUser();
+        $set = function (\base_plan $plan) use ($users): void {
+            $plan->get_setting('users')->set_status(\backup_setting::NOT_LOCKED);
+            $plan->get_setting('users')->set_value($users);
+        };
+        $backup = new \backup_controller(
+            \backup::TYPE_1COURSE,
+            $this->course->id,
+            \backup::FORMAT_MOODLE,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_IMPORT,
+            get_admin()->id
+        );
+        $set($backup->get_plan());
+        $backup->execute_plan();
+        $new = \restore_dbops::create_new_course('Copy', 'copy' . (int) $users, $this->course->category);
+        $restore = new \restore_controller(
+            $backup->get_backupid(),
+            $new,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_GENERAL,
+            get_admin()->id,
+            \backup::TARGET_NEW_COURSE
+        );
+        $set($restore->get_plan());
+        $this->assertTrue($restore->execute_precheck());
+        $restore->execute_plan();
+        $backup->destroy();
+        $restore->destroy();
+        $this->setUser($this->teacher);
+        return $new;
     }
 
     /**

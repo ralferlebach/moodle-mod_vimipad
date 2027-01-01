@@ -14,96 +14,95 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Tests for the drag-arming sequence, pinning the "sticky node" race.
+ * Unit tests for canvas/drag_arm.ts: who holds something, and what is done when it is let go of.
  *
- * @module     mod_vimipad/tests/drag_arm
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {
-    abortDrag, armDrag, DragArmHost, initialDrag, pointerMove, pointerUp,
-} from '../src/canvas/drag_arm';
+import {DragArm, DragSteps, PointerAt} from '../src/canvas/drag_arm';
 
-/** A host with a lock whose resolution we control. */
-function makeHost(): {host: DragArmHost; grant: (ok: boolean) => void; log: string[]} {
+const at = (clientX: number, clientY = 0, pointerId = 1): PointerAt => ({pointerId, clientX, clientY});
+
+/** A drag with a lease whose answer the test gives, and a log of what happens. */
+function take(threshold = 0): {arm: DragArm; log: string[]; steps: DragSteps; answer: (granted: boolean) => Promise<void>} {
     const log: string[] = [];
-    let resolve: (ok: boolean) => void = () => undefined;
-    const host: DragArmHost = {
-        capture: () => log.push('capture'),
-        acquire: () => new Promise<boolean>(res => { resolve = res; }),
-        release: () => log.push('release'),
+    let resolve: (granted: boolean) => void = () => undefined;
+    const lease = new Promise<boolean>(done => { resolve = done; });
+    const steps: DragSteps = {
+        follow: ({x}) => log.push(`follow ${x}`), drop: () => log.push('drop'), click: () => log.push('click'),
+        clear: () => log.push('clear'),
+        lease: {acquire: () => { log.push('acquire'); return lease; }, release: () => log.push('release')},
     };
-    return {host, grant: ok => resolve(ok), log};
+    const arm = new DragArm({dragTo: (client, tick) => tick(client), dragEnd: () => undefined});
+    arm.begin(at(0), null, steps, threshold);
+    return {arm, log, steps, answer: async granted => { resolve(granted); await lease; }};
 }
 
-describe('drag arming order', () => {
-    test('capture and id are set synchronously, before the lock resolves', () => {
-        const state = initialDrag();
-        const {host} = makeHost();
-        armDrag(state, 'node_a', host);
-        // Immediately, without awaiting the lock:
-        expect(state.id).toBe('node_a');
-        expect(state.down).toBe(true);
+test('a drag that is stored: once, and before the lease is given back', async () => {
+    const {arm, log, answer} = take();
+    await answer(true);
+    arm.move(at(5));
+    arm.release(at(7));
+    arm.cancel(1);
+    arm.move(at(9));
+    arm.release(at(9));
+    expect(log).toEqual(['acquire', 'follow 5', 'follow 7', 'drop', 'release', 'clear']);
+});
+
+test('a release before the answer: stored after it, or not at all', async () => {
+    const granted = take();
+    granted.arm.release(at(7));
+    expect(granted.log).toEqual(['acquire', 'follow 7']);
+    await granted.answer(true);
+    expect(granted.log).toEqual(['acquire', 'follow 7', 'drop', 'release', 'clear']);
+    const refused = take();
+    refused.arm.release(at(7));
+    await refused.answer(false);
+    expect(refused.log).toEqual(['acquire', 'follow 7', 'clear']);
+});
+
+test('a refusal during the drag ends it, and nothing follows the pointer any more', async () => {
+    const {arm, log, answer} = take();
+    arm.move(at(5));
+    await answer(false);
+    arm.move(at(6));
+    arm.release(at(6));
+    expect(log).toEqual(['acquire', 'follow 5', 'clear']);
+});
+
+test('a click and a drag that is taken back give the lease back, whenever it comes', async () => {
+    const click = take(3);
+    click.arm.move(at(2));
+    click.arm.release(at(2));
+    await click.answer(true);
+    expect(click.log).toEqual(['acquire', 'click', 'clear', 'release', 'clear']);
+    const cancelled = take();
+    await cancelled.answer(true);
+    cancelled.arm.move(at(5));
+    cancelled.arm.cancel(2);
+    cancelled.arm.cancel();
+    expect(cancelled.log).toEqual(['acquire', 'follow 5', 'release', 'clear']);
+});
+
+test('one pointer at a time, unless the other one can never let go', () => {
+    const arm = new DragArm({dragTo: (client, tick) => tick(client), dragEnd: () => undefined});
+    const steps = (log: string[]): DragSteps => ({
+        follow: () => log.push('follow'), drop: () => log.push('drop'), clear: () => log.push('clear'),
     });
-
-    test('the sticky-node race: pointerup during the lock still disarms', async () => {
-        const state = initialDrag();
-        const {host, grant, log} = makeHost();
-        const armed = armDrag(state, 'node_a', host);
-
-        // Pointer released while the lock is still in flight (the reported gap).
-        const committed = pointerUp(state, host);
-        expect(committed).toBe(false); // it was a click, not a move
-        expect(state.id).toBeNull(); // <- the fix: not left latched
-
-        grant(true);
-        await armed;
-        // A later bare move must NOT re-arm or move anything.
-        pointerMove(state);
-        expect(state.id).toBeNull();
-        expect(log).toContain('capture');
-        expect(log).toContain('release');
-    });
-
-    test('a granted lock with a real move commits and releases', async () => {
-        const state = initialDrag();
-        const {host, grant} = makeHost();
-        const armed = armDrag(state, 'node_a', host);
-        grant(true);
-        await armed;
-        pointerMove(state);
-        expect(pointerUp(state, host)).toBe(true);
-        expect(state.id).toBeNull();
-    });
-
-    test('a refused lock cancels an armed-but-unmoved drag', async () => {
-        const state = initialDrag();
-        const {host, grant} = makeHost();
-        const armed = armDrag(state, 'node_a', host);
-        grant(false);
-        await armed;
-        expect(state.id).toBeNull();
-    });
-
-    test('a refused lock does not yank a drag that already became a move', async () => {
-        const state = initialDrag();
-        const {host, grant} = makeHost();
-        const armed = armDrag(state, 'node_a', host);
-        pointerMove(state); // user already dragging
-        grant(false);
-        await armed;
-        // Still dragging locally; the refusal must not strand the pointer.
-        expect(state.id).toBe('node_a');
-    });
-
-    test('lost capture / cancel always disarms and releases', () => {
-        const state = initialDrag();
-        const {host, log} = makeHost();
-        armDrag(state, 'node_a', host);
-        abortDrag(state, host);
-        expect(state.id).toBeNull();
-        expect(state.down).toBe(false);
-        expect(log).toContain('release');
-    });
+    const [first, second, third]: string[][] = [[], [], []];
+    const target = document.body.appendChild(document.createElement('i'));
+    expect(arm.begin(at(0), target, steps(first))).toBe(true);
+    expect(arm.begin(at(0, 0, 2), document.body, steps(second))).toBe(false);
+    arm.move(at(9, 9, 2));
+    arm.release(at(9, 9, 2));
+    expect([first, second]).toEqual([[], []]);
+    // Somebody else has deleted what the first one holds.
+    target.remove();
+    expect(arm.begin(at(0, 0, 2), document.body, steps(second))).toBe(true);
+    expect(first).toEqual(['clear']);
+    // The same pointer comes down again: its release has gone missing.
+    expect(arm.begin(at(0, 0, 2), document.body, steps(third))).toBe(true);
+    arm.release(at(4, 0, 2));
+    expect([second, third]).toEqual([['clear'], ['follow', 'drop', 'clear']]);
 });

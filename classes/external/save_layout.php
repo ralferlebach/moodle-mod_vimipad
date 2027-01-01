@@ -50,6 +50,12 @@ class save_layout extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'origin' => new external_value(
+                PARAM_ALPHA,
+                'undo or redo, if it takes back or repeats a change',
+                VALUE_DEFAULT,
+                'edit'
+            ),
         ]);
     }
 
@@ -62,6 +68,7 @@ class save_layout extends external_api {
      * @param string $viewportjson JSON viewport.
      * @param string $mode Write mode: replace or merge.
      * @param bool $enforcelocks Whether the caller opts into lock enforcement against itself.
+     * @param string $origin edit, undo or redo.
      * @return array{status: bool}
      */
     public static function execute(
@@ -70,7 +77,8 @@ class save_layout extends external_api {
         string $layoutjson,
         string $viewportjson = '',
         string $mode = 'replace',
-        bool $enforcelocks = false
+        bool $enforcelocks = false,
+        string $origin = 'edit'
     ): array {
         global $USER;
 
@@ -81,7 +89,9 @@ class save_layout extends external_api {
             'viewportjson' => $viewportjson,
             'mode' => $mode,
             'enforcelocks' => $enforcelocks,
+            'origin' => $origin,
         ]);
+        helper::require_client_origin($params['origin']);
 
         $instance = null;
         $workspace = null;
@@ -126,7 +136,8 @@ class save_layout extends external_api {
             $viewport,
             (int) $USER->id,
             $params['mode'],
-            $bypass ? [] : null
+            $bypass ? [] : null,
+            $params['origin']
         );
 
         return ['status' => true];

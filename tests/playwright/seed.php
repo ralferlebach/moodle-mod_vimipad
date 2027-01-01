@@ -151,6 +151,34 @@ $gradedinfo->completiongraded = 1;
 $gradedcreated = add_moduleinfo($gradedinfo, $course);
 $gradedpath = '/mod/vimipad/view.php?id=' . $gradedcreated->coursemodule;
 
+// Two submitted maps that their authors review for each other.
+$peerinfo = clone $gradedinfo;
+$peerinfo->name = 'Peer review';
+$peerinfo->intro = 'Peer review fixture';
+$peerinfo->completion = 0;
+$peerinfo->completiongraded = 0;
+$peerinfo->peerreviewmode = 1;
+$peerinfo->peerreviewcount = 1;
+$peerinfo->aienabled = 1;
+$peercreated = add_moduleinfo($peerinfo, $course);
+$peerinstance = $DB->get_record('vimipad', ['id' => $peercreated->instance], '*', MUST_EXIST);
+$peercontext = context_module::instance($peercreated->coursemodule);
+$workspaces = new \mod_vimipad\local\service\workspace_service();
+foreach ([$usera, $userb] as $author) {
+    $workspace = $workspaces->get_or_create_for_user($peerinstance, $peercontext, (int) $author->id);
+    $label = 'a<b of ' . $author->firstname . ' <img src="x" onerror="window.vimiattack = 1">';
+    (new \mod_vimipad\local\service\operation_service())
+        ->apply((int) $workspace->id, 0, 'node_create', ['type' => 'concept', 'label' => $label], (int) $author->id);
+    $workspace = $workspaces->find_for_user($peerinstance, (int) $author->id);
+    $submission = (new \mod_vimipad\local\service\snapshot_service())
+        ->create_submission($peerinstance, $workspace, $peercontext, (int) $author->id);
+    // A draft as an AI service would have left it. The stories need no service.
+    (new \mod_vimipad\local\service\ai_feedback_service())
+        ->store_draft((int) $submission['snapshot']->id, (int) $teacher->id, '', 'Draft for ' . $author->firstname, 'Seed');
+}
+(new \mod_vimipad\local\service\peer_review_service())->allocate($peerinstance);
+$peerpath = '/mod/vimipad/view.php?id=' . $peercreated->coursemodule;
+
 // The site administrator, for the admin stories (AI gate, plugin overview).
 $admin = get_admin();
 $adminuser = $admin ? $admin->username : 'admin';
@@ -382,15 +410,82 @@ foreach (['viewer' => 'viewallgroups', 'helper' => 'editallgroups'] as $kind => 
     role_assign($roleid, $tutor->id, context_course::instance($course->id)->id);
 }
 
+// Every reference map in an activity of its own, as an import of a teacher leaves it.
+$referencedir = __DIR__ . '/../fixtures/representation';
+$referencepaths = [];
+foreach (json_decode(file_get_contents($referencedir . '/maps.json'), true) as $map) {
+    $referenceinfo = clone $moduleinfo;
+    $referenceinfo->name = 'Reference ' . $map['id'];
+    $referenceinfo->intro = 'Reference map';
+    $referenceinfo->defaultprofile = $map['profile'];
+    $referencecreated = add_moduleinfo($referenceinfo, $course);
+    $referenceinstance = $DB->get_record('vimipad', ['id' => $referencecreated->instance], '*', MUST_EXIST);
+    $workspace = $workspaces->get_or_create_for_user(
+        $referenceinstance,
+        context_module::instance($referencecreated->coursemodule),
+        (int) $usera->id
+    );
+    (new \mod_vimipad\local\service\import_service())->import_json(
+        json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'profile' => $map['profile'], 'data' => $map['stored']]),
+        $workspace,
+        (int) $usera->id,
+        'replace'
+    );
+    $referencepaths[$map['id']] = '/mod/vimipad/view.php?id=' . $referencecreated->coursemodule;
+}
+
+// Fresh activities for the stories about the canvas, tidying up, states and the player.
+$freshpaths = [];
+foreach (['canvas', 'insertion', 'containers', 'dense', 'touch', 'tidy', 'conflict', 'states', 'player'] as $name) {
+    $freshinfo = clone $moduleinfo;
+    $freshinfo->name = 'Story ' . $name;
+    $freshinfo->grade = 100;
+    $freshcreated = add_moduleinfo($freshinfo, $course);
+    $freshpaths[$name] = '/mod/vimipad/view.php?id=' . $freshcreated->coursemodule;
+    if ($name !== 'containers') {
+        continue;
+    }
+    // One container with room and one without, both within a third one.
+    $workspace = $workspaces->get_or_create_for_user(
+        $DB->get_record('vimipad', ['id' => $freshcreated->instance], '*', MUST_EXIST),
+        context_module::instance($freshcreated->coursemodule),
+        (int) $usera->id
+    );
+    $node = static fn(string $id, string $label): array => ['stableid' => $id, 'type' => 'concept', 'label' => $label];
+    $container = static fn(string $id, string $label, int $x, int $y, int $w, int $h): array => [
+        'stableid' => $id, 'type' => 'group', 'label' => $label,
+        'geometryjson' => json_encode(['x' => $x, 'y' => $y, 'w' => $w, 'h' => $h]),
+    ];
+    (new \mod_vimipad\local\service\import_service())->import_json(
+        json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'profile' => $freshinfo->defaultprofile, 'data' => [
+            'nodes' => [$node('tight', 'Tight'), $node('roomy', 'Roomy')],
+            'relations' => [],
+            'containers' => [
+                $container('all', 'All', 700, 400, 1000, 800),
+                $container('full', 'Full', 780, 480, 160, 100),
+                $container('wide', 'Wide', 1050, 480, 500, 400),
+            ],
+            'layout' => ['v' => 1, 'pos' => ['tight' => ['x' => 860, 'y' => 540], 'roomy' => ['x' => 1200, 'y' => 600]]],
+        ]]),
+        $workspace,
+        (int) $usera->id,
+        'replace'
+    );
+}
+
 // Print shell exports for the Playwright run. The base URL is derived from the
 // site's own wwwroot, so `eval "$(php seed.php)"` sets everything the run needs
 // and works for any install location (root or subdirectory) without a manual
 // VIMIPAD_BASE_URL. The specs still allow overriding it via the environment.
 echo "export VIMIPAD_BASE_URL='{$CFG->wwwroot}'\n";
+echo "export VIMIPAD_REFERENCE_DIR='" . realpath($referencedir) . "'\n";
+echo "export VIMIPAD_REFERENCE_PATHS='" . json_encode($referencepaths) . "'\n";
+echo "export VIMIPAD_STORY_PATHS='" . json_encode($freshpaths) . "'\n";
 echo "export VIMIPAD_FLOW_PATH='{$flowpath}'\n";
 echo "export VIMIPAD_FISHBONE_PATH='{$fishpath}'\n";
 echo "export VIMIPAD_STOCKFLOW_PATH='{$stockflowpath}'\n";
 echo "export VIMIPAD_GRADED_PATH='{$gradedpath}'\n";
+echo "export VIMIPAD_PEER_PATH='{$peerpath}'\n";
 echo "export VIMIPAD_GROUP_PATH='{$grouppaths['support']}'\n";
 echo "export VIMIPAD_GROUPIMPORT_PATH='{$grouppaths['import']}'\n";
 echo "export VIMIPAD_CONSENT_PATH='{$grouppaths['consent']}'\n";

@@ -51,13 +51,11 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
      */
     private $pendingreference = [];
 
-    /**
-     * Restored advanced-grading links: new grading instance id => new snapshot id,
-     * used to realign the core grading instance's itemid after restore.
-     *
-     * @var array<int,int>
-     */
-    private $pendinggradinginstances = [];
+    /** @var array Layout id => old id of the first row of its history, 0 if complete, null if unknown. */
+    private array $pendinghistory = [];
+
+    /** @var stdClass[] Links between snapshots and filled rubrics or marking guides, with the old ids of the latter. */
+    private $gradeinstances = [];
 
     /**
      * Define the structure to be restored.
@@ -110,6 +108,10 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
             $paths[] = new restore_path_element(
                 'vimipad_snapshot',
                 '/activity/vimipad/workspaces/workspace/snapshots/snapshot'
+            );
+            $paths[] = new restore_path_element(
+                'vimipad_savepoint',
+                '/activity/vimipad/workspaces/workspace/savepoints/savepoint'
             );
             $paths[] = new restore_path_element(
                 'vimipad_annotation',
@@ -200,7 +202,8 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
 
         $data = (object) $data;
         $oldid = $data->id;
-        $oldsubmitted = !empty($data->submittedsnapshotid) ? (int) $data->submittedsnapshotid : 0;
+        // In backups from before build 2026122902 a map that was opened again still has its submission.
+        $oldsubmitted = !empty($data->submittedsnapshotid) && !empty($data->locked) ? (int) $data->submittedsnapshotid : 0;
 
         $data->vimipadid = $this->get_new_parentid('vimipad');
         $data->submittedsnapshotid = null;
@@ -220,6 +223,30 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
     }
 
     /**
+     * Whether an element can be addressed by its stable id.
+     *
+     * Every element that ViMi Pad has stored can, and no two of a map have the same one. An
+     * element without such an id is from a file that was changed by hand. The editor would
+     * refuse the whole map because of it, and a second one would end the restore of the course
+     * half way. So it is left out, and the log of the restore says so.
+     *
+     * @param stdClass $data The element, with the new workspace.
+     * @param string $table Where it is to be stored.
+     * @return bool
+     */
+    private function has_usable_id(stdClass $data, string $table): bool {
+        global $DB;
+
+        $stableid = (string) ($data->stableid ?? '');
+        $usable = \mod_vimipad\local\operation\operation_type::is_stored_id($stableid)
+            && !$DB->record_exists($table, ['workspaceid' => $data->workspaceid, 'stableid' => $stableid]);
+        if (!$usable) {
+            $this->log("$table {$data->id} has no id of its own and is left out", backup::LOG_WARNING);
+        }
+        return $usable;
+    }
+
+    /**
      * Restore a node.
      *
      * @param array $data Parsed data.
@@ -233,7 +260,9 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->createdby = $this->get_mappingid('user', $data->createdby) ?: null;
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
 
-        $DB->insert_record('vimipad_node', $data);
+        if ($this->has_usable_id($data, 'vimipad_node')) {
+            $DB->insert_record('vimipad_node', $data);
+        }
     }
 
     /**
@@ -250,7 +279,9 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->createdby = $this->get_mappingid('user', $data->createdby) ?: null;
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
 
-        $DB->insert_record('vimipad_relation', $data);
+        if ($this->has_usable_id($data, 'vimipad_relation')) {
+            $DB->insert_record('vimipad_relation', $data);
+        }
     }
 
     /**
@@ -266,7 +297,8 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $oldid = $data->id;
         $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
 
-        $newid = $DB->insert_record('vimipad_container', $data);
+        // Without a new id the memberships below it have no container either.
+        $newid = $this->has_usable_id($data, 'vimipad_container') ? $DB->insert_record('vimipad_container', $data) : 0;
         $this->set_mapping('vimipad_container', $oldid, $newid);
     }
 
@@ -282,7 +314,9 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data = (object) $data;
         $data->containerid = $this->get_new_parentid('vimipad_container');
 
-        $DB->insert_record('vimipad_membership', $data);
+        if ($data->containerid) {
+            $DB->insert_record('vimipad_membership', $data);
+        }
     }
 
     /**
@@ -297,8 +331,12 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data = (object) $data;
         $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
+        // The history follows later. A backup from a former version does not say whether it is complete.
+        $from = $data->historyfrom ?? null;
+        $data->historyfrom = 0;
 
-        $DB->insert_record('vimipad_layout', $data);
+        $newid = $DB->insert_record('vimipad_layout', $data);
+        $this->pendinghistory[$newid] = $from === null ? null : (int) $from;
     }
 
     /**
@@ -314,7 +352,8 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
         $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
         $data->modifiedby = $this->get_mappingid('user', $data->modifiedby) ?: null;
 
-        $DB->insert_record('vimipad_layouthist', $data);
+        $oldid = $data->id;
+        $this->set_mapping('vimipad_layouthist', $oldid, $DB->insert_record('vimipad_layouthist', $data));
     }
 
     /**
@@ -361,8 +400,32 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
             }
         }
 
+        if (!empty($data->layouthistid)) {
+            $data->layouthistid = $this->get_mappingid('vimipad_layouthist', $data->layouthistid) ?: null;
+        }
+
         $newid = $DB->insert_record('vimipad_snapshot', $data);
         $this->set_mapping('vimipad_snapshot', $oldid, $newid);
+        // A filled rubric or marking guide belongs to a snapshot. The core step that restores
+        // these after this one looks for the new id under this name.
+        $this->set_mapping(restore_gradingform_plugin::itemid_mapping('submissions'), $oldid, $newid);
+    }
+
+    /**
+     * Restore a state that somebody has kept while working.
+     *
+     * @param array $data Parsed data.
+     * @return void
+     */
+    protected function process_vimipad_savepoint($data): void {
+        global $DB;
+
+        $data = (object) $data;
+        $data->workspaceid = $this->get_new_parentid('vimipad_workspace');
+        $data->createdby = $this->get_mappingid('user', $data->createdby) ?: null;
+        $data->layouthistid = $this->get_mappingid('vimipad_layouthist', $data->layouthistid) ?: 0;
+
+        $DB->insert_record('vimipad_savepoint', $data);
     }
 
     /**
@@ -414,31 +477,18 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
     }
 
     /**
-     * Restore an advanced-grading link record.
+     * Note the link between a snapshot and a filled rubric or marking guide.
      *
-     * The grading definitions and instances are restored by the grading
-     * structure step (which runs first), so the grading_instance mapping is
-     * available here. The core instance's itemid is realigned to the new
-     * snapshot id in after_execute().
+     * The filled forms are only restored by a later step, see after_restore().
      *
      * @param array $data Parsed data.
      * @return void
      */
     protected function process_vimipad_gradeinstance($data): void {
-        global $DB;
-
         $data = (object) $data;
         $data->snapshotid = $this->get_new_parentid('vimipad_snapshot');
         $data->raterid = $this->get_mappingid('user', $data->raterid) ?: 0;
-        $data->instanceid = (int) ($this->get_mappingid('grading_instance', $data->instanceid) ?: 0);
-
-        // Without the restored grading instance the link would dangle; skip it.
-        if (empty($data->instanceid)) {
-            return;
-        }
-
-        $DB->insert_record('vimipad_gradeinstance', $data);
-        $this->pendinggradinginstances[(int) $data->instanceid] = (int) $data->snapshotid;
+        $this->gradeinstances[] = $data;
     }
 
     /**
@@ -480,6 +530,26 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
             }
         }
 
+        // Say where the layout history begins if earlier layouts had been removed.
+        foreach ($this->pendinghistory as $newlayoutid => $oldfrom) {
+            if ($oldfrom !== null) {
+                $from = $oldfrom > 0 ? $this->get_mappingid('vimipad_layouthist', $oldfrom) : 0;
+            } else {
+                // Former versions kept 400 of them.
+                $layout = $DB->get_record('vimipad_layout', ['id' => $newlayoutid], 'workspaceid, profile', MUST_EXIST);
+                $rows = $DB->get_record_sql(
+                    'SELECT COUNT(id) AS total, MIN(id) AS firstid
+                       FROM {vimipad_layouthist}
+                      WHERE workspaceid = :workspaceid AND profile = :profile',
+                    (array) $layout
+                );
+                $from = (int) $rows->total >= 400 ? (int) $rows->firstid : 0;
+            }
+            if ($from) {
+                $DB->set_field('vimipad_layout', 'historyfrom', $from, ['id' => $newlayoutid]);
+            }
+        }
+
         // Resolve grade.snapshotid now that snapshots are mapped.
         foreach ($this->pendinggradesnapshot as $newgradeid => $oldsnapshotid) {
             $newsnapshotid = $this->get_mappingid('vimipad_snapshot', $oldsnapshotid);
@@ -495,13 +565,26 @@ class restore_vimipad_activity_structure_step extends restore_activity_structure
                 $DB->set_field('vimipad', 'referencesnapshotid', $newsnapshotid, ['id' => $newvimipadid]);
             }
         }
+    }
 
-        // Realign each restored grading instance's itemid to its new snapshot
-        // (advanced grading uses the snapshot id as the itemid).
-        foreach ($this->pendinggradinginstances as $instanceid => $snapshotid) {
-            if ($DB->record_exists('grading_instances', ['id' => $instanceid])) {
-                $DB->set_field('grading_instances', 'itemid', $snapshotid, ['id' => $instanceid]);
+    /**
+     * Write the links to the filled rubrics and marking guides.
+     *
+     * Runs when every step of the restore is done. A link whose form or rater was not
+     * restored is left out: it would lead nowhere.
+     *
+     * @return void
+     */
+    protected function after_restore() {
+        global $DB;
+
+        foreach ($this->gradeinstances as $link) {
+            $mapping = restore_dbops::get_backup_ids_record($this->get_restoreid(), 'grading_instance', $link->instanceid);
+            if ($link->raterid && $mapping && $mapping->newitemid) {
+                $link->instanceid = (int) $mapping->newitemid;
+                $DB->insert_record('vimipad_gradeinstance', $link);
             }
         }
+        $this->gradeinstances = [];
     }
 }

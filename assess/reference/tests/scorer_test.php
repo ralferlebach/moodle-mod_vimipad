@@ -17,6 +17,7 @@
 namespace vimipadassess_reference;
 
 use mod_vimipad\local\assess\exact_matcher;
+use mod_vimipad\local\assess\matcher;
 use mod_vimipad\local\assess\registry;
 use mod_vimipad\local\assess\result;
 use mod_vimipad\local\assess\submission;
@@ -183,5 +184,52 @@ final class scorer_test extends \advanced_testcase {
         $this->assertInstanceOf(scorer::class, $scorer);
         $this->assertTrue($scorer->supports_profile('conceptmap'));
         $this->assertArrayHasKey('reference', registry::for_profile('conceptmap'));
+    }
+
+    /**
+     * Each label is compared with each other one only once, however often it occurs in the relations.
+     *
+     * A map can have a thousand concepts and twice as many relations. When every relation compared
+     * its labels anew, two maps of 200 concepts took longer than a page may.
+     */
+    public function test_no_pair_of_labels_is_compared_twice(): void {
+        $labels = array_map(static fn(int $i): string => "concept $i", range(0, 39));
+        $relations = [];
+        for ($i = 0; $i < 80; $i++) {
+            $relations[] = [$labels[$i % 40], '', $labels[($i * 7 + 1) % 40]];
+        }
+        $matcher = new class implements matcher {
+            /** @var array<string,int> How often each pair was asked for. */
+            public array $asked = [];
+
+            /**
+             * Two labels are alike if they are the same.
+             *
+             * @param string $a The first label.
+             * @param string $b The second label.
+             * @return float
+             */
+            public function weight(string $a, string $b): float {
+                $this->asked["$a|$b"] = ($this->asked["$a|$b"] ?? 0) + 1;
+                return $a === $b ? 1.0 : 0.0;
+            }
+        };
+        $map = $this->make($labels, $relations);
+        $this->assertEqualsWithDelta(1.0, (new scorer())->score($map, [$map], $matcher)->score, 0.0001);
+        $this->assertCount(40 * 40, $matcher->asked);
+        $this->assertSame([1], array_values(array_unique($matcher->asked)));
+    }
+
+    /**
+     * The best counterpart counts, also if a worse one comes first and the relations decide.
+     */
+    public function test_best_counterpart_counts(): void {
+        $ref = $this->make(['A', 'B'], [['A', 'causes', 'B']]);
+        $sub = $this->make(['A', 'B'], [['A', 'ends', 'B'], ['A', '', 'B'], ['A', 'causes', 'B'], ['B', 'causes', 'A']]);
+        $result = (new scorer())->score($sub, [$ref], new exact_matcher());
+        $this->assertSame(['A → causes → B'], $result->propositions['matched']);
+        $this->assertSame(['B → causes → A'], $result->propositions['extra']);
+        // Of the four 1/2, 3/4, 1 and 0 are right. So precision is 9/16, and recall is 1.
+        $this->assertEqualsWithDelta(2 * (9 / 16) / (1 + 9 / 16), $result->partscores['propositions'], 0.0001);
     }
 }

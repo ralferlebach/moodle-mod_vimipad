@@ -179,7 +179,7 @@ describe('format dock', () => {
         }));
         await stage.click(stage.named('editor:reltype_custom'));
         expect(onChangeType).toHaveBeenCalledWith('r', 'custom');
-        expect(stage.one('[aria-label="editor:reltype_custom"] span').style.background).toBe('currentColor');
+        expect(stage.one('[aria-label="editor:reltype_custom"] span').style.background.toLowerCase()).toBe('currentcolor');
     });
 });
 

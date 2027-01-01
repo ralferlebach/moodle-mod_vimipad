@@ -19,21 +19,17 @@ namespace mod_vimipad\local\output;
 use cm_info;
 use context_module;
 use html_writer;
-use html_table;
-use moodle_url;
-use stdClass;
-use mod_vimipad\local\policy\points_input;
-use mod_vimipad\local\policy\request_policy;
-use mod_vimipad\local\service\ai_feedback_service;
+use mod_vimipad\event;
 use mod_vimipad\local\assess\registry;
 use mod_vimipad\local\assess\result;
-use mod_vimipad\local\access;
+use mod_vimipad\local\policy\request_policy;
+use mod_vimipad\local\service\ai_feedback_service;
+use mod_vimipad\local\service\annotation_service;
 use mod_vimipad\local\service\assess_service;
-use mod_vimipad\local\service\grading_service;
-use mod_vimipad\local\service\journal_service;
 use mod_vimipad\local\service\peer_review_service;
-use mod_vimipad\local\service\workspace_service;
-use mod_vimipad\form\grade_form;
+use mod_vimipad\local\service\snapshot_service;
+use moodle_url;
+use stdClass;
 
 /**
  * Renders the grading detail for one submission and processes its actions.
@@ -47,11 +43,6 @@ use mod_vimipad\form\grade_form;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class grading_panel {
-    /** @var grade_form|null The advanced-grading form, built once per request. */
-    private static $advancedform = null;
-
-    /** @var array|null Cached [form, gradinginstance, itemid] for the advanced path. */
-    private static $advancedcached = null;
     /**
      * The Grading-tab URL showing a single submission's detail.
      *
@@ -66,7 +57,7 @@ class grading_panel {
     }
 
     /**
-     * Process a grading POST action (if any) and redirect. No-op otherwise.
+     * Process a form of the page (if one was sent) and redirect. No-op otherwise.
      *
      * @param cm_info|stdClass $cm The course module.
      * @param stdClass $course The course.
@@ -84,163 +75,7 @@ class grading_panel {
         stdClass $snapshot,
         stdClass $workspace
     ): void {
-        global $DB, $USER;
-
-        // A mutating grading handler enforces its own core requirement rather
-        // than relying on the calling page to have filtered access already.
-        // Authorization comes first: who may act is independent of how the
-        // request arrived, so an unauthorized caller is rejected either way, also
-        // one who only wants to look.
-        access::require_grade($context, (int) $workspace->id, (int) $USER->id);
-
-        // Every action below changes state, so a non-POST request is inert:
-        // mutations must never be reachable by GET (prefetch, history, URL reuse).
-        if (!request_policy::is_mutating_request()) {
-            return;
-        }
-
-        $snapshotid = (int) $snapshot->id;
-        $pageurl = self::detail_url($cm, $snapshotid);
-
-        if (optional_param('addannotation', 0, PARAM_BOOL) && confirm_sesskey()) {
-            $rawtarget = optional_param('annotationtarget', 'map', PARAM_RAW);
-            $targettype = 'map';
-            $targetstableid = '';
-            if (strpos($rawtarget, ':') !== false) {
-                [$ttype, $tid] = explode(':', $rawtarget, 2);
-                if (in_array($ttype, ['node', 'relation'], true)) {
-                    $targettype = $ttype;
-                    $targetstableid = clean_param($tid, PARAM_ALPHANUMEXT);
-                }
-            }
-            $commenttext = required_param('commenttext', PARAM_TEXT);
-            \mod_vimipad\local\policy\limits::check_text(
-                $commenttext,
-                \mod_vimipad\local\policy\limits::MAX_TEXT,
-                'annotation'
-            );
-            if (trim($commenttext) !== '') {
-                $DB->insert_record('vimipad_annotation', (object) [
-                    'snapshotid' => $snapshotid,
-                    'targettype' => $targettype,
-                    'targetstableid' => $targetstableid !== '' ? $targetstableid : null,
-                    'commenttext' => $commenttext,
-                    'commentformat' => FORMAT_PLAIN,
-                    'userid' => $USER->id,
-                    'timecreated' => time(),
-                    'timemodified' => time(),
-                ]);
-            }
-            redirect($pageurl, get_string('annotationadded', 'mod_vimipad'));
-        }
-
-        if (optional_param('setreference', 0, PARAM_BOOL) && confirm_sesskey()) {
-            require_capability('mod/vimipad:grade', $context);
-            $makeref = optional_param('makeref', 0, PARAM_BOOL);
-            // The reference is frozen as a JSON copy on the activity record,
-            // decoupled from the source workspace: it survives userinfo-less
-            // backups, privacy deletion of the author and workspace cleanup.
-            $DB->set_field('vimipad', 'referencesnapshotid', $makeref ? $snapshotid : null, ['id' => $instance->id]);
-            $DB->set_field(
-                'vimipad',
-                'referencemapjson',
-                $makeref ? $snapshot->snapshotjson : null,
-                ['id' => $instance->id]
-            );
-            redirect(
-                $pageurl,
-                get_string($makeref ? 'referenceset' : 'referencecleared', 'mod_vimipad')
-            );
-        }
-
-        if (optional_param('genai', 0, PARAM_BOOL) && confirm_sesskey()) {
-            require_capability('mod/vimipad:useai', $context);
-            $notes = optional_param('ainotes', '', PARAM_TEXT);
-            $points = points_input::read('aipoints', (float) $instance->grade, $pageurl);
-
-            if (!ai_feedback_service::is_available($context, $instance)) {
-                redirect(
-                    $pageurl,
-                    get_string('error:aiunavailable', 'mod_vimipad'),
-                    null,
-                    \core\output\notification::NOTIFY_ERROR
-                );
-            }
-            if (!ai_feedback_service::policy_accepted((int) $USER->id)) {
-                redirect(
-                    $pageurl,
-                    get_string('ai:policyrequired', 'mod_vimipad'),
-                    null,
-                    \core\output\notification::NOTIFY_WARNING
-                );
-            }
-            try {
-                (new ai_feedback_service())->generate_draft(
-                    $context,
-                    $instance,
-                    $snapshot,
-                    $notes,
-                    $points,
-                    (int) $USER->id
-                );
-                redirect($pageurl, get_string('ai:draftgenerated', 'mod_vimipad'));
-            } catch (\moodle_exception $e) {
-                redirect($pageurl, $e->getMessage(), null, \core\output\notification::NOTIFY_ERROR);
-            }
-        }
-
-        if (optional_param('acceptai', 0, PARAM_BOOL) && confirm_sesskey()) {
-            require_capability('mod/vimipad:useai', $context);
-            $aifeedbackid = required_param('aifeedbackid', PARAM_INT);
-            $acceptedtext = required_param('acceptedtext', PARAM_TEXT);
-            (new ai_feedback_service())->accept_draft($aifeedbackid, $snapshotid, $acceptedtext);
-            redirect($pageurl, get_string('ai:draftaccepted', 'mod_vimipad'));
-        }
-
-        $advanced = self::resolve_advanced($cm, $context, $instance, $snapshot);
-        if ($advanced !== null) {
-            [$form, $gradinginstance, $itemid] = $advanced;
-            $data = $form->get_data();
-            if ($data) {
-                $grade = $gradinginstance->submit_and_get_grade($data->advancedgrading, $itemid);
-                self::store_instance($itemid, (int) $USER->id, (int) $gradinginstance->get_id());
-                (new grading_service())->save_grade(
-                    $instance,
-                    $workspace,
-                    $itemid,
-                    ($grade < 0 ? null : (float) $grade),
-                    $data->feedback,
-                    FORMAT_PLAIN,
-                    (int) $USER->id
-                );
-                redirect(
-                    new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id, 'tab' => 'grade']),
-                    get_string('gradesaved', 'mod_vimipad')
-                );
-            }
-        } else if (optional_param('savegrade', 0, PARAM_BOOL) && confirm_sesskey()) {
-            // Without points the form has no field for them.
-            $rawgrade = points_input::read('grade', (float) $instance->grade, $pageurl);
-            $feedback = optional_param('feedback', '', PARAM_TEXT);
-            (new grading_service())->save_grade(
-                $instance,
-                $workspace,
-                $snapshotid,
-                $rawgrade,
-                $feedback,
-                FORMAT_PLAIN,
-                (int) $USER->id
-            );
-            redirect(
-                new moodle_url('/mod/vimipad/view.php', ['id' => $cm->id, 'tab' => 'grade']),
-                get_string('gradesaved', 'mod_vimipad')
-            );
-        }
-
-        if (optional_param('reopen', 0, PARAM_BOOL) && confirm_sesskey()) {
-            (new workspace_service())->reopen((int) $workspace->id);
-            redirect($pageurl, get_string('reopened', 'mod_vimipad'));
-        }
+        (new \mod_vimipad\local\page\grading_actions($cm, $context, $instance, $snapshot, $workspace))->handle();
     }
 
     /**
@@ -312,12 +147,12 @@ class grading_panel {
         $data = json_decode($snapshot->snapshotjson, true);
         $labels = map_outline::labels($data);
 
-        echo html_writer::tag('h3', get_string('profile_' . $data['profile'], 'mod_vimipad'));
+        echo html_writer::tag('h3', s(\mod_vimipad\local\form\registry::profile_name((string) ($data['profile'] ?? ''))));
         echo html_writer::tag('h4', get_string('editor:relations', 'mod_vimipad'));
         echo map_outline::relations($data);
 
         // Existing annotations.
-        $annotations = $DB->get_records('vimipad_annotation', ['snapshotid' => $snapshotid], 'timecreated ASC, id ASC');
+        $annotations = (new annotation_service())->get_all($snapshotid);
         if ($annotations) {
             echo html_writer::tag('h4', get_string('annotations', 'mod_vimipad'));
             $list = [];
@@ -329,36 +164,20 @@ class grading_panel {
             echo html_writer::tag('ul', implode('', $list));
         }
 
-        // Teacher-visible learner journal for this workspace.
-        $journal = (new journal_service())->get_teacher_visible((int) $snapshot->workspaceid);
-        if ($journal) {
-            echo html_writer::tag('h4', get_string('journal:teacherheading', 'mod_vimipad'), ['class' => 'mt-4']);
-            $authorids = [];
-            foreach ($journal as $entry) {
-                $authorids[(int) $entry->userid] = true;
-            }
-            $authors = empty($authorids) ? [] : $DB->get_records_list('user', 'id', array_keys($authorids));
-            $jitems = [];
-            foreach ($journal as $entry) {
-                $author = $authors[$entry->userid] ?? null;
-                $meta = ($author ? fullname($author) : (string) $entry->userid) . ' · ' . userdate($entry->timecreated);
-                $jitems[] = html_writer::tag(
-                    'li',
-                    html_writer::tag('div', s($meta), ['class' => 'text-muted small']) .
-                    html_writer::tag('div', s($entry->entrytext)),
-                    ['class' => 'mb-2']
-                );
-            }
-            echo html_writer::tag('ul', implode('', $jitems), ['class' => 'list-unstyled']);
-        }
-
+        journal_panel::render_for_grading((int) $snapshot->workspaceid, $pageurl);
         self::render_annotation_form($pageurl, $data, $labels);
         $acceptedforfeedback = self::render_ai_assistance($context, $instance, $snapshot, $pageurl);
         self::render_assessment($cm, $context, $instance, $snapshot, $pageurl);
         self::render_peer_summary($instance, $snapshot);
-        if (self::$advancedform !== null) {
+        if ((int) $snapshot->status === snapshot_service::STATUS_REOPENED) {
+            return;
+        }
+        // Opening the page changes nothing, so no action has prepared the form then.
+        advanced_grading::resolve($cm, $context, $instance, $snapshot);
+        $advancedform = advanced_grading::form();
+        if ($advancedform !== null) {
             echo html_writer::tag('h4', get_string('gradingmethod', 'mod_vimipad'), ['class' => 'mt-4']);
-            self::$advancedform->display();
+            $advancedform->display();
         } else {
             self::render_grade_form($instance, $workspace, $pageurl, $acceptedforfeedback);
         }
@@ -439,7 +258,7 @@ class grading_panel {
         $results = (new assess_service())->score_all($instance, $snapshotid);
         foreach ($results as $entry) {
             echo html_writer::tag('h5', $entry['name'], ['class' => 'mt-3']);
-            self::render_result($instance, $entry['result']);
+            result_panel::render($instance, $entry['result']);
         }
 
         self::render_ai_assessment($context, $instance, $snapshot, $pageurl);
@@ -509,14 +328,15 @@ class grading_panel {
         try {
             $result = (new assess_service())->score_ai($context, $instance, (int) $snapshot->id, (int) $USER->id);
         } catch (\moodle_exception $e) {
-            echo $OUTPUT->notification($e->getMessage(), 'error');
+            echo $OUTPUT->notification(s($e->getMessage()), 'error');
             return;
         }
         if ($result === null) {
             echo html_writer::div(get_string('scoreunavailable', 'mod_vimipad'), 'text-muted small');
             return;
         }
-        self::render_result($instance, $result);
+        event\ai_assessment_run::create(['context' => $context, 'objectid' => (int) $snapshot->id])->trigger();
+        result_panel::render($instance, $result);
     }
 
     /**
@@ -534,182 +354,6 @@ class grading_panel {
             . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'makeref', 'value' => $makeref ? 1 : 0])
             . html_writer::empty_tag('input', ['type' => 'submit', 'value' => $label, 'class' => $class]);
         return html_writer::tag('form', $fields, ['method' => 'post', 'action' => $pageurl->out(false)]);
-    }
-
-    /**
-     * Render a scorer result as a grading aid (a suggestion, never applied).
-     *
-     * @param stdClass $instance The activity instance.
-     * @param result $result The scorer result.
-     * @return void
-     */
-    private static function render_result(stdClass $instance, result $result): void {
-        if ($result->informational) {
-            foreach ($result->metrics as $label => $value) {
-                echo html_writer::div(
-                    html_writer::tag('strong', s($label) . ': ') . s($value),
-                    'small'
-                );
-            }
-            echo html_writer::div(get_string('structuralnote', 'mod_vimipad'), 'text-muted small mt-1');
-            return;
-        }
-
-        if ($result->score === null) {
-            // No score is not a score of 0. Say so instead of suggesting a grade.
-            echo html_writer::div(get_string('ai:noscore', 'mod_vimipad', $result->reason), 'alert alert-warning mt-2');
-            self::render_rationale($result);
-            return;
-        }
-
-        $max = (float) $instance->grade;
-        if ($max <= 0) {
-            $max = 100.0;
-        }
-        $data = (object) [
-            'percent' => round($result->score * 100),
-            'grade' => format_float($result->suggested_grade($max), 2),
-            'max' => format_float($max, 2),
-        ];
-        echo html_writer::div(get_string('scoresuggestion', 'mod_vimipad', $data), 'alert alert-secondary mt-2');
-
-        $hasbreakdown = !empty($result->concepts['matched']) || !empty($result->concepts['missing'])
-            || !empty($result->concepts['extra']) || !empty($result->propositions['matched'])
-            || !empty($result->propositions['missing']) || !empty($result->propositions['extra']);
-        if ($hasbreakdown) {
-            $partlines = [];
-            foreach ($result->partscores as $dimension => $value) {
-                $partlines[] = get_string('scorepart:' . $dimension, 'mod_vimipad') . ' ' . round($value * 100) . '%';
-            }
-            if (!empty($partlines)) {
-                echo html_writer::tag('p', implode(', ', $partlines) . '.', ['class' => 'small']);
-            }
-            self::render_breakdown(get_string('concepts', 'mod_vimipad'), $result->concepts);
-            self::render_breakdown(get_string('propositions', 'mod_vimipad'), $result->propositions);
-        }
-
-        self::render_rationale($result);
-    }
-
-    /**
-     * Render what a scorer has to say about its result, as plain text.
-     *
-     * @param result $result The scorer result.
-     * @return void
-     */
-    private static function render_rationale(result $result): void {
-        if (!empty($result->metrics['rationale'])) {
-            echo html_writer::div(nl2br(s($result->metrics['rationale'])), 'small mt-1');
-        }
-    }
-
-    /**
-     * Render one matched/missing/extra breakdown block.
-     *
-     * @param string $title The dimension title.
-     * @param array $breakdown The matched/missing/extra lists.
-     * @return void
-     */
-    private static function render_breakdown(string $title, array $breakdown): void {
-        echo html_writer::tag('p', html_writer::tag('strong', $title), ['class' => 'mb-0 mt-2']);
-        foreach (['matched' => 'success', 'missing' => 'danger', 'extra' => 'warning'] as $key => $variant) {
-            $items = $breakdown[$key] ?? [];
-            if (empty($items)) {
-                continue;
-            }
-            $line = get_string('breakdown_' . $key, 'mod_vimipad') . ': ' . implode(', ', $items);
-            echo html_writer::div(s($line), 'small text-' . $variant);
-        }
-    }
-
-    /**
-     * Resolve the active advanced-grading form for this submission, if any.
-     *
-     * Builds the grade form (with the rubric / marking guide element) once per
-     * request and stashes it for rendering. Returns null when no advanced method
-     * is active, so the caller falls back to the numeric grade.
-     *
-     * @param cm_info|stdClass $cm The course module.
-     * @param context_module $context The module context.
-     * @param stdClass $instance The activity instance.
-     * @param stdClass $snapshot The snapshot being graded.
-     * @return array|null [grade_form $form, \gradingform_instance $gradinginstance, int $itemid] or null.
-     */
-    private static function resolve_advanced(
-        cm_info|stdClass $cm,
-        context_module $context,
-        stdClass $instance,
-        stdClass $snapshot
-    ): ?array {
-        global $CFG, $DB, $USER;
-
-        if (self::$advancedform !== null) {
-            return self::$advancedcached;
-        }
-
-        if ((int) $instance->grade <= 0) {
-            return null;
-        }
-        require_once($CFG->dirroot . '/grade/grading/lib.php');
-        $manager = get_grading_manager($context, 'mod_vimipad', 'submissions');
-        if (!$manager->get_active_method()) {
-            return null;
-        }
-        $controller = $manager->get_active_controller();
-        if (!$controller || !$controller->is_form_available()) {
-            return null;
-        }
-        // Without this the rubric or guide does not know what its points are worth, and there is no grade.
-        $controller->set_grade_range(make_grades_menu((int) $instance->grade), true);
-
-        $itemid = (int) $snapshot->id;
-        $storedid = (int) ($DB->get_field(
-            'vimipad_gradeinstance',
-            'instanceid',
-            ['snapshotid' => $itemid, 'raterid' => (int) $USER->id]
-        ) ?: 0);
-        $gradinginstance = $controller->get_or_create_instance($storedid, (int) $USER->id, $itemid);
-
-        $feedbackrecord = $DB->get_records('vimipad_grade', ['snapshotid' => $itemid], '', 'id, feedback', 0, 1);
-        $feedback = $feedbackrecord ? (string) reset($feedbackrecord)->feedback : '';
-
-        $form = new grade_form(self::detail_url($cm, $itemid)->out(false), [
-            'cmid' => (int) $cm->id,
-            'snapshotid' => $itemid,
-            'maxgrade' => $instance->grade,
-            'gradinginstance' => $gradinginstance,
-            'feedback' => $feedback,
-        ]);
-
-        self::$advancedform = $form;
-        self::$advancedcached = [$form, $gradinginstance, $itemid];
-        return self::$advancedcached;
-    }
-
-    /**
-     * Persist the advanced-grading instance id for this submission and grader.
-     *
-     * @param int $snapshotid The snapshot (itemid).
-     * @param int $raterid The grader.
-     * @param int $instanceid The gradingform instance id.
-     * @return void
-     */
-    private static function store_instance(int $snapshotid, int $raterid, int $instanceid): void {
-        global $DB;
-
-        $existing = $DB->get_record('vimipad_gradeinstance', ['snapshotid' => $snapshotid, 'raterid' => $raterid]);
-        $record = (object) [
-            'snapshotid' => $snapshotid,
-            'raterid' => $raterid,
-            'instanceid' => $instanceid,
-            'timemodified' => time(),
-        ];
-        if ($existing) {
-            $record->id = $existing->id;
-            $DB->update_record('vimipad_gradeinstance', $record);
-        } else {
-            $DB->insert_record('vimipad_gradeinstance', $record);
-        }
     }
 
     /**

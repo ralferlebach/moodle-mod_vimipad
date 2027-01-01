@@ -32,6 +32,9 @@ class levenshtein_matcher implements matcher {
     /** @var float Similarities below this floor count as no match. */
     private const FLOOR = 0.5;
 
+    /** @var string[] Labels in the form in which they are compared, by the label. */
+    private array $normalised = [];
+
     /**
      * The normalised edit-distance similarity between two labels.
      *
@@ -40,8 +43,8 @@ class levenshtein_matcher implements matcher {
      * @return float
      */
     public function weight(string $a, string $b): float {
-        $na = exact_matcher::normalise($a);
-        $nb = exact_matcher::normalise($b);
+        $na = $this->normalised[$a] ??= exact_matcher::normalise($a);
+        $nb = $this->normalised[$b] ??= exact_matcher::normalise($b);
         if ($na === '' || $nb === '') {
             return 0.0;
         }

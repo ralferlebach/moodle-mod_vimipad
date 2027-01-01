@@ -57,6 +57,56 @@ the specs read via `support/env.ts` — including `VIMIPAD_BASE_URL`, taken from
 - Passwords here are throwaway fixtures for a disposable site — never point this
   at production.
 
+## The canvas, tidying up, states and the player
+
+| Story | Checks |
+|---|---|
+| E1–E4 | carrying a node beyond the edges, fit and 100 %, giving up a drag, full view and other frames |
+| E5 | new and copied nodes of two people get free places, kept by undo, reload, player and submission |
+| F1 | the same with fingers |
+| T1, T2 | tidying up a part and the whole map in both modes, undo, two people at once |
+| Z1 | interim states, submissions, opened again and handed in once more |
+| V1 | the player: steps, names, keyboard, pauses, ranges |
+| V2 | contributions, for the teacher only |
+
+## Every map looks the same everywhere (reference.spec.ts)
+
+`tests/fixtures/representation/maps.json` has 20 maps with every form, shape, connector, style and place that matters, together with
+what has to be seen. `browser.js` there compares a drawing with it, by what is on the screen and not by a picture. The other three
+plugins use it as well.
+
+| Story | Checks |
+|---|---|
+| M - *map* | the editor, a second person, tidied up and taken back, after a reload, an interim state, a submission, the grading page and the player |
+| P - *map* | six maps against pictures in `pictures/`, at the same size of the window and with the same letters |
+
+With `VIMIPAD_MATRIX=/some/folder` each comparison is noted down there, by Jest too. `node ../fixtures/representation/matrix.mjs /some/folder`
+makes a table of it.
+
+The pictures depend on the letters of the system. To take them again: `npx playwright test reference.spec.ts -g "P - " --update-snapshots`, and look at every one of them.
+
+## The AI's suggestion for a grade (ai.spec.ts)
+
+These stories need an AI provider that is part of the tests, in `ai/provider`. It asks nobody. It checks what it is asked, answers from a
+list, and notes down which case it was, never the prompt. Use a site that has no other AI provider; `control.php` refuses anything else.
+
+```bash
+php ai/control.php install       # puts the provider into this site
+eval "$(php ai/control.php env)" # a course for the stories, once before every run
+npx playwright test ai.spec.ts   # VIMIPAD_READING_TIME=2500 makes pauses for whoever watches the videos
+php ai/control.php calls         # which cases have been asked
+php ai/control.php remove        # takes the provider out again
+```
+
+| Story | Checks |
+|---|---|
+| KI1 | from handing in to a suggestion of 80 %; the teacher decides on 64, which is what the gradebook has |
+| KI2 | 0 is a score. No score, two scores, 250, an empty answer and a failure are none. The next attempt works. The grade stays. |
+| KI3 | nobody is asked if AI is off for the site or the activity, without the right, or without consent to the policy |
+| KI4 | nobody is asked about a submission of another group or another activity |
+
+Without `VIMIPAD_AI_CONTROL` they are skipped, and a skipped story proves nothing. They need Moodle 4.5 or later.
+
 ## Accessibility (a11y.spec.ts)
 
 | Story | Checks |

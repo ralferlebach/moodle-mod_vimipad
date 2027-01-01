@@ -3,12 +3,22 @@ Contributing
 
 Please open an issue before a larger change. Pull requests go to the `development` branch. `main`
 holds released states only. By contributing you agree that your work is published under the GNU GPL
-v3 or later.
+v3 or later. Please be kind to each other, see CODE_OF_CONDUCT.md. Who decides what is in GOVERNANCE.md.
+
+Where a contribution comes from
+-------------------------------
+
+Every commit has to be signed off: `git commit -s` adds a line with your name and address. With it you
+declare what the Developer Certificate of Origin 1.1 says (https://developercertificate.org/): that you
+wrote the change or may pass it on under the licence of this plugin. A pull request without these lines
+is not merged. `git rebase --signoff` adds them afterwards.
 
 Checks before a pull request
 ----------------------------
 
-Install the plugin in a Moodle site at `mod/vimipad` (from Moodle 5.1 on below `public/`). Then:
+Install the plugin in a Moodle site at `mod/vimipad` (from Moodle 5.1 on below `public/`). How to
+set up a whole test environment is described in
+docs/dev/moodle-test-environment-setup.md. Then:
 
 | Check | How |
 |---|---|
@@ -25,8 +35,21 @@ Install the plugin in a Moodle site at `mod/vimipad` (from Moodle 5.1 on below `
 | Load | tests/load/README.md |
 | Workflows | actionlint, zizmor, python3 -m unittest discover -s .github/scripts |
 
-A skipped test is not a passed test. A bug fix comes with a test that fails without the fix. Every
-delivered build has a higher number in version.php, and an entry in CHANGELOG.md.
+A skipped test is not a passed test. New functionality comes with automated tests, and a bug fix with a
+test that fails without the fix. Every delivered build has a higher number in version.php, and an entry
+in CHANGELOG.md.
+
+Dependencies
+------------
+
+The plugin ships React as part of its editor bundle; thirdpartylibs.xml names version and licence. It uses
+no other library at runtime.
+
+Packages for building and testing are listed in package.json and pinned in package-lock.json, GitHub actions
+by the hash of a commit. A new one is added only if Moodle or the language cannot do it, if it is maintained
+and has a licence that fits the GPL. Dependabot proposes updates every week. `npm audit` runs with every
+change and once a week; a known vulnerability is fixed, or named with the reason in
+`.github/audit-exceptions.json`.
 
 What the pipelines do
 ---------------------

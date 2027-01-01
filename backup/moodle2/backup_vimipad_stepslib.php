@@ -90,22 +90,27 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
 
         $layouts = new backup_nested_element('layouts');
         $layout = new backup_nested_element('layout', ['id'], [
-            'profile', 'viewportjson', 'layoutjson', 'modifiedby', 'timemodified',
+            'profile', 'viewportjson', 'layoutjson', 'modifiedby', 'timemodified', 'historyfrom',
         ]);
 
         $layouthists = new backup_nested_element('layouthists');
         $layouthist = new backup_nested_element('layouthist', ['id'], [
-            'profile', 'revision', 'layoutjson', 'modifiedby', 'timecreated',
+            'profile', 'revision', 'layoutjson', 'isdelta', 'origin', 'batch', 'modifiedby', 'timecreated',
         ]);
 
         $operations = new backup_nested_element('operations');
         $operation = new backup_nested_element('operation', ['id'], [
-            'revision', 'operationtype', 'payloadjson', 'userid', 'timecreated',
+            'revision', 'operationtype', 'payloadjson', 'origin', 'batch', 'userid', 'timecreated',
         ]);
 
         $snapshots = new backup_nested_element('snapshots');
         $snapshot = new backup_nested_element('snapshot', ['id'], [
-            'revision', 'snapshotjson', 'submittedby', 'status', 'cohortjson', 'timecreated',
+            'revision', 'layouthistid', 'snapshotjson', 'submittedby', 'status', 'cohortjson', 'gradepending', 'timecreated',
+        ]);
+
+        $savepoints = new backup_nested_element('savepoints');
+        $savepoint = new backup_nested_element('savepoint', ['id'], [
+            'revision', 'layouthistid', 'statejson', 'requestid', 'createdby', 'timecreated',
         ]);
 
         $annotations = new backup_nested_element('annotations');
@@ -160,6 +165,8 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
         $operations->add_child($operation);
         $workspace->add_child($snapshots);
         $snapshots->add_child($snapshot);
+        $workspace->add_child($savepoints);
+        $savepoints->add_child($savepoint);
         $snapshot->add_child($annotations);
         $annotations->add_child($annotation);
         $snapshot->add_child($aifeedbacks);
@@ -188,6 +195,7 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
             $layouthist->set_source_table('vimipad_layouthist', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
             $operation->set_source_table('vimipad_operation', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
             $snapshot->set_source_table('vimipad_snapshot', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
+            $savepoint->set_source_table('vimipad_savepoint', ['workspaceid' => backup::VAR_PARENTID], 'id ASC');
             $annotation->set_source_table('vimipad_annotation', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
             $aifeedback->set_source_table('vimipad_aifeedback', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
             $gradeinstance->set_source_table('vimipad_gradeinstance', ['snapshotid' => backup::VAR_PARENTID], 'id ASC');
@@ -200,6 +208,7 @@ class backup_vimipad_activity_structure_step extends backup_activity_structure_s
         $grade->annotate_ids('user', 'grader');
         $workspace->annotate_ids('user', 'userid');
         $workspace->annotate_ids('group', 'groupid');
+        $savepoint->annotate_ids('user', 'createdby');
         $node->annotate_ids('user', 'createdby');
         $node->annotate_ids('user', 'modifiedby');
         $relation->annotate_ids('user', 'createdby');

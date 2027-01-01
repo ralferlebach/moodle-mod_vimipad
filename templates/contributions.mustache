@@ -1,0 +1,154 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template mod_vimipad/contributions
+
+    Who has done what up to a submission. Every bar has its number beside it, in a table that can
+    be read without seeing the bars. The context is the answer of mod_vimipad_get_contributions.
+
+    Example context (json):
+    {
+        "from": "1 March 2027", "to": "8 March 2027", "zone": "Europe/Berlin", "steps": 6,
+        "contentgap": false, "layoutgap": false,
+        "people": [{
+            "name": "Ada Lovelace", "member": true, "total": 6, "bar": 100, "share": "100.0", "first": "1/03/27, 10:00",
+            "last": "8/03/27, 10:00", "days": 2, "elements": "3", "texts": "3",
+            "counts": [{"number": 1, "bar": 100, "size": "12 elements"}]
+        }],
+        "kinds": ["Import"],
+        "course": {"weeks": false, "rows": [{"label": "1 March 2027", "cells": [{"number": 6, "bar": 100}]}]},
+        "comparisons": [{
+            "title": "People of this map", "basis": "n = 1", "n": 1, "withown": false,
+            "rows": [{"label": "Steps", "min": "6", "mean": "6.0", "max": "6", "own": "", "left": 0, "width": 100, "middle": 100}]
+        }]
+    }
+}}
+<div class="vimipad-contributions">
+    <p class="alert alert-warning vimipad-contributions-notice">{{#str}}contributions:notice, mod_vimipad{{/str}}</p>
+    <p>
+        {{#str}}contributions:period, mod_vimipad, { "from": {{#quote}}{{from}}{{/quote}}, "to": {{#quote}}{{to}}{{/quote}}, "zone": {{#quote}}{{zone}}{{/quote}} }{{/str}}
+        {{#str}}contributions:unit, mod_vimipad, {{steps}}{{/str}}
+    </p>
+    {{#contentgap}}<p class="alert alert-info">{{#str}}contributions:contentgap, mod_vimipad{{/str}}</p>{{/contentgap}}
+    {{#layoutgap}}<p class="alert alert-info">{{#str}}contributions:layoutgap, mod_vimipad{{/str}}</p>{{/layoutgap}}
+
+    <div class="vimipad-contributions-scroll" tabindex="0" role="region" aria-label="{{#str}}contributions:people, mod_vimipad{{/str}}">
+        <table class="generaltable" data-vimipad-table="people">
+            <caption>{{#str}}contributions:people, mod_vimipad{{/str}}</caption>
+            <thead><tr>
+                <th scope="col">{{#str}}contributions:person, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:measure_total, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:share, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:first, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:last, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:measure_days, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:elements, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:texts, mod_vimipad{{/str}}</th>
+            </tr></thead>
+            <tbody>
+            {{#people}}
+                <tr>
+                    <th scope="row">{{name}}{{^member}} <span class="text-muted small">({{#str}}contributions:notmember, mod_vimipad{{/str}})</span>{{/member}}</th>
+                    <td><span class="vimipad-bar" style="width: {{bar}}%" aria-hidden="true"></span>{{total}}</td>
+                    <td>{{share}}{{#share}} %{{/share}}</td>
+                    <td>{{first}}{{^first}}–{{/first}}</td>
+                    <td>{{last}}{{^last}}–{{/last}}</td>
+                    <td>{{days}}</td>
+                    <td>{{elements}}{{^elements}}{{#str}}contributions:unclear, mod_vimipad{{/str}}{{/elements}}</td>
+                    <td>{{texts}}{{^texts}}{{#str}}contributions:unclear, mod_vimipad{{/str}}{{/texts}}</td>
+                </tr>
+            {{/people}}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="vimipad-contributions-scroll" tabindex="0" role="region" aria-label="{{#str}}contributions:bykind, mod_vimipad{{/str}}">
+        <table class="generaltable" data-vimipad-table="kinds">
+            <caption>{{#str}}contributions:bykind, mod_vimipad{{/str}}</caption>
+            <thead><tr>
+                <th scope="col">{{#str}}contributions:person, mod_vimipad{{/str}}</th>
+                {{#kinds}}<th scope="col">{{.}}</th>{{/kinds}}
+            </tr></thead>
+            <tbody>
+            {{#people}}
+                <tr>
+                    <th scope="row">{{name}}</th>
+                    {{#counts}}<td><span class="vimipad-bar" style="width: {{bar}}%" aria-hidden="true"></span>{{number}}{{#size}} <span class="small">({{size}})</span>{{/size}}</td>{{/counts}}
+                </tr>
+            {{/people}}
+            </tbody>
+        </table>
+    </div>
+
+    {{#course}}
+    <div class="vimipad-contributions-scroll" tabindex="0" role="region" aria-label="{{#str}}contributions:course, mod_vimipad{{/str}}">
+        <table class="generaltable" data-vimipad-table="course">
+            <caption>
+                {{#str}}contributions:course, mod_vimipad{{/str}}
+                {{#weeks}}{{#str}}contributions:byweek, mod_vimipad{{/str}}{{/weeks}}{{^weeks}}{{#str}}contributions:byday, mod_vimipad{{/str}}{{/weeks}}
+            </caption>
+            <thead><tr>
+                <th scope="col">{{#str}}contributions:day, mod_vimipad{{/str}}</th>
+                {{#people}}<th scope="col">{{name}}</th>{{/people}}
+            </tr></thead>
+            <tbody>
+            {{#rows}}
+                <tr>
+                    <th scope="row">{{label}}</th>
+                    {{#cells}}<td><span class="vimipad-bar" style="width: {{bar}}%" aria-hidden="true"></span>{{number}}</td>{{/cells}}
+                </tr>
+            {{/rows}}
+            </tbody>
+        </table>
+    </div>
+    {{/course}}
+
+    <h5>{{#str}}contributions:comparison, mod_vimipad{{/str}}</h5>
+    <p class="small text-muted">{{#str}}contributions:comparisonhint, mod_vimipad{{/str}}</p>
+    {{#comparisons}}
+    <div class="vimipad-contributions-scroll" tabindex="0" role="region" aria-label="{{title}}">
+        <table class="generaltable" data-vimipad-table="comparison">
+            <caption>{{title}}. {{basis}}</caption>
+            <thead><tr>
+                <th scope="col">{{#str}}contributions:measure, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:min, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:mean, mod_vimipad{{/str}}</th>
+                <th scope="col">{{#str}}contributions:max, mod_vimipad{{/str}}</th>
+                {{#withown}}<th scope="col">{{#str}}contributions:own, mod_vimipad{{/str}}</th>{{/withown}}
+                <td aria-hidden="true"></td>
+            </tr></thead>
+            <tbody>
+            {{#rows}}
+                <tr>
+                    <th scope="row">{{label}}</th>
+                    <td>{{min}}</td>
+                    <td>{{mean}}</td>
+                    <td>{{max}}</td>
+                    {{#withown}}<td>{{own}}</td>{{/withown}}
+                    <td class="vimipad-range" aria-hidden="true">
+                        <span class="vimipad-range-track">
+                            <span class="vimipad-range-bar" style="inset-inline-start: {{left}}%; width: {{width}}%"></span>
+                            <span class="vimipad-range-mean" style="inset-inline-start: {{middle}}%"></span>
+                        </span>
+                    </td>
+                </tr>
+            {{/rows}}
+            </tbody>
+        </table>
+    </div>
+    {{/comparisons}}
+</div>

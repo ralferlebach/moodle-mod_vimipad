@@ -45,7 +45,7 @@ class data_integrity extends check {
         // Workspace children whose workspace no longer exists.
         $childtables = [
             'vimipad_node', 'vimipad_relation', 'vimipad_container', 'vimipad_layout',
-            'vimipad_layouthist', 'vimipad_operation', 'vimipad_snapshot',
+            'vimipad_layouthist', 'vimipad_operation', 'vimipad_snapshot', 'vimipad_savepoint',
         ];
         foreach ($childtables as $table) {
             $count = $DB->count_records_sql(

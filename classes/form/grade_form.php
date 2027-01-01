@@ -66,7 +66,8 @@ class grade_form extends \moodleform {
         }
 
         $mform->addElement('textarea', 'feedback', get_string('feedback', 'mod_vimipad'), ['rows' => 3]);
-        $mform->setType('feedback', PARAM_TEXT);
+        // Plain text, escaped where it is shown.
+        $mform->setType('feedback', PARAM_RAW);
         if (!empty($custom['feedback'])) {
             $mform->setDefault('feedback', $custom['feedback']);
         }

@@ -76,6 +76,29 @@ Install the plugin like any other plugin to folder
 
 See http://docs.moodle.org/en/Installing_plugins for details on installing Moodle plugins
 
+Verifying a download
+--------------------
+
+Next to the ZIP every release has its SHA-256 checksum and, from 1.2.0 on, a signed statement about which commit
+and which workflow it was built from. GitHub signs it by means of Sigstore, so there is no key to download. With the
+command line tool of GitHub:
+
+`gh attestation verify moodle-mod_vimipad-<version>.zip --repo ralferlebach/moodle-mod_vimipad`
+
+The command fails if the file was changed or was not built by the pipeline of this repository. Without
+the tool, `sha256sum -c moodle-mod_vimipad-<version>.zip.sha256` tells whether the file has arrived complete.
+
+
+
+Quick start
+-----------
+
+1. Turn on editing in a course and add the activity "ViMi Pad". Give it a name, leave everything else as it is and save.
+2. Open it. Type a word under "Add concept" and press Add. Do that twice.
+3. Drag from the dot at the edge of one concept to the other, or choose both under "Add relation" and type how they belong together.
+4. If the map has become untidy, press "Tidy up". "Tidy up gently" moves only what is in the way, "Arrange anew" works out the whole map from its structure. Both can be undone.
+5. Learners hand in their map in the tab "Journal & submission". You find it in the tab "Grading".
+
 
 Usage & Settings
 ----------------
@@ -97,7 +120,7 @@ Site administration -> Plugins -> Activity modules -> ViMi Pad
 
 There, you find settings in two groups:
 
-* **Editor** - how the canvas behaves when a learner presses Arrange: how hard the layout solver works, and whether containers shrink to fit their contents.
+* **Editor** - what happens when somebody has a map arranged anew: how long a net is improved, and whether containers may shrink to fit their contents.
 * **Collaboration** - how co-editing is kept in step: the polling interval and its adaptive range, how long an element stays locked while someone edits it, and an optional push endpoint for sites that would rather not poll. AI feedback is switched on here as well, together with whether the prompts sent to the AI are stored for transparency.
 
 If you want to learn more about using activity plugins in Moodle, please see https://docs.moodle.org/en/Activities.
@@ -141,13 +164,21 @@ editing one element, that element is locked for a short lease which renews itsel
 own if the browser goes away.
 
 The diagram form is a subplugin. It decides which node shapes and relation types a map may use and
-how Arrange lays it out - a fishbone is built from a spine with alternating ribs, a flowchart from
+how a map is tidied up - a fishbone is built from a spine with alternating ribs, a flowchart from
 process symbols, a system dynamics model from accumulations and rates. Adding a form does not touch
 the editor; it declares its vocabulary and its layout rules, and the editor follows them.
+
+Learners can keep interim states of a map. They are for looking back: from any state to any other the
+map can be played, step by step, with who has done what. An interim state is no submission. It locks
+nothing and nobody grades it.
 
 Grading works on a snapshot. When a learner submits, the current state is frozen, and that frozen
 state is what the teacher sees and marks. The learner can be allowed to continue afterwards without
 the graded artefact changing underneath the grade.
+
+Whoever grades a submission can call up how many steps each person has contributed. These figures count
+entries in a log. Somebody who talks an idea through with the group and lets another person type it has no steps,
+and a lot of small corrections are a lot of steps. No grade is derived from them.
 
 **Pitfall:** the automatic scorers suggest, they do not decide. A structural match against a
 reference map says how much of the expected structure is present, which is a useful starting point

@@ -162,7 +162,7 @@ describe('service calls without Moodle\'s own loader', () => {
     });
 });
 
-test('the client pages elements, asks for journals, snapshots and history, and limits operations', async () => {
+test('the client pages elements, asks for journals, and snapshots', async () => {
     const calls: [string, Record<string, unknown>][] = [];
     const api = new ApiClient(async (method, args) => {
         calls.push([method.replace('mod_vimipad_', ''), args]);
@@ -172,8 +172,6 @@ test('the client pages elements, asks for journals, snapshots and history, and l
     expect(await api.getWorkspace()).toMatchObject({nodes: [], relations: [], containers: []});
     await api.getJournalEntries(1);
     await api.createSnapshot(1);
-    await api.getOperations(1, 9, 2, 50);
-    expect(calls.pop()).toEqual(['get_operations', {cmid: 7, workspaceid: 1, torevision: 9, fromrevision: 2, limit: 50}]);
     expect(calls.pop()).toEqual(['create_snapshot', {cmid: 7, workspaceid: 1, statetoken: ''}]);
     await api.createSnapshot(1, 'ab12');
     expect(calls.pop()).toEqual(['create_snapshot', {cmid: 7, workspaceid: 1, statetoken: 'ab12'}]);

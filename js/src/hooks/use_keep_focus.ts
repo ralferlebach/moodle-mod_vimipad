@@ -34,7 +34,7 @@ import {RefObject, useEffect, useRef} from 'react';
  * @param fallback Where to go if the control is gone, such as the button of a
  *     deleted row. Nothing happens if this element does not exist either.
  */
-export function useKeepFocus(root: RefObject<HTMLElement>, disabled: boolean, fallback: string): void {
+export function useKeepFocus(root: RefObject<HTMLElement | null>, disabled: boolean, fallback: string): void {
     const last = useRef<HTMLElement | null>(null);
 
     useEffect(() => {

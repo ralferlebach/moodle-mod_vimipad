@@ -170,6 +170,58 @@ final class peer_review_panel_test extends \advanced_testcase {
         $this->assertSame('Good', $stored()->reviewcomment);
         $this->assertStringContainsString(get_string('peerreviewdone', 'mod_vimipad'), $this->page('Reviewer'));
 
+        // The comment is kept as it is, and is only text. The log does not say whose map it is about.
+        $text = 'a<b & <script>alert(1)</script>';
+        $sink = $this->redirectEvents();
+        $this->assertTrue($this->send('Reviewer', ['peercomment' => $text]));
+        $events = $sink->get_events();
+        $sink->close();
+        $this->assertCount(1, $events);
+        $this->assertInstanceOf(event\peer_review_saved::class, $events[0]);
+        $this->assertEquals(
+            [$this->review->id, $this->users['Reviewer']->id, null, null],
+            [$events[0]->objectid, $events[0]->userid, $events[0]->relateduserid, $events[0]->other]
+        );
+        $this->assertSame($text, $stored()->reviewcomment);
+
+        // The same once more is no news and changes nothing, a new score or comment is.
+        $before = $stored();
+        $this->mock_clock_with_frozen(time() + 60);
+        $news = function (array $sent): int {
+            $sink = $this->redirectEvents();
+            $this->assertTrue($this->send('Reviewer', $sent));
+            $sink->close();
+            return count($sink->get_events());
+        };
+        $this->assertSame(0, $news(['peercomment' => $text]));
+        $this->assertEquals($before, $stored());
+        $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '33.333333']));
+        $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '33.333333']));
+        $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '']));
+        $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '']));
+        $this->assertSame(1, $news(['peercomment' => $text, 'peerscore' => '0']));
+        $this->assertSame(0, $news(['peercomment' => $text, 'peerscore' => '250']));
+
+        // If the database breaks down there is no review and nothing in the log, and the next attempt counts.
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $before = $stored();
+        $changed = ['peercomment' => $text, 'peerscore' => '45'];
+        $sink = $this->redirectEvents();
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during(
+            'vimipad_peerreview',
+            0,
+            fn() => $this->send('Reviewer', $changed)
+        ));
+        $sink->close();
+        $this->assertSame([], $sink->get_events());
+        $this->assertEquals($before, $stored());
+        $this->assertSame(1, $news($changed));
+        $this->assertSame(0, $news($changed));
+
+        $page = $this->page('Reviewer', (int) $this->review->id);
+        $this->assertStringContainsString(s($text), $page);
+        $this->assertStringNotContainsString($text, $page);
+
         // What is no number from 0 to 100 changes nothing, and none at all is not zero.
         $before = $stored();
         foreach (['250', '100.01', '-5', 'abc', '7 of 10', '1e999', 'NAN', '0b1'] as $sent) {
@@ -196,5 +248,20 @@ final class peer_review_panel_test extends \advanced_testcase {
         $html = $this->page('Reviewer', (int) $this->review->id);
         $this->assertStringContainsString(get_string('peerreviewguidance', 'mod_vimipad'), $html);
         $this->assertMatchesRegularExpression('~: 100%~', $html);
+
+        // No score is not a score of 0.
+        $scorer = $this->createStub(\mod_vimipad\local\assess\scorer::class);
+        $scorer->method('supports_profile')->willReturn(true);
+        $scorer->method('get_name')->willReturn('New <scorer>');
+        $scorer->method('score')->willReturn(\mod_vimipad\local\assess\result::without_score('Broken'));
+        $known = new \ReflectionProperty(\mod_vimipad\local\assess\registry::class, 'cache');
+        $known->setValue(null, ['new' => $scorer]);
+        try {
+            $html = $this->page('Reviewer', (int) $this->review->id);
+        } finally {
+            \mod_vimipad\local\assess\registry::reset_cache();
+        }
+        $this->assertStringContainsString('New &lt;scorer&gt;', $html);
+        $this->assertStringNotContainsString('%', $html);
     }
 }

@@ -22,6 +22,7 @@ namespace mod_vimipad\local\assess;
  * The exchangeable part of every content scorer: exact/normalised today,
  * Levenshtein or embedding-based later, behind the same interface. A weight of
  * 1.0 is a perfect match, 0.0 no match; values between express fuzzy matches.
+ * The order of the two labels makes no difference. Scorers compare a pair only once.
  *
  * @package    mod_vimipad
  * @copyright  2026 Ralf Erlebach

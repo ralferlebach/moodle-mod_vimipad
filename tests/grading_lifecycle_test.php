@@ -41,14 +41,15 @@ final class grading_lifecycle_test extends \advanced_testcase {
     /**
      * Create a course and a group-mode activity with two group members.
      *
+     * @param array $settings More settings of the activity.
      * @return array{0: \stdClass, 1: \stdClass, 2: \stdClass, 3: \stdClass, 4: \stdClass, 5: \stdClass}
      *     [course, instance, group, membera, memberb, workspace]
      */
-    private function setup_group_activity(): array {
+    private function setup_group_activity(array $settings = []): array {
         global $DB;
         $gen = $this->getDataGenerator();
-        $course = $gen->create_course();
-        $instance = $gen->create_module('vimipad', [
+        $course = $gen->create_course(['enablecompletion' => 1]);
+        $instance = $gen->create_module('vimipad', $settings + [
             'course' => $course->id, 'grade' => 100, 'collaborationmode' => workspace_service::MODE_GROUP,
         ]);
         $membera = $gen->create_user();
@@ -67,6 +68,212 @@ final class grading_lifecycle_test extends \advanced_testcase {
         $workspace = $DB->get_record('vimipad_workspace', ['id' => $wsid], '*', MUST_EXIST);
 
         return [$course, $instance, $group, $membera, $memberb, $workspace];
+    }
+
+    /**
+     * A grade reaches exactly those who have handed in, and is logged when it changes.
+     *
+     * Saving once more brings to an end what was cut off after the grades had been stored.
+     */
+    public function test_saving_a_grade_again(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        $this->resetAfterTest();
+        [$course, $instance, $group, $membera, $memberb, $workspace] = $this->setup_group_activity();
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        // One leaves the group and somebody else joins after the submission.
+        $late = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        groups_remove_member($group, $memberb);
+        groups_add_member($group, $late);
+
+        $sink = $this->redirectEvents();
+        $save = function (?float $grade, string $feedback, int $by = 2) use ($instance, $workspace, $snapshotid, $sink): int {
+            $sink->clear();
+            (new grading_service())->save_grade($instance, $workspace, $snapshotid, $grade, $feedback, FORMAT_PLAIN, $by);
+            return count(array_filter(
+                $sink->get_events(),
+                static fn($one): bool => $one instanceof \mod_vimipad\event\snapshot_graded
+            ));
+        };
+        $book = function () use ($course, $instance, $membera, $memberb, $late): array {
+            $ids = [(int) $membera->id, (int) $memberb->id, (int) $late->id];
+            $grades = grade_get_grades($course->id, 'mod', 'vimipad', $instance->id, $ids)->items[0]->grades;
+            return array_map(static fn(int $id): array => [$grades[$id]->grade, (string) $grades[$id]->feedback], $ids);
+        };
+
+        $this->assertSame(1, $save(80.0, 'Good'));
+        $this->assertEquals([[80, 'Good'], [80, 'Good'], [null, '']], $book());
+        $rows = $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id], 'id');
+        $this->assertCount(2, $rows);
+        $this->mock_clock_with_frozen(time() + 60);
+        $this->assertSame(0, $save(80.0, 'Good'));
+        $this->assertEquals($rows, $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id], 'id'));
+
+        // Cut off after the first of them: the gradebook lacks the second, and the submission counts as not graded.
+        $itemid = $DB->get_field('grade_items', 'id', ['itemmodule' => 'vimipad', 'iteminstance' => $instance->id]);
+        $DB->delete_records('grade_grades', ['itemid' => $itemid, 'userid' => $memberb->id]);
+        $DB->set_field('vimipad_snapshot', 'status', snapshot_service::STATUS_SUBMITTED, ['id' => $snapshotid]);
+        $this->assertSame(1, $save(80.0, 'Good'));
+        $this->assertEquals([[80, 'Good'], [80, 'Good'], [null, '']], $book());
+        $this->assertSame(0, $save(80.0, 'Good'));
+
+        // A correction, one by somebody else, and a grade that is taken back.
+        $this->assertSame(1, $save(33.333333, 'Good'));
+        $this->assertSame(0, $save(33.333333, 'Good'));
+        $this->assertSame(1, $save(33.333333, 'Better'));
+        $this->assertSame(1, $save(33.333333, 'Better', (int) get_admin()->id + 1));
+        $this->assertSame(1, $save(null, ''));
+        $this->assertSame(0, $save(null, ''));
+        $this->assertEquals([[null, ''], [null, ''], [null, '']], $book());
+        $this->assertCount(2, $DB->get_records('vimipad_grade', ['vimipadid' => $instance->id]));
+    }
+
+    /**
+     * If the database breaks down, nobody is told that a grade has been saved, and no activity is complete.
+     *
+     * Before the grades are stored, nothing of them is there. After that, saving once more brings it to an end.
+     */
+    public function test_a_grade_that_is_cut_off(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once($CFG->libdir . '/completionlib.php');
+        require_once(__DIR__ . '/fixtures/failing_database.php');
+        $this->resetAfterTest();
+        $this->preventResetByRollback();
+        [$course, $instance, , $membera, $memberb, $workspace] = $this->setup_group_activity([
+            'completion' => COMPLETION_TRACKING_AUTOMATIC, 'completiongraded' => 1,
+        ]);
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        $cm = get_coursemodule_from_instance('vimipad', $instance->id);
+        $ids = [(int) $membera->id, (int) $memberb->id];
+        $sink = $this->redirectEvents();
+        $save = fn(float $grade) => (new grading_service())
+            ->save_grade($instance, $workspace, $snapshotid, $grade, 'Good', FORMAT_PLAIN, 2);
+        // The grades here, those in the gradebook, whether it counts as graded, who is done, how often it was logged.
+        $state = function () use ($DB, $course, $instance, $ids, $cm, $snapshotid, $sink): array {
+            $book = grade_get_grades($course->id, 'mod', 'vimipad', $instance->id, $ids)->items[0]->grades;
+            $completion = new \completion_info($course);
+            $logged = array_filter($sink->get_events(), static fn($one) => $one instanceof \mod_vimipad\event\snapshot_graded);
+            $sink->clear();
+            return [
+                array_map('floatval', $DB->get_fieldset_select('vimipad_grade', 'grade', '1 = 1 ORDER BY userid')),
+                array_map(static fn(int $id): ?float => $book[$id]->grade === null ? null : (float) $book[$id]->grade, $ids),
+                (int) $DB->get_field('vimipad_snapshot', 'status', ['id' => $snapshotid]) === snapshot_service::STATUS_GRADED,
+                array_map(static fn(int $id): int => (int) $completion->get_data($cm, false, $id)->completionstate, $ids),
+                count($logged),
+            ];
+        };
+        $nothing = [[], [null, null], false, [0, 0], 0];
+        $this->assertSame($nothing, $state());
+
+        // With the second person's grade here: all or nothing.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('vimipad_grade', 1, fn() => $save(80.0)));
+        $this->assertSame($nothing, $state());
+
+        // With the second person's grade in the gradebook: it lacks that one, and nothing is said to be graded.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('grade_grades', 1, fn() => $save(80.0)));
+        $this->assertSame([[80.0, 80.0], [80.0, null], false, [0, 0], 0], $state());
+
+        $save(80.0);
+        $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 1], $state());
+        $save(80.0);
+        $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 0], $state());
+
+        // A correction that is cut off leaves the old grade.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('vimipad_grade', 1, fn() => $save(60.0)));
+        $this->assertSame([[80.0, 80.0], [80.0, 80.0], true, [1, 1], 0], $state());
+        // One that is cut off on its way to the gradebook is logged when it has arrived.
+        $this->assertTrue(\mod_vimipad\fixtures\failing_database::during('grade_grades', 1, fn() => $save(60.0)));
+        $this->assertSame([[60.0, 60.0], [60.0, 80.0], true, [1, 1], 0], $state());
+        $save(60.0);
+        $this->assertSame([[60.0, 60.0], [60.0, 60.0], true, [1, 1], 1], $state());
+    }
+
+    /**
+     * The gradebook refuses without an error if the activity or a single grade is locked there. Then the grade
+     * is stored here, but nobody is told that grading is done, until it has arrived.
+     */
+    public function test_a_grade_that_is_refused(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/gradelib.php');
+        require_once($CFG->libdir . '/completionlib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$course, $instance, $group, $membera, $memberb, $workspace] = $this->setup_group_activity([
+            'completion' => COMPLETION_TRACKING_AUTOMATIC, 'completiongraded' => 1,
+        ]);
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        // Somebody who joins after the submission never gets anything.
+        $late = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        groups_add_member($group, $late);
+        $cm = get_coursemodule_from_instance('vimipad', $instance->id);
+        [$a, $b, $c] = $ids = [(int) $membera->id, (int) $memberb->id, (int) $late->id];
+        $sink = $this->redirectEvents();
+        // Who is refused, and how often it was logged.
+        $save = function (float $grade) use ($instance, $workspace, $snapshotid, $sink): array {
+            $sink->clear();
+            $refused = (new grading_service())->save_grade($instance, $workspace, $snapshotid, $grade, 'Good', FORMAT_PLAIN, 2);
+            sort($refused);
+            $logged = array_filter($sink->get_events(), static fn($one) => $one instanceof \mod_vimipad\event\snapshot_graded);
+            return [$refused, count($logged)];
+        };
+        // The grades here, those in the gradebook, whether it counts as graded, and who is done.
+        $state = function () use ($DB, $course, $instance, $ids, $a, $b, $cm, $snapshotid): array {
+            $book = grade_get_grades($course->id, 'mod', 'vimipad', $instance->id, $ids)->items[0]->grades;
+            // Whatever recalculates the completion must come to the same result.
+            \mod_vimipad\local\completion_updater::refresh((int) $instance->id, $ids);
+            $completion = new \completion_info($course);
+            return [
+                array_map('floatval', $DB->get_records_menu('vimipad_grade', [], 'userid', 'userid, grade')),
+                array_map(static fn($one): ?float => $one->grade === null ? null : (float) $one->grade, $book),
+                (int) $DB->get_field('vimipad_snapshot', 'status', ['id' => $snapshotid]) === snapshot_service::STATUS_GRADED,
+                array_map(static fn(int $id): int => (int) $completion->get_data($cm, false, $id)->completionstate, [$a, $b]),
+            ];
+        };
+        $item = fn(): \grade_item => \grade_item::fetch(['itemmodule' => 'vimipad', 'iteminstance' => $instance->id]);
+        $grade = fn(int $userid): \grade_grade => \grade_grade::fetch(['itemid' => $item()->id, 'userid' => $userid]);
+
+        // Locked from the start.
+        $item()->set_locked(1, false, false);
+        $this->assertSame([[$a, $b], 0], $save(80.0));
+        $refused = [[$a => 80.0, $b => 80.0], [$a => null, $b => null, $c => null], false, [0, 0]];
+        $this->assertEquals($refused, $state());
+        $this->assertSame([[$a, $b], 0], $save(80.0));
+        $this->assertEquals($refused, $state());
+        $item()->set_locked(0, false, false);
+        $this->assertSame([[], 1], $save(80.0));
+        $done = [[$a => 80.0, $b => 80.0], [$a => 80.0, $b => 80.0, $c => null], true, [1, 1]];
+        $this->assertEquals($done, $state());
+        $this->assertSame([[], 0], $save(80.0));
+
+        // Locked afterwards. What is there already is not refused, a correction is. The old grade stays, and
+        // whoever was done stays so. Unlocking makes Moodle fetch the grades by itself. The next attempt
+        // is still the one that counts.
+        $item()->set_locked(1, false, false);
+        $this->assertSame([[], 0], $save(80.0));
+        $this->assertSame([[$a, $b], 0], $save(60.0));
+        $this->assertEquals([[$a => 60.0, $b => 60.0], [$a => 80.0, $b => 80.0, $c => null], true, [1, 1]], $state());
+        $item()->set_locked(0, false, true);
+        $done = [[$a => 60.0, $b => 60.0], [$a => 60.0, $b => 60.0, $c => null], true, [1, 1]];
+        $this->assertEquals($done, $state());
+        $this->assertSame([[], 1], $save(60.0));
+        $this->assertSame([[], 0], $save(60.0));
+        $this->assertEquals($done, $state());
+
+        // The grade of one person is locked.
+        $grade($b)->set_locked(1, false, false);
+        $this->assertSame([[$b], 0], $save(50.0));
+        $this->assertEquals([[$a => 50.0, $b => 50.0], [$a => 50.0, $b => 60.0, $c => null], true, [1, 1]], $state());
+        $grade($b)->set_locked(0, false, false);
+        $this->assertSame([[], 1], $save(50.0));
+
+        // A grade that a teacher has overridden in the gradebook stays. That is no refusal, not even if it is locked.
+        $item()->update_final_grade($b, 95.0, 'gradebook', 'Mine');
+        $this->assertSame([[], 1], $save(40.0));
+        $grade($b)->set_locked(1, false, false);
+        $this->assertSame([[], 0], $save(40.0));
+        $this->assertEquals([[$a => 40.0, $b => 40.0], [$a => 40.0, $b => 95.0, $c => null], true, [1, 1]], $state());
+        $this->assertSame('Mine', $grade($b)->feedback);
     }
 
     /**

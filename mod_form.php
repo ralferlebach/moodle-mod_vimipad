@@ -25,6 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 require_once($CFG->dirroot . '/course/moodleform_mod.php');
+require_once($CFG->dirroot . '/mod/vimipad/lib.php');
 
 /**
  * Settings form for the ViMi Pad activity.
@@ -34,6 +35,9 @@ require_once($CFG->dirroot . '/course/moodleform_mod.php');
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class mod_vimipad_mod_form extends moodleform_mod {
+    /** @var int The number of concepts offered when the minimum rule is off. */
+    private const DEFAULT_MINNODES = 3;
+
     /**
      * Define the form fields.
      *
@@ -238,7 +242,7 @@ class mod_vimipad_mod_form extends moodleform_mod {
             get_string('requiredconcepts', 'mod_vimipad'),
             ['rows' => 3, 'cols' => 40]
         );
-        $mform->setType('requiredconcepts', PARAM_TEXT);
+        $mform->setType('requiredconcepts', PARAM_RAW);
         $mform->addHelpButton('requiredconcepts', 'requiredconcepts', 'mod_vimipad');
 
         $mform->addElement(
@@ -247,7 +251,7 @@ class mod_vimipad_mod_form extends moodleform_mod {
             get_string('forbiddenconcepts', 'mod_vimipad'),
             ['rows' => 3, 'cols' => 40]
         );
-        $mform->setType('forbiddenconcepts', PARAM_TEXT);
+        $mform->setType('forbiddenconcepts', PARAM_RAW);
         $mform->addHelpButton('forbiddenconcepts', 'forbiddenconcepts', 'mod_vimipad');
 
         $mform->addElement(
@@ -275,53 +279,51 @@ class mod_vimipad_mod_form extends moodleform_mod {
     }
 
     /**
-     * Add the completion-on-submit rule to the completion section.
+     * Add the completion rules to the completion section.
+     *
+     * The same rules appear in the forms for default and bulk completion. There the
+     * names of all elements carry a suffix.
      *
      * @return string[] The names of the added rule elements.
      */
     public function add_completion_rules(): array {
         $mform = $this->_form;
+        $suffix = $this->get_suffix();
 
+        $submit = 'completionsubmit' . $suffix;
         $mform->addElement(
             'advcheckbox',
-            'completionsubmit',
+            $submit,
             get_string('completionsubmit', 'mod_vimipad'),
             get_string('completionsubmit_label', 'mod_vimipad')
         );
-        $mform->addHelpButton('completionsubmit', 'completionsubmit', 'mod_vimipad');
-        $mform->setDefault('completionsubmit', 0);
+        $mform->addHelpButton($submit, 'completionsubmit', 'mod_vimipad');
+        $mform->setDefault($submit, 0);
 
         // Minimum concepts: an enable checkbox plus a number.
+        $minnodes = 'completionminnodes' . $suffix;
+        $enabled = 'completionminnodesenabled' . $suffix;
+        $groupname = 'completionminnodesgroup' . $suffix;
         $group = [];
-        $group[] =& $mform->createElement(
-            'checkbox',
-            'completionminnodesenabled',
-            '',
-            get_string('completionminnodes', 'mod_vimipad')
-        );
-        $group[] =& $mform->createElement('text', 'completionminnodes', '', ['size' => 3]);
-        $mform->setType('completionminnodes', PARAM_INT);
-        $mform->addGroup(
-            $group,
-            'completionminnodesgroup',
-            get_string('completionminnodesgroup', 'mod_vimipad'),
-            [' '],
-            false
-        );
-        $mform->addHelpButton('completionminnodesgroup', 'completionminnodesgroup', 'mod_vimipad');
-        $mform->disabledIf('completionminnodes', 'completionminnodesenabled', 'notchecked');
-        $mform->setDefault('completionminnodes', 3);
+        $group[] =& $mform->createElement('checkbox', $enabled, '', get_string('completionminnodes', 'mod_vimipad'));
+        $group[] =& $mform->createElement('text', $minnodes, '', ['size' => 3]);
+        $mform->setType($minnodes, PARAM_INT);
+        $mform->addGroup($group, $groupname, get_string('completionminnodesgroup', 'mod_vimipad'), [' '], false);
+        $mform->addHelpButton($groupname, 'completionminnodesgroup', 'mod_vimipad');
+        $mform->disabledIf($minnodes, $enabled, 'notchecked');
+        $mform->setDefault($minnodes, self::DEFAULT_MINNODES);
 
+        $graded = 'completiongraded' . $suffix;
         $mform->addElement(
             'advcheckbox',
-            'completiongraded',
+            $graded,
             get_string('completiongraded', 'mod_vimipad'),
             get_string('completiongraded_label', 'mod_vimipad')
         );
-        $mform->addHelpButton('completiongraded', 'completiongraded', 'mod_vimipad');
-        $mform->setDefault('completiongraded', 0);
+        $mform->addHelpButton($graded, 'completiongraded', 'mod_vimipad');
+        $mform->setDefault($graded, 0);
 
-        return ['completionsubmit', 'completionminnodesgroup', 'completiongraded'];
+        return [$submit, $groupname, $graded];
     }
 
     /**
@@ -331,9 +333,40 @@ class mod_vimipad_mod_form extends moodleform_mod {
      * @return bool
      */
     public function completion_rule_enabled($data): bool {
-        return !empty($data['completionsubmit'])
-            || !empty($data['completiongraded'])
-            || (!empty($data['completionminnodesenabled']) && (int) $data['completionminnodes'] > 0);
+        $suffix = $this->get_suffix();
+        return !empty($data['completionsubmit' . $suffix])
+            || !empty($data['completiongraded' . $suffix])
+            || (!empty($data['completionminnodesenabled' . $suffix]) && (int) $data['completionminnodes' . $suffix] > 0);
+    }
+
+    /**
+     * Derive the checkbox of the minimum rule, which is not stored, from its number.
+     *
+     * @param array $defaultvalues The values the form starts with, changed in place.
+     * @return void
+     */
+    public function data_preprocessing(&$defaultvalues): void {
+        parent::data_preprocessing($defaultvalues);
+        $suffix = $this->get_suffix();
+        $minnodes = 'completionminnodes' . $suffix;
+        $defaultvalues['completionminnodesenabled' . $suffix] = empty($defaultvalues[$minnodes]) ? 0 : 1;
+        if (empty($defaultvalues[$minnodes])) {
+            $defaultvalues[$minnodes] = self::DEFAULT_MINNODES;
+        }
+    }
+
+    /**
+     * Turn the checkbox and the number of the minimum rule into the stored number.
+     *
+     * The forms for default and bulk completion store what this leaves behind without
+     * asking the activity again.
+     *
+     * @param stdClass $data The submitted data, changed in place.
+     * @return void
+     */
+    public function data_postprocessing($data): void {
+        parent::data_postprocessing($data);
+        vimipad_prepare_completion_fields($data, $this->get_suffix());
     }
 
     /**
@@ -345,8 +378,9 @@ class mod_vimipad_mod_form extends moodleform_mod {
      */
     public function validation($data, $files): array {
         $errors = parent::validation($data, $files);
-        if (!empty($data['completionminnodesenabled']) && (int) $data['completionminnodes'] < 1) {
-            $errors['completionminnodesgroup'] = get_string('completionminnodes_error', 'mod_vimipad');
+        $suffix = $this->get_suffix();
+        if (!empty($data['completionminnodesenabled' . $suffix]) && (int) $data['completionminnodes' . $suffix] < 1) {
+            $errors['completionminnodesgroup' . $suffix] = get_string('completionminnodes_error', 'mod_vimipad');
         }
 
         // Group-map and Moodle's core group mode must be consistent (bidirectional):

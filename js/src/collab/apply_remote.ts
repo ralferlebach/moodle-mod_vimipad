@@ -135,6 +135,12 @@ export function operationToAction(op: PolledOperation): EditorAction | null {
             }
             return {kind: 'addContainer', container};
         }
+        case 'arrange':
+            return {
+                kind: 'arrangeContainers',
+                containers: (Array.isArray(payload.containers) ? payload.containers : []) as
+                    {stableid: string; geometryjson: string}[],
+            };
         case 'container_update': {
             const action: EditorAction = {kind: 'updateContainer', stableid: str('stableid')};
             if ('label' in payload) {

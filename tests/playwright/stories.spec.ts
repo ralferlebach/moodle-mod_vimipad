@@ -16,15 +16,14 @@
 /**
  * User-story browser tests for mod_vimipad, grouped by role (Admin, Teacher,
  * Student). Each test records a video on every run - see playwright.config.ts.
- * The stories are specified in ViMi_User_Stories.md.
  *
  * Requires a seeded, running site - see seed.php and README.md.
  */
 
-import {test, expect} from '@playwright/test';
+import {test, expect, Page} from '@playwright/test';
 import {readEnv} from './support/env';
 import {
-    login, openEditor, addConcept, openListView, saveMap, openCourse, openTab, callService, canvasNode,
+    login, openEditor, addConcept, openListView, saveMap, openCourse, openTab, callService, canvasNode, scriptsReady,
 } from './support/vimipad';
 
 const env = readEnv();
@@ -90,7 +89,8 @@ test.describe('mod_vimipad - Teacher stories', () => {
     // back, and completes the activity on the way.
     test('T2 - a submitted map is graded and the learner sees grade, feedback and completion', async ({browser}) => {
         const label = 'Osmosis ' + Date.now();
-        const feedback = 'Clear structure, please add an example.';
+        // Signs and even markup are part of what a teacher may want to say about a map.
+        const feedback = 'Clear structure, but a<b & "c" <b>need</b> an example: <img src="x">';
         const cmid = new URLSearchParams(env.gradedPath.split('?')[1]).get('id')!;
 
         const learner = await (await browser.newContext()).newPage();
@@ -129,6 +129,7 @@ test.describe('mod_vimipad - Teacher stories', () => {
         await openTab(learner, env.baseURL, env.gradedPath, {tab: 'feedback'});
         await expect(learner.locator('.vimipad-feedback-grade')).toContainText('85.00 / 100.00');
         await expect(learner.locator('.vimipad-feedback-text')).toHaveText(feedback);
+        await expect(learner.locator('img[src="x"]')).toHaveCount(0);
         // The learner sees the very map that was graded.
         await learner.locator('.vimipad-showstate').click();
         await expect(learner.locator('#vimipad-revision-viewer').getByText(label).first()).toBeVisible({timeout: 30_000});
@@ -177,6 +178,140 @@ test.describe('mod_vimipad - Teacher stories', () => {
         await learner.context().close();
         await teacher.context().close();
     });
+
+    // T4: saving something twice is one step, and one that did not arrive is none. The learner's part, a
+    // review, follows the same rule. The log of the course, which teachers read, is what counts.
+    test('T4 - the same once more is not logged, and a failed attempt can be repeated', async ({browser}) => {
+        test.setTimeout(120_000);
+        const cmid = new URLSearchParams(env.peerPath.split('?')[1]).get('id')!;
+        const stamp = Date.now().toString(36);
+        const teacher = await (await browser.newContext()).newPage();
+        const reviewer = await (await browser.newContext()).newPage();
+        await login(teacher, env.baseURL, env.teacher);
+        await login(reviewer, env.baseURL, env.userB);
+        const log = await teacher.context().newPage();
+        const logged = async(event: string) => {
+            await log.goto(`${env.baseURL}/report/log/index.php?chooselog=1&id=${env.courseId}&modid=${cmid}&perpage=1000&lang=en`);
+            await expect(log.locator('#region-main')).toContainText('Peer review');
+            return log.locator('#region-main').getByRole('cell', {name: event, exact: true}).count();
+        };
+        // The request never arrives. The browser shows its own page, and whoever comes back finds the state from before.
+        const cutOff = async(page: Page, press: () => Promise<void>) => {
+            const lost = page.waitForEvent('requestfailed', request => request.method() === 'POST');
+            await page.route('**/mod/vimipad/view.php**', route =>
+                (route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.fallback()));
+            await press().catch(() => undefined);
+            await lost;
+            await page.unroute('**/mod/vimipad/view.php**');
+        };
+
+        const review = async() => {
+            await openTab(reviewer, env.baseURL, env.peerPath, {tab: 'peer'});
+            await reviewer.getByRole('link', {name: /^(Review|Edit)/}).click();
+            await expect(reviewer.locator('#region-main')).toContainText('a<b of Ada');
+        };
+        const submission = async() => {
+            await openTab(teacher, env.baseURL, env.peerPath, {tab: 'grade'});
+            await teacher.getByRole('row', {name: new RegExp(env.userA.fullname)}).getByRole('link', {name: 'View and grade'}).click();
+            await scriptsReady(teacher);
+        };
+        const steps = [{
+            event: 'Your review', page: reviewer, open: review, done: 'Your review was saved.',
+            fields: {'#vimipad-peerscore': '64', '#vimipad-peercomment': `Review ${stamp}`}, button: 'Save review',
+        }, {
+            event: 'Edit and accept the feedback', page: teacher, open: submission, done: 'Feedback accepted.',
+            fields: {'#vimipad-ai-accepted': `Draft, revised ${stamp}`}, button: 'Accept as feedback',
+        }, {
+            event: 'Snapshot graded', page: teacher, open: submission, done: 'Grade saved.',
+            fields: {'input[name="grade"]': '73', 'textarea[name="feedback"]': `Feedback ${stamp}`}, button: 'Save grade',
+        }];
+        for (const {event, page, open, done, fields, button} of steps) {
+            const entries = Object.entries(fields);
+            const values = async() => Promise.all(entries.map(([field]) => page.locator(field).inputValue()));
+            const press = () => page.locator('#region-main').getByRole('button', {name: button}).click();
+            const fill = async() => {
+                for (const [field, value] of entries) {
+                    await page.locator(field).fill(value);
+                }
+            };
+            const before = await logged(event);
+            await open();
+            const old = await values();
+            await fill();
+            await cutOff(page, press);
+            await open();
+            expect(await values(), event).toEqual(old);
+            expect(await logged(event), event).toBe(before);
+
+            // The next attempt arrives, and is there after opening the page again.
+            await fill();
+            await press();
+            await expect(page.getByText(done).first()).toBeVisible();
+            await open();
+            const stored = await values();
+            expect(stored.map((value, i) => (/^\d/.test(value) ? String(Number(value)) : value) === entries[i][1])).not.toContain(false);
+            expect(await logged(event), event).toBe(before + 1);
+
+            // Once more without a change: the page says the same, the log does not.
+            await press();
+            await expect(page.getByText(done).first()).toBeVisible();
+            await open();
+            expect(await values(), event).toEqual(stored);
+            expect(await logged(event), event).toBe(before + 1);
+        }
+        await teacher.context().close();
+        await reviewer.context().close();
+    });
+
+    // T5: the gradebook can refuse a grade without an error. The teacher is told, and grading is done only when
+    // the grade has arrived.
+    test('T5 - a locked gradebook is mentioned, and grading again after that counts', async ({browser}) => {
+        test.setTimeout(90_000);
+        const cmid = new URLSearchParams(env.peerPath.split('?')[1]).get('id')!;
+        const teacher = await (await browser.newContext()).newPage();
+        await login(teacher, env.baseURL, env.teacher);
+        const other = await teacher.context().newPage();
+        const setup = `${env.baseURL}/grade/edit/tree`;
+        const lock = async(action: 'lock' | 'unlock') => {
+            await other.goto(`${setup}/index.php?id=${env.courseId}&lang=en`);
+            const item = await other.locator(`tr.item:has(a[href$="/mod/vimipad/view.php?id=${cmid}"])`).getAttribute('data-itemid')
+                ?? '';
+            const sesskey = await other.evaluate(() => (window as any).M.cfg.sesskey);
+            await other.goto(`${setup}/action.php?id=${env.courseId}&action=${action}&eid=ig${item}&sesskey=${sesskey}`);
+        };
+        const logged = async() => {
+            await other.goto(`${env.baseURL}/report/log/index.php?chooselog=1&id=${env.courseId}&modid=${cmid}&perpage=1000&lang=en`);
+            await expect(other.locator('#region-main')).toContainText('Peer review');
+            return other.locator('#region-main').getByRole('cell', {name: 'Snapshot graded', exact: true}).count();
+        };
+        const save = async(grade: string) => {
+            await openTab(teacher, env.baseURL, env.peerPath, {tab: 'grade'});
+            await teacher.getByRole('row', {name: new RegExp(env.userA.fullname)}).getByRole('link', {name: 'View and grade'}).click();
+            await scriptsReady(teacher);
+            await teacher.locator('input[name="grade"]').fill(grade);
+            await teacher.locator('#region-main').getByRole('button', {name: 'Save grade'}).click();
+        };
+        const refused = teacher.getByText('This activity is locked in the gradebook.');
+        await save('30');
+        await expect(teacher.getByText('Grade saved.').first()).toBeVisible();
+        await expect(refused).toHaveCount(0);
+        const before = await logged();
+        await lock('lock');
+        try {
+            await save('31');
+            await expect(refused).toBeVisible();
+            expect(await logged()).toBe(before);
+        } finally {
+            await lock('unlock');
+        }
+        for (let i = 0; i < 2; i++) {
+            await save('31');
+            await expect(teacher.getByText('Grade saved.').first()).toBeVisible();
+            await expect(refused).toHaveCount(0);
+            expect(await logged()).toBe(before + 1);
+        }
+        await teacher.context().close();
+    });
 });
 
 test.describe('mod_vimipad - Student stories', () => {
@@ -205,5 +340,75 @@ test.describe('mod_vimipad - Student stories', () => {
         // The list view names it too.
         await openListView(page);
         await expect(page.locator('.vimipad-editor')).toContainText(label);
+    });
+
+    // S2: people write what they need: signs, quotation marks, other scripts, even markup.
+    // It all is text, the same for the author after a reload and for somebody else.
+    test('S2 - unusual characters come back as they were, for others too', async ({browser}) => {
+        const stamp = Date.now().toString(36);
+        const first = `a<b & "c" ${stamp}`;
+        const second = `<img src="x" onerror="window.vimiattack = 1"> 水 {{x}} ${stamp}`;
+        const says = `x > y & it's <b>so</b> ${stamp}`;
+        const author = await (await browser.newContext()).newPage();
+        await login(author, env.baseURL, env.userA);
+        await openEditor(author, env.baseURL, env.activityPath);
+        await addConcept(author, first);
+        await addConcept(author, second);
+        const relation = author.getByRole('group', {name: /Add relation/i});
+        await relation.getByLabel('Subject').selectOption({label: first});
+        await relation.getByPlaceholder('Relation').fill(says);
+        await relation.getByLabel('Object').selectOption({label: second});
+        await relation.getByRole('button', {name: /^Add$/}).click();
+        await expect(author.locator('.vimipad-canvas-relation').filter({hasText: stamp})).toHaveCount(1);
+        await saveMap(author);
+
+        const other = await (await browser.newContext()).newPage();
+        await login(other, env.baseURL, env.userB);
+        const cmid = Number(new URLSearchParams(env.activityPath.split('?')[1]).get('id'));
+        for (const page of [author, other]) {
+            await openEditor(page, env.baseURL, env.activityPath);
+            for (const label of [first, second]) {
+                await expect(page.locator('.vimipad-canvas-node', {hasText: label})).toHaveCount(1, {timeout: 30_000});
+            }
+            const state = await callService<{nodes: {label: string}[]; relations: {label: string}[]}>(
+                page, 'mod_vimipad_get_workspace', {cmid}
+            );
+            expect(state.errorcode).toBeUndefined();
+            expect(state.data!.nodes.map(n => n.label)).toEqual(expect.arrayContaining([first, second]));
+            expect(state.data!.relations.map(r => r.label)).toContain(says);
+            await expect(page.locator('img[src="x"]')).toHaveCount(0);
+            expect(await page.evaluate(() => (window as unknown as {vimiattack?: number}).vimiattack)).toBeUndefined();
+            await openListView(page);
+            await expect(page.locator('.vimipad-editor')).toContainText(second);
+            await expect(page.locator('.vimipad-editor')).toContainText(says);
+        }
+        await author.context().close();
+        await other.context().close();
+    });
+
+    // S3: a review for another learner. The map and the comment are text, and the author stays unnamed.
+    test('S3 - a peer review keeps what was written and names nobody', async ({browser}) => {
+        const comment = 'x < 5 & "y" <b>so</b>\n<img src="x" onerror="window.vimiattack = 1"> 水';
+        const page = await (await browser.newContext()).newPage();
+        await login(page, env.baseURL, env.userA);
+        for (const score of ['70', '80']) {
+            await openTab(page, env.baseURL, env.peerPath, {tab: 'peer'});
+            await expect(page.getByRole('link', {name: /^(Review|Edit)/})).toHaveCount(1);
+            await page.getByRole('link', {name: /^(Review|Edit)/}).click();
+            const main = page.locator('#region-main');
+            await expect(main).toContainText('a<b of Ben <img src="x"');
+            await expect(main).not.toContainText(env.userB.fullname);
+            await expect(page.locator('img[src="x"]')).toHaveCount(0);
+            expect(await page.evaluate(() => (window as unknown as {vimiattack?: number}).vimiattack)).toBeUndefined();
+            if (score === '80') {
+                await expect(page.locator('#vimipad-peercomment')).toHaveValue(comment);
+                await expect(page.locator('#vimipad-peerscore')).toHaveValue('70');
+            }
+            await page.locator('#vimipad-peerscore').fill(score);
+            await page.locator('#vimipad-peercomment').fill(comment);
+            await page.locator('#region-main input[type="submit"]').click();
+            await expect(page.getByRole('link', {name: /^(Review|Edit)/})).toHaveCount(1);
+        }
+        await page.context().close();
     });
 });

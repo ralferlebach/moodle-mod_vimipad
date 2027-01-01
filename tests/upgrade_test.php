@@ -130,7 +130,7 @@ final class upgrade_test extends \advanced_testcase {
                 foreach (
                     [
                         ['vimipad_layout', 'layoutrevision'], ['vimipad', 'referencemapjson'], ['vimipad_snapshot', 'cohortjson'],
-                        ['vimipad', 'journalallowprivate'],
+                        ['vimipad', 'journalallowprivate'], ['vimipad_snapshot', 'gradepending'],
                     ] as [$table, $field]
                 ) {
                     $manager->drop_field(new \xmldb_table($table), new \xmldb_field($field));
@@ -162,6 +162,7 @@ final class upgrade_test extends \advanced_testcase {
             $this->assertSame($expected, $DB->get_field('vimipad', 'referencemapjson', ['id' => $ids["with $name"]]), $name);
         }
         $this->assertNull($DB->get_field('vimipad_snapshot', 'cohortjson', ['id' => $ids['map']]));
+        $this->assertEquals(0, $DB->get_field('vimipad_snapshot', 'gradepending', ['id' => $ids['map']]));
     }
 
     /**
@@ -178,5 +179,60 @@ final class upgrade_test extends \advanced_testcase {
         $this->upgrade(2026072500, static fn() => null);
         $this->assertEquals($before, $DB->get_records('vimipad'));
         $this->assertEquals(7, $before[$instance->id]->grade);
+    }
+
+    /**
+     * Maps that were opened again are no submissions any more, all others stay as they are.
+     *
+     * @return void
+     */
+    public function test_reopened_submissions(): void {
+        global $DB;
+        $ids = [];
+        $this->upgrade(2026122901, static fn(\database_manager $manager) => null, function () use ($DB, &$ids): void {
+            foreach (['in' => [1, 7], 'reopened' => [0, 8], 'open' => [0, null]] as $name => [$locked, $snapshotid]) {
+                $ids[$name] = $DB->insert_record('vimipad_workspace', (object) [
+                    'vimipadid' => 1, 'userid' => count($ids) + 5, 'locked' => $locked, 'submittedsnapshotid' => $snapshotid,
+                    'timecreated' => 1, 'timemodified' => 1,
+                ]);
+            }
+        });
+        $now = array_map(fn(int $id) => $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $id]), $ids);
+        $this->assertEquals(['in' => 7, 'reopened' => null, 'open' => null], $now);
+    }
+
+    /**
+     * A history of the layout that was full has lost its beginning. Where the known part begins is noted down, for
+     * such a history only.
+     *
+     * @return void
+     */
+    public function test_a_full_layout_history(): void {
+        global $DB;
+        $first = [];
+        $this->upgrade(
+            2026123000,
+            function (\database_manager $manager): void {
+                $manager->drop_field(new \xmldb_table('vimipad_layout'), new \xmldb_field('historyfrom'));
+            },
+            function () use ($DB, &$first): void {
+                foreach ([1 => 400, 2 => 399] as $workspaceid => $count) {
+                    $DB->insert_record('vimipad_layout', (object) [
+                        'workspaceid' => $workspaceid, 'profile' => 'conceptmap', 'layoutjson' => '{}', 'modifiedby' => 2,
+                        'timemodified' => 1,
+                    ]);
+                    $row = (object) [
+                        'workspaceid' => $workspaceid, 'profile' => 'conceptmap', 'revision' => 1, 'layoutjson' => '{}',
+                        'timecreated' => 1,
+                    ];
+                    $first[$workspaceid] = $DB->insert_record('vimipad_layouthist', $row);
+                    $DB->insert_records('vimipad_layouthist', array_fill(0, $count - 1, $row));
+                }
+            }
+        );
+        $this->assertEquals(
+            [1 => $first[1], 2 => 0],
+            $DB->get_records_menu('vimipad_layout', [], 'workspaceid', 'workspaceid, historyfrom')
+        );
     }
 }

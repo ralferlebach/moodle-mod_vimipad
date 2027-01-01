@@ -43,7 +43,7 @@ class activity_settings {
     ];
 
     /** @var string[] Settings with lists that teachers write. */
-    private const LISTS = ['requiredconcepts', 'forbiddenconcepts', 'allowedrelationtypes'];
+    private const CONCEPTS = ['requiredconcepts', 'forbiddenconcepts'];
 
     /**
      * Clean the settings that are there. Nothing is added.
@@ -54,6 +54,7 @@ class activity_settings {
         $modes = [workspace_service::MODE_INDIVIDUAL, workspace_service::MODE_GROUP, workspace_service::MODE_COURSE];
         $rules = [
             'collaborationmode' => static fn($value): int => in_array((int) $value, $modes, true) ? (int) $value : $modes[0],
+            'allowedrelationtypes' => static fn($value): string => clean_param((string) $value, PARAM_TEXT),
             'matchmode' => static fn($value): int => in_array((int) $value, [0, 1, 2], true) ? (int) $value : 0,
             'channelurl' => self::channel_url(...),
             'referencemapjson' => static fn($value): ?string => self::is_map($value) ? $value : null,
@@ -61,7 +62,8 @@ class activity_settings {
         $rules += array_fill_keys(self::SWITCHES, static fn($value): int => empty($value) ? 0 : 1);
         // A scale would be a negative number. There are only points here.
         $rules += array_fill_keys(self::NUMBERS, static fn($value): int => max(0, (int) $value));
-        $rules += array_fill_keys(self::LISTS, static fn($value): string => clean_param((string) $value, PARAM_TEXT));
+        // Concepts can have any label. The types of relations are identifiers.
+        $rules += array_fill_keys(self::CONCEPTS, static fn($value): string => clean_param((string) $value, PARAM_RAW));
         foreach ($rules as $name => $rule) {
             if (isset($data->$name)) {
                 $data->$name = $rule($data->$name);

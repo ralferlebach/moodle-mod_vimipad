@@ -17,6 +17,7 @@
 namespace mod_vimipad\local\service;
 
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
 use mod_vimipad\local\lock\workspace_writelock;
 use stdClass;
 
@@ -82,7 +83,7 @@ class consensus_service {
      * @param \context $context The module context.
      * @param int $userid The initiating user id.
      * @param string $statetoken What the user has seen, see state_token().
-     * @return array The status after starting (see get_status()).
+     * @return array The status after starting (state, snapshotid, pending) and the news for the group.
      * @throws \moodle_exception If consensus does not apply or is already under way.
      */
     public function start(
@@ -103,7 +104,7 @@ class consensus_service {
      * @param \context $context The module context.
      * @param int $userid The confirming user id.
      * @param string $statetoken What the user has seen, see state_token().
-     * @return array The status after confirming (see get_status()).
+     * @return array The status after confirming (state, snapshotid, pending) and the news for the group.
      * @throws \moodle_exception If no process is under way or the map has changed.
      */
     public function confirm(
@@ -124,7 +125,7 @@ class consensus_service {
      * @param \context $context The module context.
      * @param int $userid The submitting user id.
      * @param string $statetoken What the user has seen, see state_token().
-     * @return array The status after recording (see get_status()).
+     * @return array The status after recording (state, snapshotid, pending) and the news for the group.
      * @throws \moodle_exception If the map or the process has changed.
      */
     public function submit(
@@ -311,7 +312,7 @@ class consensus_service {
      * @param int $userid The acting user id.
      * @param int|null $state The state the process has to be in, or null for start or confirm, whichever is due.
      * @param string $statetoken What the user has seen, see state_token().
-     * @return array The status after recording.
+     * @return array{state: int, snapshotid: int, pending: int, news: string} The status after recording.
      * @throws \moodle_exception On a closed cut-off, an already-submitted map, another state or a changed map.
      */
     private function agree(
@@ -360,15 +361,16 @@ class consensus_service {
      * @param stdClass $fresh The map, read under its write lock.
      * @param \context $context The module context.
      * @param int $userid Who agrees.
-     * @return array The status after recording.
+     * @return array{state: int, snapshotid: int, pending: int, news: string} The status after recording.
      */
     private function record(stdClass $instance, stdClass $fresh, \context $context, int $userid): array {
         global $DB;
 
         $snapshotservice = new snapshot_service();
         $mine = ['workspaceid' => (int) $fresh->id, 'userid' => $userid];
+        $first = !$DB->record_exists('vimipad_submissionintent', ['workspaceid' => (int) $fresh->id]);
         if (!$DB->record_exists('vimipad_submissionintent', $mine)) {
-            $DB->insert_record('vimipad_submissionintent', (object) ($mine + ['timecreated' => time()]));
+            $DB->insert_record('vimipad_submissionintent', (object) ($mine + ['timecreated' => clock::now()]));
         }
 
         $required = $snapshotservice->consensus_required_userids($fresh, $context);
@@ -382,10 +384,12 @@ class consensus_service {
 
         if (empty($remaining)) {
             $snapshot = $snapshotservice->finalize($instance, $fresh, $userid);
-            return ['state' => self::STATE_SUBMITTED, 'snapshotid' => (int) $snapshot->id, 'pending' => 0];
+            return ['state' => self::STATE_SUBMITTED, 'snapshotid' => (int) $snapshot->id, 'pending' => 0, 'news' => 'submitted'];
         }
 
-        return ['state' => self::STATE_VOTING, 'snapshotid' => 0, 'pending' => count($remaining)];
+        return [
+            'state' => self::STATE_VOTING, 'snapshotid' => 0, 'pending' => count($remaining), 'news' => $first ? 'started' : '',
+        ];
     }
 
     /**

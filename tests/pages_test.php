@@ -336,7 +336,13 @@ final class pages_test extends \advanced_testcase {
         $this->refused('invalidrecord', 'export.php', ['workspaceid' => 0] + $params);
         $service = new local\service\export_service();
         foreach (['json', 'xml'] as $format) {
+            $sink = $this->redirectEvents();
             $file = $service->file($this->instance, $workspace, $format);
+            $events = $sink->get_events();
+            $sink->close();
+            $this->assertCount(1, $events);
+            $this->assertInstanceOf(event\map_exported::class, $events[0]);
+            $this->assertEquals([$workspace->id, ['format' => $format]], [$events[0]->objectid, $events[0]->other]);
             $this->assertSame("application/$format", $file['type']);
             $this->assertStringEndsWith(".$format", $file['name']);
             $this->assertStringNotContainsString('<', $file['name']);
@@ -403,7 +409,7 @@ final class pages_test extends \advanced_testcase {
         $entry('For all', 1, time() - WEEKSECS, 1);
         $this->setUser($this->people['Ada']);
         $page = $this->view(['tab' => 'journal']);
-        foreach (['My secret', 'For all', 'data-vimipad-revision="1"', 'data-vimipad-play-revision="1"', 'Ada X'] as $text) {
+        foreach (['My secret', 'For all', 'data-vimipad-revision="1"', 'data-vimipad-play="r1"', 'Ada X'] as $text) {
             $this->assertStringContainsString($text, $page);
         }
         $this->assertTrue($this->starts('mod_vimipad/revision'));
@@ -430,6 +436,55 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('Entry number 50.', $second);
         // A page that does not exist is the first one.
         $this->assertStringNotContainsString('Entry number 50.', $this->view(['tab' => 'journal', 'journalpage' => 9]));
+    }
+
+    /**
+     * Keep states of a map from the journal tab, look at them, and play how the map came about.
+     */
+    public function test_states(): void {
+        global $DB;
+        $this->prepare();
+        $this->setUser($this->people['Ben']);
+        $page = $this->view(['tab' => 'journal']);
+        $this->assertStringContainsString(get_string('states:none', 'mod_vimipad'), $page);
+        $this->assertStringNotContainsString('name="keepstate"', $page);
+        $workspace = $this->map('Ada');
+        $this->setUser($this->people['Ada']);
+        $form = function (): array {
+            $page = $this->view(['tab' => 'journal']);
+            $this->assertStringContainsString('data-vimipad-play="now"', $page);
+            $fields = ['tab' => 'journal'];
+            foreach (['keepstate', 'revision', 'layoutid'] as $name) {
+                $this->assertSame(1, preg_match('/name="' . $name . '" value="(\w+)"/', $page, $found));
+                $fields[$name] = $found[1];
+            }
+            return $fields;
+        };
+        $fields = $form();
+        $this->act($fields);
+        $this->act($fields);
+        $this->assertSame(1, $DB->count_records('vimipad_savepoint'));
+        // A link does not keep anything, and neither does a form without its key.
+        $this->view($form());
+        $this->assertSame(1, $DB->count_records('vimipad_savepoint'));
+        $outdated = $form();
+                $DB->set_field('vimipad_workspace', 'currentrevision', 7, ['id' => $workspace->id]);
+        $this->act($outdated);
+        $this->assertSame(1, $DB->count_records('vimipad_savepoint'));
+        $this->act(['tab' => 'journal', 'dosubmit' => 1]);
+        $page = $this->view(['tab' => 'journal']);
+        $this->assertStringNotContainsString('name="keepstate"', $page);
+        foreach (['states:kept', 'states:submission'] as $name) {
+            $this->assertSame(1, preg_match('/<span class="badge[^>]*>' . get_string($name, 'mod_vimipad', 1) . '/', $page), $name);
+        }
+        $this->assertStringContainsString('Ada X', $page);
+        // Whoever grades sees one submission in the list, and may play all states.
+        $this->setUser($this->people['Teacher']);
+        $list = $this->view(['tab' => 'grade']);
+        $this->assertSame(1, substr_count($list, 'snapshotid='));
+        $page = $this->view(['tab' => 'journal', 'targettype' => 'user', 'targetid' => $this->people['Ada']->id]);
+        $this->assertStringNotContainsString('name="keepstate"', $page);
+        $this->assertStringContainsString('data-vimipad-play="k', $page);
     }
 
     /**
@@ -583,14 +638,35 @@ final class pages_test extends \advanced_testcase {
         }
         $this->assertStringContainsString('snapshotid=' . $workspace->snapshotid, $page);
 
+        // Every state a submission can be in has a name.
+        foreach (['Reopened', 'Draft', 'Submitted', 'In review', 'Graded', 'Returned'] as $number => $name) {
+            $DB->set_field('vimipad_snapshot', 'status', $number - 1, ['id' => $workspace->snapshotid]);
+            $this->assertStringContainsString($name, $this->view(['tab' => 'grade']));
+        }
+        $DB->set_field('vimipad_snapshot', 'status', 1, ['id' => $workspace->snapshotid]);
+        $this->act(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid, 'reopen' => 1]);
+        // Then it is no submission any more, until the map is handed in again.
+        $page = $this->view(['tab' => 'grade']);
+        $this->assertStringNotContainsString('snapshotid=' . $workspace->snapshotid, $page);
+        $this->assertStringNotContainsString('Ada X', $page);
+        $this->assertStringNotContainsString('[[', $page);
+        $this->setUser($this->people['Ada']);
+        $this->act(['tab' => 'journal', 'dosubmit' => 1]);
+        $this->setUser($this->people['Teacher']);
+        $workspace->snapshotid = $DB->get_field('vimipad_workspace', 'submittedsnapshotid', ['id' => $workspace->id]);
+        $page = $this->view(['tab' => 'grade']);
+        $this->assertStringContainsString('snapshotid=' . $workspace->snapshotid, $page);
+
         // The details, with the way the map came about.
         $page = $this->view(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid]);
         $this->assertStringContainsString(get_string('gradetitle', 'mod_vimipad'), $page);
-        $this->assertStringContainsString('data-vimipad-play-revision="1"', $page);
+        $this->assertStringContainsString('data-vimipad-play="s' . $workspace->snapshotid . '"', $page);
         $this->assertTrue($this->starts('mod_vimipad/revision'));
-        $DB->set_field('vimipad_snapshot', 'revision', 0, ['id' => $workspace->snapshotid]);
-        $page = $this->view(['tab' => 'grade', 'snapshotid' => $workspace->snapshotid]);
-        $this->assertStringNotContainsString('data-vimipad-play-revision', $page);
+        // Of the figures about the people there is nothing but a button.
+        $this->assertStringContainsString('data-vimipad-contributions="' . $workspace->snapshotid . '"', $page);
+        $this->assertTrue($this->starts('mod_vimipad/contributions'));
+        $this->assertStringNotContainsString('data-vimipad-table', $page);
+        $this->assertStringNotContainsString(get_string('contributions:notice', 'mod_vimipad'), $page);
 
         // Reviews are given out with a form only.
         $this->view(['tab' => 'grade', 'allocatereviews' => 1, 'sesskey' => sesskey()]);
@@ -598,8 +674,18 @@ final class pages_test extends \advanced_testcase {
         $DB->update_record('vimipad_workspace', (object) [
             'id' => $other->id, 'userid' => $this->people['Ben']->id, 'groupid' => null,
         ]);
+        $sink = $this->redirectEvents();
         $this->act(['tab' => 'grade', 'allocatereviews' => 1]);
         $this->assertGreaterThan(0, $DB->count_records('vimipad_peerreview'));
+        // A second time there is nothing left to give out, and nothing to log.
+        $this->act(['tab' => 'grade', 'allocatereviews' => 1]);
+        $events = array_values(array_filter(
+            $sink->get_events(),
+            static fn(\core\event\base $one): bool => $one instanceof event\peer_reviews_allocated
+        ));
+        $sink->close();
+        $this->assertCount(1, $events);
+        $this->assertSame(['count' => $DB->count_records('vimipad_peerreview')], $events[0]->other);
 
         for ($i = 0; $i < 50; $i++) {
             $id = $DB->insert_record('vimipad_workspace', (object) [
@@ -615,6 +701,23 @@ final class pages_test extends \advanced_testcase {
         foreach ([0 => 50, 1 => 3, 7 => 50] as $number => $count) {
             $page = $this->view(['tab' => 'grade', 'subspage' => $number]);
             $this->assertSame($count, substr_count($page, get_string('viewandgrade', 'mod_vimipad')));
+        }
+    }
+
+    /**
+     * A concept with any label can be asked for or forbidden.
+     */
+    public function test_required_label(): void {
+        global $DB;
+        $label = 'a<b <b>x</b>';
+        $this->prepare(['requiredconcepts' => $label, 'forbiddenconcepts' => '<3']);
+        $this->assertSame('<3', $DB->get_field('vimipad', 'forbiddenconcepts', ['id' => $this->instance->id]));
+        $workspace = $this->map('Ada');
+        $this->setUser($this->people['Ada']);
+        foreach (['Concept' => 0, '<3' => 0, $label => 1] as $have => $count) {
+            $DB->set_field('vimipad_node', 'label', $have, ['workspaceid' => $workspace->id]);
+            $this->act(['tab' => 'journal', 'dosubmit' => 1]);
+            $this->assertSame($count, $DB->count_records('vimipad_snapshot'), $have);
         }
     }
 
@@ -773,7 +876,15 @@ final class pages_test extends \advanced_testcase {
         $hidden = $this->getDataGenerator()->create_module('vimipad', [
             'course' => $this->course->id, 'visible' => 0, 'name' => 'Hidden',
         ]);
+        $sink = $this->redirectEvents();
         $page = $this->open('index.php', ['id' => $this->course->id]);
+        $events = array_filter($sink->get_events(), fn(\core\event\base $event): bool => $event->component === 'mod_vimipad');
+        $sink->close();
+        $this->assertCount(1, $events);
+        $event = reset($events);
+        $this->assertInstanceOf(event\course_module_instance_list_viewed::class, $event);
+        $this->assertEquals(\context_course::instance($this->course->id), $event->get_context());
+        $this->assertStringContainsString('/mod/vimipad/index.php?id=' . $this->course->id, $event->get_url()->out());
         $this->assertStringContainsString('/mod/vimipad/view.php?id=' . $this->instance->cmid, $page);
         $this->assertStringContainsString('/mod/vimipad/view.php?id=' . $hidden->cmid, $page);
         $this->assertStringNotContainsString(self::EVIL, $page);
@@ -923,7 +1034,8 @@ final class pages_test extends \advanced_testcase {
         $this->assertStringContainsString('>Fine</textarea>', $page);
 
         // Without separate groups everybody who grades, grades everything.
-        set_coursemodule_groupmode($this->instance->cmid, VISIBLEGROUPS);
+        $this->getDataGenerator()->get_plugin_generator('mod_vimipad')
+            ->act_on_activity('set_groupmode', (int) $this->instance->cmid, VISIBLEGROUPS);
         $this->setUser($this->people['TutorB']);
         $this->assertStringContainsString('Group A', $this->view(['tab' => 'grade']));
         $this->assertStringContainsString('Draft', $this->view(['tab' => 'grade', 'snapshotid' => $snapshotid]));

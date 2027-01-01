@@ -76,42 +76,6 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * The process is directed (step to next step).
-     *
-     * @return bool
-     */
-    public function is_layout_directed(): bool {
-        return true;
-    }
-
-    /**
-     * Flow runs top to bottom: direction +y.
-     *
-     * @return array|null
-     */
-    public function get_layout_direction(): ?array {
-        return ['x' => 0.0, 'y' => 1.0];
-    }
-
-    /**
-     * Sibling steps are ordered left to right along +x.
-     *
-     * @return array|null
-     */
-    public function get_layout_order_axis(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
-    }
-
-    /**
-     * Steps settle into discrete rank layers along the flow.
-     *
-     * @return bool
-     */
-    public function get_layout_rank_layered(): bool {
-        return true;
-    }
-
-    /**
      * Flow edges: the neutral sequence link plus the yes/no branches out of a
      * decision.
      *
@@ -119,5 +83,18 @@ class form extends \mod_vimipad\local\form\base {
      */
     public function get_relation_types(): array {
         return ['sequence', 'yes', 'no'];
+    }
+
+    /**
+     * A process runs from top to bottom, along its arrows.
+     *
+     * @return array
+     */
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'layers',
+            'direction' => ['x' => 0.0, 'y' => 1.0],
+            'arrows' => true,
+        ];
     }
 }

@@ -505,5 +505,89 @@ function xmldb_vimipad_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026122502, 'vimipad');
     }
 
+    if ($oldversion < 2026122902) {
+        // A submission that was opened again is no submission any more, not even in the lists.
+        $DB->set_field_select('vimipad_workspace', 'submittedsnapshotid', null, 'locked = 0 AND submittedsnapshotid IS NOT NULL');
+        upgrade_mod_savepoint(true, 2026122902, 'vimipad');
+    }
+
+    if ($oldversion < 2026123000) {
+        // The gradebook can refuse a grade, for example because it is locked. Until it has it, grading is not done.
+        $table = new xmldb_table('vimipad_snapshot');
+        $field = new xmldb_field('gradepending', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0', 'cohortjson');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_mod_savepoint(true, 2026123000, 'vimipad');
+    }
+
+    if ($oldversion < 2026123001) {
+        // The history of a map as one sequence: where a step came from, and what belongs together.
+        foreach (['vimipad_operation' => 'payloadjson', 'vimipad_layouthist' => 'layoutjson'] as $name => $after) {
+            $table = new xmldb_table($name);
+            $field = new xmldb_field('origin', XMLDB_TYPE_CHAR, '16', null, XMLDB_NOTNULL, null, 'edit', $after);
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+            $field = new xmldb_field('batch', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'origin');
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+
+        // The layouts are kept without a limit from now on, most of them as a change only.
+        $table = new xmldb_table('vimipad_layouthist');
+        $field = new xmldb_field('isdelta', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0', 'layoutjson');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        // There were at most 400 of them. A history that is full has lost its beginning, which is to be said.
+        $table = new xmldb_table('vimipad_layout');
+        $field = new xmldb_field('historyfrom', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'layoutrevision');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+            $full = $DB->get_recordset_sql(
+                'SELECT workspaceid, profile, MIN(id) AS firstid
+                   FROM {vimipad_layouthist}
+               GROUP BY workspaceid, profile
+                 HAVING COUNT(id) >= 400'
+            );
+            foreach ($full as $row) {
+                $DB->set_field('vimipad_layout', 'historyfrom', $row->firstid, [
+                    'workspaceid' => $row->workspaceid, 'profile' => $row->profile,
+                ]);
+            }
+            $full->close();
+        }
+
+        // A state is a revision of the content and a layout. Two states can differ in the layout only.
+        $table = new xmldb_table('vimipad_snapshot');
+        $field = new xmldb_field('layouthistid', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'revision');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        // States that somebody keeps while working. They have a table of their own, so that
+        // nothing that looks for submissions can come upon them.
+        $table = new xmldb_table('vimipad_savepoint');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE);
+        $table->add_field('workspaceid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL);
+        $table->add_field('revision', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL);
+        $table->add_field('layouthistid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('statejson', XMLDB_TYPE_TEXT, null, null, XMLDB_NOTNULL);
+        $table->add_field('requestid', XMLDB_TYPE_CHAR, '40', null, XMLDB_NOTNULL);
+        $table->add_field('createdby', XMLDB_TYPE_INTEGER, '10');
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('workspaceid', XMLDB_KEY_FOREIGN, ['workspaceid'], 'vimipad_workspace', ['id']);
+        $table->add_index('workspaceid-requestid', XMLDB_INDEX_UNIQUE, ['workspaceid', 'requestid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        upgrade_mod_savepoint(true, 2026123001, 'vimipad');
+    }
+
     return true;
 }

@@ -101,6 +101,16 @@ class registry {
     }
 
     /**
+     * The localised name of a profile.
+     *
+     * @param string $profile The profile key.
+     * @return string The name, or the key itself if no installed form has it (any more).
+     */
+    public static function profile_name(string $profile): string {
+        return self::menu_options()[$profile] ?? $profile;
+    }
+
+    /**
      * Profile => localised label options for a settings menu. A subplugin's own
      * name is used when installed, otherwise the core language string.
      *

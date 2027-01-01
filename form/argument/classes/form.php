@@ -83,29 +83,15 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Relations are directed (reason to claim).
+     * A reason stands below what it supports or attacks. The arrow says which way that is.
      *
-     * @return bool
+     * @return array
      */
-    public function is_layout_directed(): bool {
-        return true;
-    }
-
-    /**
-     * Reasons point upward toward the claim they support: direction -y.
-     *
-     * @return array|null
-     */
-    public function get_layout_direction(): ?array {
-        return ['x' => 0.0, 'y' => -1.0];
-    }
-
-    /**
-     * Siblings are ordered left to right along +x.
-     *
-     * @return array|null
-     */
-    public function get_layout_order_axis(): ?array {
-        return ['x' => 1.0, 'y' => 0.0];
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'layers',
+            'direction' => ['x' => 0.0, 'y' => -1.0],
+            'arrows' => true,
+        ];
     }
 }

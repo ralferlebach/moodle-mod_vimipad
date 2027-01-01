@@ -1,6 +1,6 @@
 # 1.1 — Rein-potenzialbasiertes Anordnen (experimenteller Umbau)
 
-Status: **geplant für 1.1**, experimentell. Dieses Dokument hält die Zielarchitektur,
+Status: **abgelöst mit 1.2.0** durch [tidying-up.md](tidying-up.md). Der hier beschriebene Löser ist nicht mehr im Code. Dieses Dokument hält die Zielarchitektur,
 die Diagnose des heutigen Modells und die Umsetzungsschritte fest. Die vollständige
 Herleitung mit Gradient in (x,y), Hessematrix und optimaler Schrittweite liegt als
 gesetztes PDF vor (`docs/design/potentiale.pdf`, `potentiale-teil2.pdf`).

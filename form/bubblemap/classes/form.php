@@ -73,11 +73,13 @@ class form extends \mod_vimipad\local\form\base {
     }
 
     /**
-     * Radial forms keep the cyclic order of a hub's branches on arrange.
+     * Bubbles stand all around the one with the most relations, in the order they have.
      *
-     * @return bool
+     * @return array
      */
-    public function get_layout_cyclic_order(): bool {
-        return true;
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'radial',
+        ];
     }
 }

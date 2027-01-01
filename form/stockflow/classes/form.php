@@ -101,4 +101,18 @@ class form extends \mod_vimipad\local\form\base {
     public function get_relation_types(): array {
         return ['flow', 'influence', 'relation'];
     }
+
+    /**
+     * Material flows from left to right. What only has an influence stands beside the flow.
+     *
+     * @return array
+     */
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'layers',
+            'direction' => ['x' => 1.0, 'y' => 0.0],
+            'types' => ['flow'],
+            'arrows' => true,
+        ];
+    }
 }

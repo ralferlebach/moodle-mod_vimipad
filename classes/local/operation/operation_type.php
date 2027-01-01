@@ -63,6 +63,12 @@ class operation_type {
     /** @var string Remove an item from a container. */
     public const MEMBERSHIP_REMOVE = 'membership_remove';
 
+    /** @var string Give several containers a new place or size at once, as tidying up does. */
+    public const ARRANGE = 'arrange';
+
+    /** @var string[] How a change can come about. A client can claim the first three. */
+    public const ORIGINS = ['edit', 'undo', 'redo', 'import', 'arrange'];
+
     /**
      * All known operation types.
      *
@@ -75,6 +81,7 @@ class operation_type {
             self::RELATION_RETARGET,
             self::CONTAINER_CREATE, self::CONTAINER_UPDATE, self::CONTAINER_DELETE,
             self::MEMBERSHIP_ADD, self::MEMBERSHIP_REMOVE,
+            self::ARRANGE,
         ];
     }
 
@@ -86,6 +93,48 @@ class operation_type {
      */
     public static function is_known(string $type): bool {
         return in_array($type, self::all(), true);
+    }
+
+    /** @var int Longest element type (matches the char(64) columns). */
+    private const MAX_TYPE = 64;
+
+    /** @var int Longest stable id (matches the char(40) columns). */
+    private const MAX_STABLEID = 40;
+
+    /**
+     * Whether a value can name the type of an element.
+     *
+     * Every type a diagram form defines is such a name. Which of them a map uses is
+     * not checked here, because an activity can change its form.
+     *
+     * @param string $value The element type.
+     * @return bool
+     */
+    public static function is_element_type(string $value): bool {
+        return self::is_identifier($value, self::MAX_TYPE);
+    }
+
+    /**
+     * Whether a value can be the stable id of a stored element.
+     *
+     * More generous than what the server assigns today, so that older maps stay usable.
+     *
+     * @param string $value The stable id.
+     * @return bool
+     */
+    public static function is_stored_id(string $value): bool {
+        return self::is_identifier($value, self::MAX_STABLEID);
+    }
+
+    /**
+     * Whether a value is a plain identifier: letters, digits, underscores and hyphens.
+     *
+     * @param string $value The value.
+     * @param int $max The greatest length.
+     * @return bool
+     */
+    private static function is_identifier(string $value, int $max): bool {
+        return $value !== '' && strlen($value) <= $max && clean_param($value, PARAM_ALPHANUMEXT) === $value;
     }
 
     /**
@@ -152,8 +201,11 @@ class operation_type {
                 if (!array_key_exists('newsource', $payload) && !array_key_exists('newtarget', $payload)) {
                     throw new \invalid_parameter_exception('relation_retarget requires newsource or newtarget');
                 }
-                self::optional_string($payload, 'newsource');
-                self::optional_string($payload, 'newtarget');
+                foreach (['newsource', 'newtarget'] as $end) {
+                    if (array_key_exists($end, $payload)) {
+                        self::require_string($payload, $end);
+                    }
+                }
                 self::assert_allowed($payload, ['stableid', 'newsource', 'newtarget']);
                 break;
             case self::CONTAINER_CREATE:
@@ -181,6 +233,9 @@ class operation_type {
                 self::require_string($payload, 'itemstableid');
                 self::validate_itemtype($payload);
                 self::optional_string($payload, 'role');
+                if (\core_text::strlen($payload['role'] ?? '') > 64) {
+                    throw new \invalid_parameter_exception('Invalid field: role');
+                }
                 self::validate_sortorder($payload);
                 self::assert_allowed(
                     $payload,
@@ -193,9 +248,45 @@ class operation_type {
                 self::validate_itemtype($payload);
                 self::assert_allowed($payload, ['containerstableid', 'itemtype', 'itemstableid']);
                 break;
+            case self::ARRANGE:
+                self::assert_allowed($payload, ['containers']);
+                if (!is_array($payload['containers'] ?? null) || $payload['containers'] === []) {
+                    throw new \invalid_parameter_exception('arrange requires containers');
+                }
+                foreach ($payload['containers'] as $container) {
+                    if (!is_array($container)) {
+                        throw new \invalid_parameter_exception('Invalid field: containers');
+                    }
+                    self::require_string($container, 'stableid');
+                    self::require_string($container, 'geometryjson');
+                    self::assert_allowed($container, ['stableid', 'geometryjson']);
+                }
+                break;
             default:
                 throw new \invalid_parameter_exception('Unknown operation type: ' . $type);
         }
+    }
+
+    /**
+     * A valid payload in the one form in which it is logged.
+     *
+     * Other people get the logged payload when their editor asks for changes, and the history of
+     * the map is replayed from it. So it has to say what was stored, not how it was asked for.
+     *
+     * @param array $payload The validated payload.
+     * @param string|null $stableid The id a new element got, null for any other change.
+     * @return array
+     */
+    public static function canonical_payload(array $payload, ?string $stableid): array {
+        if ($stableid !== null) {
+            $payload['stableid'] = $stableid;
+        }
+        foreach (['direction', 'sortorder'] as $number) {
+            if (array_key_exists($number, $payload)) {
+                $payload[$number] = (int) $payload[$number];
+            }
+        }
+        return $payload;
     }
 
     /**
@@ -230,7 +321,7 @@ class operation_type {
             return;
         }
         $direction = $payload['direction'];
-        if (!is_int($direction) && !(is_string($direction) && preg_match('/^-?\d+$/', $direction))) {
+        if (!is_int($direction) && !(is_string($direction) && preg_match('/^-?\d+$/D', $direction))) {
             throw new \invalid_parameter_exception('Invalid field type: direction');
         }
         if (!in_array((int) $direction, [-1, 0, 1, 2], true)) {
@@ -288,7 +379,7 @@ class operation_type {
             return;
         }
         $value = $payload['sortorder'];
-        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/', $value))) {
+        if (!is_int($value) && !(is_string($value) && preg_match('/^-?\d+$/D', $value))) {
             throw new \invalid_parameter_exception('Invalid field type: sortorder');
         }
     }
@@ -331,7 +422,12 @@ class operation_type {
      * @throws \invalid_parameter_exception
      */
     private static function optional_string(array $payload, string $key): void {
-        if (array_key_exists($key, $payload) && !is_string($payload[$key])) {
+        if (!array_key_exists($key, $payload)) {
+            return;
+        }
+        // Text is stored as it was entered. Only what Moodle takes for no text is refused, such as a
+        // null byte: a web service that returns it fails, and nobody could open the map any more.
+        if (!is_string($payload[$key]) || fix_utf8($payload[$key]) !== $payload[$key]) {
             throw new \invalid_parameter_exception('Invalid field type: ' . $key);
         }
     }

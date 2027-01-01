@@ -26,7 +26,7 @@
  * @module mod_vimipad/tests/layout_load_order
  */
 
-import {arrangeLayout, computeLayout} from '../src/graph/autolayout';
+import {computeLayout} from '../src/graph/autolayout';
 import {fishboneLayout} from '../src/graph/fishbone_layout';
 import {fishboneRouting} from '../src/canvas/fishbone_geometry';
 import {fishboneTopology} from '../src/graph/fishbone_topology';
@@ -57,10 +57,6 @@ describe('layout modules after autolayout has loaded', () => {
     test('the initial layout of a fishbone yields finite coordinates', () => {
         // The path a map with no stored positions takes when it first opens.
         expectFinite(computeLayout(NODES, {}, RELS, 'fishbone'));
-    });
-
-    test('the arrange path for a fishbone yields finite coordinates', () => {
-        expectFinite(arrangeLayout(NODES, RELS, 'fishbone'));
     });
 
     test('the spine is a real, horizontal line of some length', () => {

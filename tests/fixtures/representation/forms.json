@@ -1,0 +1,408 @@
+{
+    "affinity": {
+        "profile": "affinity",
+        "name": "Affinity board",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "rows",
+                "types": [],
+                "arrows": false,
+                "overlap": false
+            }
+        }
+    },
+    "argument": {
+        "profile": "argument",
+        "name": "Argument map",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "support",
+            "attack"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "layers",
+                "types": [],
+                "arrows": true,
+                "overlap": false,
+                "direction": {
+                    "x": 0,
+                    "y": -1
+                }
+            }
+        }
+    },
+    "bubblemap": {
+        "profile": "bubblemap",
+        "name": "Bubble map",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "ellipse",
+        "line": "curved",
+        "bifurcation": "radial",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "radial",
+                "types": [],
+                "arrows": false,
+                "overlap": false
+            }
+        }
+    },
+    "causal": {
+        "profile": "causal",
+        "name": "Causal / system map",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "curved",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "positive",
+            "negative"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "network",
+                "types": [],
+                "arrows": false,
+                "overlap": false
+            }
+        }
+    },
+    "conceptmap": {
+        "profile": "conceptmap",
+        "name": "Concept map",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "network",
+                "types": [],
+                "arrows": false,
+                "overlap": false
+            }
+        }
+    },
+    "fishbone": {
+        "profile": "fishbone",
+        "name": "Fishbone diagram",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": true,
+            "tidy": {
+                "structure": "spine",
+                "types": [],
+                "arrows": false,
+                "overlap": false,
+                "direction": {
+                    "x": 1,
+                    "y": 0
+                }
+            }
+        }
+    },
+    "flow": {
+        "profile": "flow",
+        "name": "Flow chart",
+        "allowedshapes": [
+            "rect",
+            "terminator",
+            "diamond",
+            "parallelogram"
+        ],
+        "defaultshape": "rect",
+        "line": "orthogonal",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "sequence",
+            "yes",
+            "no"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "layers",
+                "types": [],
+                "arrows": true,
+                "overlap": false,
+                "direction": {
+                    "x": 0,
+                    "y": 1
+                }
+            }
+        }
+    },
+    "mindmap": {
+        "profile": "mindmap",
+        "name": "Mind map",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "ellipse",
+        "line": "curved",
+        "bifurcation": "radial",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "radial",
+                "types": [],
+                "arrows": false,
+                "overlap": false
+            }
+        }
+    },
+    "ontology": {
+        "profile": "ontology",
+        "name": "Ontology",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "isa",
+            "partof",
+            "associated"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "layers",
+                "types": [
+                    "isa",
+                    "partof"
+                ],
+                "arrows": true,
+                "overlap": false,
+                "direction": {
+                    "x": 0,
+                    "y": -1
+                }
+            }
+        }
+    },
+    "semanticnetwork": {
+        "profile": "semanticnetwork",
+        "name": "Semantic network",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "ellipse",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "isa",
+            "instanceof",
+            "partof",
+            "hasproperty",
+            "associated"
+        ],
+        "relationlayout": [
+            {
+                "type": "partof",
+                "restscale": 0.6
+            }
+        ],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "network",
+                "types": [],
+                "arrows": false,
+                "overlap": false
+            }
+        }
+    },
+    "stockflow": {
+        "profile": "stockflow",
+        "name": "System dynamics",
+        "allowedshapes": [
+            "stock",
+            "cloud",
+            "cloudsink",
+            "valve",
+            "delay",
+            "ellipse",
+            "parameter",
+            "roundrect"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "flow",
+            "influence",
+            "relation"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "layers",
+                "types": [
+                    "flow"
+                ],
+                "arrows": true,
+                "overlap": false,
+                "direction": {
+                    "x": 1,
+                    "y": 0
+                }
+            }
+        }
+    },
+    "timeline": {
+        "profile": "timeline",
+        "name": "Timeline",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "roundrect",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "line",
+                "types": [],
+                "arrows": true,
+                "overlap": false,
+                "direction": {
+                    "x": 1,
+                    "y": 0
+                }
+            }
+        }
+    },
+    "tree": {
+        "profile": "tree",
+        "name": "Tree",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "rect",
+        "line": "orthogonal",
+        "bifurcation": "shared",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "layers",
+                "types": [],
+                "arrows": false,
+                "overlap": false,
+                "direction": {
+                    "x": 0,
+                    "y": 1
+                }
+            }
+        }
+    },
+    "venn": {
+        "profile": "venn",
+        "name": "Venn / sets",
+        "allowedshapes": [
+            "roundrect",
+            "rect",
+            "ellipse"
+        ],
+        "defaultshape": "ellipse",
+        "line": "straight",
+        "bifurcation": "individual",
+        "relationtypes": [
+            "link"
+        ],
+        "relationlayout": [],
+        "layout": {
+            "fishbone": false,
+            "tidy": {
+                "structure": "rows",
+                "types": [],
+                "arrows": false,
+                "overlap": true
+            }
+        }
+    }
+}

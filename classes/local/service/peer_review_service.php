@@ -16,9 +16,10 @@
 
 namespace mod_vimipad\local\service;
 
-use stdClass;
 use mod_vimipad\api\score;
 use mod_vimipad\local\access;
+use mod_vimipad\local\clock;
+use stdClass;
 
 /**
  * Peer review: allocating submissions to reviewers, collecting and aggregating reviews.
@@ -79,7 +80,7 @@ class peer_review_service {
         }
 
         $created = 0;
-        $now = time();
+        $now = clock::now();
         $groups = $this->groups_of($instance, $reviewers);
         $this->take_back($instance);
 
@@ -155,8 +156,9 @@ class peer_review_service {
                JOIN {vimipad_snapshot} s ON s.id = pr.snapshotid
                JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
               WHERE ws.vimipadid = :vid AND pr.reviewerid = :reviewerid AND $shared
+                    AND (pr.status = :done OR s.id = ws.submittedsnapshotid)
            ORDER BY pr.timeallocated ASC, pr.id ASC",
-            $params + ['vid' => (int) $instance->id, 'reviewerid' => $reviewerid]
+            $params + ['vid' => (int) $instance->id, 'reviewerid' => $reviewerid, 'done' => self::STATUS_SUBMITTED]
         );
     }
 
@@ -205,7 +207,8 @@ class peer_review_service {
     }
 
     /**
-     * Take back the allocations between separate groups that nobody has answered yet.
+     * Take back the allocations that nobody has answered yet between separate groups, and those
+     * of maps that were opened again or handed in anew.
      *
      * @param stdClass $instance The activity instance.
      */
@@ -218,7 +221,8 @@ class peer_review_service {
                FROM {vimipad_peerreview} pr
                JOIN {vimipad_snapshot} s ON s.id = pr.snapshotid
                JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-              WHERE ws.vimipadid = :vid AND pr.status = :allocated AND NOT ($shared)",
+              WHERE ws.vimipadid = :vid AND pr.status = :allocated
+                    AND (NOT ($shared) OR ws.submittedsnapshotid IS NULL OR ws.submittedsnapshotid <> s.id)",
             $params + ['vid' => (int) $instance->id, 'allocated' => self::STATUS_ALLOCATED]
         );
         $DB->delete_records_list('vimipad_peerreview', 'id', $ids);
@@ -259,10 +263,10 @@ class peer_review_service {
      * @param int $reviewerid The reviewing user.
      * @param float|null $score The peer score from 0.0 to 1.0, or null for comment only.
      * @param string $comment The reviewer's written feedback.
-     * @return void
+     * @return bool Whether that is news. False if exactly this review had been saved before.
      * @throws \moodle_exception If the reviewer has no allocation for this submission.
      */
-    public function save_review(int $snapshotid, int $reviewerid, ?float $score, string $comment): void {
+    public function save_review(int $snapshotid, int $reviewerid, ?float $score, string $comment): bool {
         global $DB;
 
         \mod_vimipad\local\policy\limits::check_text(
@@ -278,12 +282,24 @@ class peer_review_service {
             throw new \moodle_exception('error:notallocated', 'mod_vimipad');
         }
 
-        $review->score = ($score === null) ? null : max(0.0, min(1.0, $score));
+        // As the database keeps it, so that the same score compares as the same.
+        $score = ($score === null) ? null : round(max(0.0, min(1.0, $score)), 5);
+        $before = $review->score === null ? null : round((float) $review->score, 5);
+        if (
+            (int) $review->status === self::STATUS_SUBMITTED
+            && $before === $score
+            && $review->reviewcomment === $comment
+        ) {
+            return false;
+        }
+
+        $review->score = $score;
         $review->reviewcomment = $comment;
         $review->commentformat = FORMAT_PLAIN;
         $review->status = self::STATUS_SUBMITTED;
-        $review->timemodified = time();
+        $review->timemodified = clock::now();
         $DB->update_record('vimipad_peerreview', $review);
+        return true;
     }
 
     /**

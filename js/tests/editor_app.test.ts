@@ -27,8 +27,13 @@
 import React, {act} from 'react';
 import {ApiClient} from '../src/api/service';
 import {EditorApp} from '../src/components/EditorApp';
-import {WorkspaceState} from '../src/types';
+import {centerInBox} from '../src/canvas/container_geometry';
+import {decodeLayout} from '../src/canvas/layout_codec';
+import {ownSize} from '../src/canvas/map_geometry';
+import {boxOf, Item, overlap} from '../src/graph/tidy/space';
+import {Point, WorkspaceState} from '../src/types';
 import {createValueTransport, ValueTransportHandle} from '../src/value_transport';
+import {forms} from './support/reference';
 import {Stage, installBrowser} from './support/stage';
 
 const downloads = {svg: jest.fn(), png: jest.fn(), pdf: jest.fn()};
@@ -108,6 +113,12 @@ const select = async (target: Element | string, x: number, y: number): Promise<v
 const line = '.vimipad-canvas-relation [stroke="transparent"]';
 const title = '.vimipad-container-title';
 const dock = '.vimipad-node-dock';
+/** Tidy up by the menu. */
+const tidy = async (which = 'gentle-all'): Promise<void> => {
+    await stage.click(stage.named('editor:tidy'));
+    await stage.click(`.vimipad-tidy-${which}`);
+    await stage.wait(5);
+};
 const alert = (): string => stage.all('.alert-danger').map(el => el.textContent).join();
 
 beforeEach(() => {
@@ -319,7 +330,218 @@ describe('directions and types', () => {
     });
 });
 
+describe('a new or copied node gets a free place', () => {
+    const node = (stableid: string, label: string, metadatajson = ''): object => ({stableid, type: 'concept', label, metadatajson});
+    const LONG = 'A very long label that needs far more room than any other one here';
+    /** The boxes on the screen: the frame that every node has, at its place. */
+    const boxes = (): Item[] => server.getState().nodes.map(({stableid, label}) => {
+        const [x, y] = (stage.one(`[data-vimipad-id="${stableid}"]`).getAttribute('transform') ?? '').match(/-?[\d.]+/g)!.map(Number);
+        const {w, h} = decodeLayout(server.getState().layoutjson).sizes[stableid] ?? ownSize(label);
+        return {id: label, x, y, w, h};
+    });
+    /** The pairs of nodes that lie on each other. */
+    const piles = (): string[] => boxes().flatMap((one, i, all) =>
+        all.slice(i + 1).filter(other => overlap(boxOf(one), boxOf(other))).map(other => `${one.id} / ${other.id}`));
+    const add = async (label: string): Promise<void> => {
+        await stage.type('#vimipad-node-label', label);
+        await stage.click('.vimipad-control:nth-child(1) button');
+    };
+    const copy = async (label: string): Promise<void> => {
+        // The last one: another press on the same node would be a double click.
+        const own = stage.all('.vimipad-canvas-node').filter(el => el.textContent?.includes(label));
+        await select(own[own.length - 1], 600, 400);
+        await stage.click(stage.named('editor:fmt_duplicate', dock));
+    };
+    const map = (nodes: object[], pos: object, more: object = {}): object =>
+        ({profile: 'conceptmap', revision: 1, nodes, relations: [], containers: [], layoutjson: JSON.stringify({v: 1, pos, size: {}}), ...more});
+
+    test('a new node beside the one that has the usual place', async () => {
+        await start({}, map([node('a', 'Water')], {a: {x: 1200, y: 630}}));
+        await add('Ice');
+        expect(piles()).toEqual([]);
+        expect(nodeOf('Water').getAttribute('transform')).toBe('translate(1200, 630)');
+    });
+
+    test('a copy where the usual distance leads onto another node', async () => {
+        await start({}, map([node('a', 'Water'), node('b', 'Ice')], {a: {x: 600, y: 400}, b: {x: 640, y: 440}}));
+        const before = piles();
+        await copy('Water');
+        expect(piles()).toEqual(before);
+    });
+
+    describe.each(Object.keys(forms))('in the form %s', profile => {
+        const at = (x: number, y: number, w: number, h: number): string => JSON.stringify({x, y, w, h});
+        const metadatajson = '{"locked":true}';
+        const value = {
+            ...map([node('n1', 'Roomy', metadatajson), node('n2', 'Tight', metadatajson), node('n3', 'Free')],
+                {n1: {x: 600, y: 400}, n2: {x: 200, y: 200}, n3: {x: 1000, y: 700}}),
+            profile, relations: [{stableid: 'r', sourceid: 'n1', targetid: 'n3', type: '', label: 'on', direction: 1, metadatajson}],
+            containers: [
+                {stableid: 'c', type: 'group', label: 'Room', geometryjson: at(450, 250, 400, 300), metadatajson},
+                {stableid: 'd', type: 'group', label: '', geometryjson: at(130, 160, 140, 80), metadatajson},
+            ],
+        };
+        const around = ({x, y}: Point): string[] => server.getState().containers!
+            .filter(({geometryjson}) => centerInBox({x, y}, JSON.parse(geometryjson!))).map(({stableid}) => stableid);
+        beforeEach(async () => {
+            extra = {formconfig: forms[profile]};
+            await start({}, value);
+        });
+
+        test('a copy stays with its original, a new node belongs to nothing, and nothing else changes', async () => {
+            const {nodes, relations, containers} = server.getState();
+            const [before, places] = [content(), boxes()];
+            await copy('Roomy');
+            await add('New');
+            const made = boxes().slice(3);
+            expect(made.map(({id}) => id)).toEqual(['Roomy', 'New']);
+            expect(made.map(around)).toEqual([['c'], []]);
+            expect(piles()).toEqual([]);
+            expect(boxes().slice(0, 3)).toEqual(places);
+            expect(server.getState()).toMatchObject({relations, containers});
+            expect(server.getState().nodes.slice(0, 3)).toEqual(nodes);
+            expect(operations().map(([type]) => type)).toEqual(['node_create', 'node_create']);
+            await stage.click(stage.named('editor:undo'));
+            await stage.click(stage.named('editor:undo'));
+            expect(content()).toBe(before);
+            await stage.click(stage.named('editor:redo'));
+            await stage.click(stage.named('editor:redo'));
+            expect(boxes().slice(3)).toEqual(made);
+
+            // The same after loading it again.
+            const stored = server.getValue();
+            await stage.close();
+            stage = new Stage();
+            await start({}, JSON.parse(stored));
+            expect(boxes()).toEqual([...places, ...made]);
+        });
+
+        test('in a full container there is a message, and no copy, revision or step to undo', async () => {
+            const [before, {revision}] = [content(), server.getState()];
+            await copy('Tight');
+            expect(alert()).toBe('editor:noroom');
+            expect([content(), server.getState().revision]).toEqual([before, revision]);
+            expect([...sent('apply_operation'), ...sent('save_layout'), ...sent('apply_arrangement')]).toEqual([]);
+            expect(stage.named('editor:undo')).toHaveProperty('disabled', true);
+        });
+    });
+
+    test('no copy if the containers of the original are full: a message, and nothing has happened', async () => {
+        const containers = [
+            {stableid: 'c', type: 'group', label: '', geometryjson: '{"x":500,"y":350,"w":200,"h":100}', metadatajson: ''},
+            {stableid: 'd', type: 'group', label: '', geometryjson: '{"x":100,"y":100,"w":900,"h":700}', metadatajson: ''},
+        ];
+        await start({}, map([node('a', 'Water')], {a: {x: 600, y: 400}}, {containers}));
+        const [before, picture] = [content(), stage.one('svg.vimipad-canvas').getAttribute('viewBox')];
+        await copy('Water');
+        expect(alert()).toBe('editor:noroom');
+        expect(content()).toBe(before);
+        expect([...sent('apply_operation'), ...sent('save_layout')]).toEqual([]);
+        expect(stage.named('editor:undo')).toHaveProperty('disabled', true);
+        expect(stage.one('svg.vimipad-canvas').getAttribute('viewBox')).toBe(picture);
+
+        // With more room it works.
+        await stage.close();
+        stage = new Stage();
+        await start({}, map([node('a', 'Water')], {a: {x: 600, y: 400}}, {containers: [
+            {...containers[0], geometryjson: '{"x":500,"y":350,"w":300,"h":200}'}, containers[1],
+        ]}));
+        await copy('Water');
+        expect(alert()).toBe('');
+        const [, {x, y}] = boxes();
+        expect(x > 500 && x < 800 && y > 350 && y < 550).toBe(true);
+        expect(piles()).toEqual([]);
+        await stage.click(stage.named('editor:undo'));
+        expect(boxes()).toHaveLength(1);
+        await stage.click(stage.named('editor:redo'));
+        expect(boxes()[1]).toMatchObject({x, y});
+    });
+
+    test('many new nodes and copies, with long labels, leave everybody in place', async () => {
+        await start({}, map([node('a', LONG)], {a: {x: 1200, y: 800}}));
+        for (let i = 0; i < 4; i++) {
+            const before = boxes();
+            await add(i % 2 ? LONG : `Node ${i}`);
+            await copy(LONG);
+            expect(piles()).toEqual([]);
+            expect(boxes().slice(0, before.length)).toEqual(before);
+        }
+    });
+
+    test('nodes that nobody has placed yet stay where they are shown, and one step takes it all back', async () => {
+        for (const profile of ['conceptmap', 'tree']) {
+            await start({}, map([node('a', 'Water'), node('b', 'Ice'), node('c', 'Snow')], {a: {x: 700, y: 500}}, {profile}));
+            const [before, shown] = [content(), boxes()];
+            await add('Steam');
+            expect(piles()).toEqual([]);
+            expect(boxes().slice(0, 3)).toEqual(shown);
+            const after = content();
+            await stage.click(stage.named('editor:undo'));
+            expect(boxes()).toEqual(shown);
+            expect(JSON.parse(content())[0]).toEqual(JSON.parse(before)[0]);
+            await stage.click(stage.named('editor:redo'));
+            expect(content()).toBe(after);
+            await stage.close();
+            stage = new Stage();
+        }
+    });
+
+    test.each(['tree', 'fishbone'])('a form that arranges itself goes on doing so until something is placed (%s)', async profile => {
+        await start({}, map([], {}, {profile}));
+        await add('Root');
+        await add('Branch');
+        expect(server.getState().layoutjson).not.toContain('node_');
+        expect(piles()).toEqual([]);
+        // Its columns are too narrow for this one.
+        await add(LONG);
+        expect(piles()).toEqual([]);
+    });
+
+    test('a full view: the node goes outside of it, and the picture follows', async () => {
+        const nodes = Array.from({length: 99}, (_, i) => node(`n${i}`, `Node ${i}`));
+        const at = (i: number): object => ({x: -5000 + (i % 11) * 110, y: -3000 + Math.floor(i / 11) * 100});
+        await start({}, map(nodes, Object.fromEntries(nodes.map((_, i) => [`n${i}`, at(i)]))));
+        const view = (): number[] => (stage.one('svg.vimipad-canvas').getAttribute('viewBox') ?? '').split(' ').map(Number);
+        const before = view();
+        await add(LONG);
+        expect(piles()).toEqual([]);
+        const {x, y, w, h} = boxes()[99];
+        const [left, top, width, height] = view();
+        expect([left, top]).not.toEqual(before.slice(0, 2));
+        expect([width, height]).toEqual(before.slice(2));
+        expect(x - w / 2 >= left && y - h / 2 >= top && x + w / 2 <= left + width && y + h / 2 <= top + height).toBe(true);
+        // Outside of it, but no further away than necessary.
+        expect(Math.hypot(x + 4450, y + 2600)).toBeLessThan(1500);
+    });
+
+    test('in the list, without a canvas, a node gets its place as well', async () => {
+        await start({initialView: 'list'}, map([node('a', 'Water')], {a: {x: 1200, y: 630}}));
+        await stage.type('#vimipad-node-label', 'Ice');
+        await stage.click('.vimipad-control:nth-child(1) button');
+        const {pos} = JSON.parse(server.getState().layoutjson);
+        expect(Object.keys(pos)).toHaveLength(2);
+        expect(Object.values(pos)[1]).not.toEqual({x: 1200, y: 630});
+    });
+});
+
 describe('places and sizes', () => {
+    test.each(['conceptmap', 'fishbone'])('moving one node leaves those alone that nobody has placed yet (%s)', async profile => {
+        const {layoutjson: _, ...value} = {...VALUE, profile, relations: []};
+        value.nodes = ['Water', 'Ice', 'Steam'].map((label, i) => ({stableid: 'abc'[i], type: 'concept', label}));
+        await start({}, value);
+        const shown = (): (string | null)[] => ['Water', 'Ice', 'Steam'].map(label => nodeOf(label).getAttribute('transform'));
+        const before = shown();
+        await stage.pointer(nodeOf('Water'), 'pointerdown', 600, 400);
+        await stage.pointer('svg.vimipad-canvas', 'pointermove', 660, 460);
+        await stage.pointer('svg.vimipad-canvas', 'pointerup', 660, 460);
+        expect(shown()[0]).not.toBe(before[0]);
+        expect(shown().slice(1)).toEqual(before.slice(1));
+        await stage.click(stage.named('editor:undo'));
+        expect(shown()).toEqual(before);
+        // It is one step, for others and in the history.
+        expect(sent('save_layout')).toHaveLength(2);
+    });
+
     test('a move and a resize are saved and undone', async () => {
         await start();
         const places = (): Record<string, unknown> => JSON.parse(String(sent('save_layout').pop()?.layoutjson));
@@ -339,7 +561,8 @@ describe('places and sizes', () => {
         expect(operations()).toEqual([]);
     });
 
-    test('a failed save is reported, for a move, a resize, a copy, a tidy-up and an undo', async () => {
+    test('a failed save is reported, for a move, a resize, a tidy-up and an undo', async () => {
+        extra = {canmanage: true, formconfig: forms.conceptmap};
         await start();
         await stage.drag(nodeOf('Ice'), [1000, 700], [1050, 700]);
         failing.mod_vimipad_save_layout = 'no room';
@@ -348,12 +571,16 @@ describe('places and sizes', () => {
         await stage.pointer(stage.all('.vimipad-canvas-node-selected rect[fill="transparent"]')[3], 'pointerdown', 760, 480);
         await stage.pointer('svg.vimipad-canvas', 'pointerup', 800, 500);
         expect(alert()).toBe('no room');
-        await stage.click(stage.named('editor:fmt_duplicate', dock));
-        expect(alert()).toBe('no room');
+        delete failing.mod_vimipad_save_layout;
+        await stage.drag(nodeOf('Ice'), [1050, 700], [1080, 700]);
+        failing.mod_vimipad_save_layout = 'no room';
+        const loads = sent('get_workspace').length;
         await stage.click(stage.named('editor:undo'));
-        expect(sent('get_workspace')).toHaveLength(2);
-        await stage.click(stage.named('editor:rearrange'));
-        expect(sent('get_workspace')).toHaveLength(3);
+        expect(sent('get_workspace')).toHaveLength(loads + 1);
+        failing.mod_vimipad_apply_arrangement = 'outdated';
+        await tidy('rebuild-all');
+        expect(alert()).toBe('outdated');
+        expect(sent('get_workspace')).toHaveLength(loads + 2);
     });
 
     test('a copy keeps label, style and size and stands beside the original', async () => {
@@ -367,12 +594,17 @@ describe('places and sizes', () => {
             ['Water', '{"shape":"rect"}'], ['Ice', ''],
         ]);
         const layout = JSON.parse(server.getState().layoutjson);
-        expect(layout.pos[copies[0].stableid]).toEqual({x: 640, y: 440});
+        // Above it: to the right and below runs the relation.
+        expect(layout.pos[copies[0].stableid]).toEqual({x: 640, y: 314});
         expect(layout.size[copies[0].stableid]).toEqual({w: 120, h: 60});
+        // Node and place came together, and a refusal leaves neither behind.
+        expect(sent('save_layout')).toEqual([]);
         failing.mod_vimipad_apply_operation = 'full';
+        const before = content();
         await select(nodeOf('Water'), 600, 400);
         await stage.click(stage.named('editor:fmt_duplicate', dock));
-        expect(server.getState().nodes).toHaveLength(4);
+        expect(alert()).toBe('full');
+        expect(content()).toBe(before);
     });
 
     test('a copy of a locked node is locked only for whom may lift the lock', async () => {
@@ -388,53 +620,127 @@ describe('places and sizes', () => {
         }
     });
 
-    test('tidying up saves places, fits the boxes that are not locked, and can be undone', async () => {
+    test('tidying up is one step for places, boxes and ways, and can be undone', async () => {
         const containers = [
             {stableid: 'c', type: 'group', label: 'Small', geometryjson: '{"x":550,"y":370,"w":90,"h":60}', metadatajson: ''},
             {stableid: 'd', type: 'group', label: 'Fixed', geometryjson: '{"x":900,"y":600,"w":300,"h":200}', metadatajson: LOCKED},
         ];
         const value = {...VALUE, containers, nodes: [...VALUE.nodes, {stableid: 'e', type: 'concept', label: 'Fog', metadatajson: LOCKED}],
             layoutjson: '{"v":1,"pos":{"a":{"x":600,"y":400},"b":{"x":1000,"y":700},"e":{"x":620,"y":410}},"size":{}}'};
-        extra = {canmanage: false};
+        extra = {canmanage: false, formconfig: forms.conceptmap};
         await start({arrangeIterations: 40}, value);
         const before = content();
-        await stage.click(stage.named('editor:rearrange'));
-        const changed = operations();
-        expect(changed.length).toBeGreaterThan(0);
-        expect(new Set(changed.map(([, payload]) => payload.stableid))).toEqual(new Set(['c']));
+        await tidy();
+        expect(alert()).toBe('');
+        expect(operations()).toEqual([]);
+        expect(sent('save_layout')).toEqual([]);
+        const [call] = sent('apply_arrangement');
+        expect(call).toMatchObject({baserevision: 5, origin: 'edit', baselayoutjson: value.layoutjson});
+        expect((call.containers as {stableid: string}[]).map(c => c.stableid)).toEqual(['c']);
         const layout = JSON.parse(server.getState().layoutjson).pos;
         expect(layout.b).toMatchObject({x: 1000, y: 700});
         expect(layout.e).toMatchObject({x: 620, y: 410});
+        const done = content();
         await stage.click(stage.named('editor:undo'));
-        expect(JSON.parse(content())[2]).toEqual(JSON.parse(before)[2]);
+        expect(content()).toEqual(before);
         await stage.click(stage.named('editor:redo'));
-        expect(server.getState().containers?.[0].geometryjson).toBe(changed[changed.length - 1][1].geometryjson);
+        expect(content()).toEqual(done);
+        expect(sent('apply_arrangement').map(args => args.origin)).toEqual(['edit', 'undo', 'redo']);
     });
 
-    test('a second press while tidying up is ignored', async () => {
+    test('a tidy map is told so, and a second press while tidying up is ignored', async () => {
+        extra = {canmanage: true, formconfig: forms.conceptmap};
         await start();
-        const button = stage.named<HTMLButtonElement>('editor:rearrange');
+        await tidy();
+        expect(sent('apply_arrangement')).toEqual([]);
+        expect(stage.one('.vimipad-sr-only[role="status"]').textContent).toContain('editor:tidynothing');
+        await stage.click(stage.named('editor:tidy'));
+        const button = stage.one<HTMLButtonElement>('.vimipad-tidy-rebuild-all');
         await act(async () => {
             button.click();
             button.click();
         });
-        expect(sent('save_layout')).toHaveLength(1);
+        await stage.wait(5);
+        expect(sent('apply_arrangement').length).toBeLessThanOrEqual(1);
+        expect(stage.named<HTMLButtonElement>('editor:undo').disabled).toBe(sent('apply_arrangement').length === 0);
     });
 
-    test('tidying up a fishbone keeps what is pinned', async () => {
-        const nodes = ['effect', 'people', 'method'].map(id => ({
-            stableid: id, type: 'concept', label: id, metadatajson: id === 'people' ? LOCKED : '',
-        }));
-        const relations = ['people', 'method'].map(id => ({
-            stableid: `r${id}`, sourceid: id, targetid: 'effect', type: 'related', label: '', direction: 1,
-        }));
-        extra = {canmanage: false, containers: undefined};
-        await start({}, {profile: 'fishbone', revision: 1, nodes, relations, containers: [],
-            layoutjson: '{"v":1,"pos":{"people":{"x":300,"y":333}},"size":{}}'});
-        await stage.click(stage.named('editor:rearrange'));
-        const layout = JSON.parse(server.getState().layoutjson).pos;
-        expect(layout.people).toMatchObject({x: 300, y: 333});
-        expect(layout.effect.x).toBeGreaterThan(layout.method.x);
+    test('what does not go together is named, and nothing is sent', async () => {
+        const nodes = ['One', 'Two', 'Three'].map((label, i) => ({stableid: `n${i}`, type: 'concept', label}));
+        extra = {canmanage: false, formconfig: forms.affinity};
+        await start({}, {profile: 'affinity', revision: 1, nodes, relations: [],
+            containers: [{stableid: 'c', type: 'group', label: 'Tight', geometryjson: '{"x":0,"y":0,"w":120,"h":80}', metadatajson: LOCKED}],
+            layoutjson: JSON.stringify({v: 1, pos: {n0: {x: 60, y: 50}, n1: {x: 62, y: 52}, n2: {x: 300, y: 300}}, size: {}})});
+        await tidy();
+        // Everything in the locked box is locked with it, and so it is left as it is.
+        expect(alert()).toBe('');
+        extra = {canmanage: true, formconfig: {...forms.affinity, layout: {fishbone: false}}};
+        await stage.close();
+        stage = new Stage();
+        await start();
+        await stage.click(stage.named('editor:tidy'));
+        expect(stage.one('.vimipad-tidy-menu').textContent).toBe('editor:tidynorules');
+        expect(sent('apply_arrangement')).toEqual([]);
+    });
+
+    test('a part is chosen by clicks, by a frame and by the keyboard, and only it is tidied up', async () => {
+        const nodes = ['a', 'b', 'c', 'd'].map(id => ({stableid: id, type: 'concept', label: id}));
+        extra = {canmanage: true, formconfig: forms.conceptmap};
+        await start({}, {...VALUE, nodes, relations: [], containers: [],
+            layoutjson: JSON.stringify({v: 1, pos: {a: {x: 100, y: 100}, b: {x: 110, y: 105}, c: {x: 600, y: 600}, d: {x: 610, y: 600}}, size: {}})});
+        const chosen = (): number => stage.all('.vimipad-canvas-node-selected').length;
+        const shift = (target: Element | string, type: string, x: number, y: number): Promise<Event> =>
+            stage.fire(target, new MouseEvent(type, {bubbles: true, cancelable: true, clientX: x, clientY: y, shiftKey: true}), {pointerId: 1});
+        // What was selected before Escape is not selected any more, for the next click neither.
+        await select(nodeOf('d'), 610, 600);
+        expect(chosen()).toBe(1);
+        await stage.key('svg.vimipad-canvas', 'Escape');
+        await shift(nodeOf('a'), 'pointerdown', 100, 100);
+        expect(chosen()).toBe(1);
+        await shift(nodeOf('b'), 'pointerdown', 110, 105);
+        expect(chosen()).toBe(2);
+        await shift(nodeOf('a'), 'pointerdown', 100, 100);
+        expect(chosen()).toBe(1);
+        await stage.key('svg.vimipad-canvas', 'Escape');
+        expect(chosen()).toBe(0);
+        await stage.key('svg.vimipad-canvas', 'a', {ctrlKey: true});
+        expect(chosen()).toBe(4);
+        await stage.key('svg.vimipad-canvas', 'Escape');
+        await stage.click(stage.named('editor:selectseveral'));
+        // With the tool a plain click adds, right from the first one.
+        for (const id of ['c', 'd', 'd', 'c']) {
+            await select(nodeOf(id), 600, 600);
+        }
+        expect(chosen()).toBe(0);
+        await stage.pointer('.vimipad-canvas-ground', 'pointerdown', 0, 0);
+        await stage.pointer('svg.vimipad-canvas', 'pointermove', 300, 300);
+        expect(stage.all('.vimipad-canvas-lasso')).toHaveLength(1);
+        await stage.pointer('svg.vimipad-canvas', 'pointerup', 300, 300);
+        expect(chosen()).toBe(2);
+        await stage.click(stage.named('editor:tidy'));
+        expect(stage.one('.vimipad-tidy-gentle-selection').textContent).toBe('editor:tidyselection');
+        await stage.click('.vimipad-tidy-gentle-selection');
+        await stage.wait(5);
+        const {pos} = JSON.parse(server.getState().layoutjson);
+        expect([pos.c, pos.d]).toEqual([{x: 600, y: 600}, {x: 610, y: 600}]);
+        expect(Math.abs(pos.a.x - pos.b.x) > 70 || Math.abs(pos.a.y - pos.b.y) > 40).toBe(true);
+        await stage.pointer('.vimipad-canvas-ground', 'pointerdown', 900, 900);
+        await stage.pointer('svg.vimipad-canvas', 'pointerup', 900, 900);
+    });
+
+    test('without a selection there is nothing to press for it', async () => {
+        extra = {canmanage: true, formconfig: forms.conceptmap};
+        await start();
+        await stage.click(stage.named('editor:tidy'));
+        expect(stage.one<HTMLButtonElement>('.vimipad-tidy-rebuild-selection').disabled).toBe(true);
+        expect(stage.one('.vimipad-tidy-menu').textContent).toContain('editor:selecthint');
+        await stage.key('.vimipad-tidy-menu', 'ArrowDown');
+        expect(document.activeElement?.className).toBe('vimipad-tidy-gentle-all');
+        await stage.key(document.activeElement as Element, 'ArrowDown');
+        expect(document.activeElement?.className).toBe('vimipad-tidy-rebuild-all');
+        await stage.key(document.activeElement as Element, 'Escape');
+        expect(stage.all('.vimipad-tidy-menu')).toHaveLength(0);
+        expect(document.activeElement?.getAttribute('aria-label')).toBe('editor:tidy');
     });
 });
 

@@ -365,10 +365,22 @@ final class import_all_groups_test extends \advanced_testcase {
                 string $viewportjson,
                 int $userid,
                 string $mode,
-                array $pinnedstableids = []
+                array $pinnedstableids = [],
+                string $origin = 'edit',
+                int $batch = 0
             ): void {
                 global $DB;
-                parent::save_locked($workspaceid, $profile, $layoutjson, $viewportjson, $userid, $mode, $pinnedstableids);
+                parent::save_locked(
+                    $workspaceid,
+                    $profile,
+                    $layoutjson,
+                    $viewportjson,
+                    $userid,
+                    $mode,
+                    $pinnedstableids,
+                    $origin,
+                    $batch
+                );
                 $this->nodes[$workspaceid] = $DB->count_records('vimipad_node', ['workspaceid' => $workspaceid, 'deleted' => 0]);
                 if ($workspaceid === $this->failing) {
                     throw new \dml_write_exception('disk full');

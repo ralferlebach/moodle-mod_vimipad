@@ -27,7 +27,7 @@
 
 import {expect, test} from '@playwright/test';
 import {readEnv} from './support/env';
-import {login, openEditor, openListView} from './support/vimipad';
+import {login, openEditor, openListView, tidyUp} from './support/vimipad';
 
 const env = readEnv();
 
@@ -89,7 +89,7 @@ test.describe('Representation: fishbone (issue #15)', () => {
         await openEditor(page, env.baseURL, env.fishbonePath);
         await expect(page.getByText('Late delivery').first()).toBeVisible({timeout: EDITOR_TIMEOUT});
 
-        await page.getByRole('button', {name: /Re-?arrange layout/i}).first().click();
+        await tidyUp(page, 'rebuild');
 
         const centreX = async (label: string): Promise<number> => {
             const box = await page.getByText(label, {exact: false}).first().boundingBox();
@@ -108,7 +108,7 @@ test.describe('Representation: fishbone (issue #15)', () => {
         await openEditor(page, env.baseURL, env.fishbonePath);
         await expect(page.getByText('Late delivery').first()).toBeVisible({timeout: EDITOR_TIMEOUT});
 
-        await page.getByRole('button', {name: /Re-?arrange layout/i}).first().click();
+        await tidyUp(page, 'rebuild');
 
         const spineBox = await page.locator('.vimipad-fishbone-spine').first().boundingBox();
         expect(spineBox).not.toBeNull();
@@ -168,30 +168,31 @@ test.describe('Representation: stock and flow (issue #16)', () => {
         }
     });
 
-    test('S4 - the material chain stays readable after Arrange', async ({page}) => {
+    test('S4 - the material chain stays readable after arranging anew', async ({page}) => {
         await login(page, env.baseURL, env.userA);
         await openEditor(page, env.baseURL, env.stockflowPath);
         await expect(page.getByText('Finished goods').first()).toBeVisible({timeout: EDITOR_TIMEOUT});
 
-        await page.getByRole('button', {name: /Re-?arrange layout/i}).first().click();
+        await tidyUp(page, 'rebuild');
 
         const centre = async (label: string): Promise<{x: number; y: number}> => {
             const box = await page.getByText(label, {exact: false}).first().boundingBox();
             expect(box).not.toBeNull();
             return {x: box!.x + box!.width / 2, y: box!.y + box!.height / 2};
         };
-        const gap = async (a: string, b: string): Promise<number> => {
-            const pa = await centre(a);
-            const pb = await centre(b);
-            return Math.hypot(pa.x - pb.x, pa.y - pb.y);
-        };
 
-        // Flow carries more structural weight than influence, so the material
-        // chain ends up tighter than the information hanging off it.
-        const chain = (await gap('Production rate', 'Finished goods'))
-            + (await gap('Finished goods', 'Shipment rate'));
-        const influence = (await gap('Customer demand', 'Shipment rate'))
-            + (await gap('Production capacity', 'Production rate'));
-        expect(chain).toBeLessThan(influence);
+        // The material runs in one line from the source to the sink. What only has an influence stands
+        // off that line.
+        const chain = [];
+        for (const label of ['Raw material supply', 'Production rate', 'Finished goods', 'Shipment rate', 'Customers']) {
+            chain.push(await centre(label));
+        }
+        for (const [i, place] of chain.entries()) {
+            expect(Math.abs(place.y - chain[0].y)).toBeLessThan(3);
+            expect(i === 0 || place.x > chain[i - 1].x + 20).toBe(true);
+        }
+        for (const label of ['Customer demand', 'Production capacity', 'Order delay']) {
+            expect(Math.abs((await centre(label)).y - chain[0].y)).toBeGreaterThan(20);
+        }
     });
 });

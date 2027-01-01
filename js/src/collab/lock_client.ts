@@ -53,6 +53,9 @@ export class LockClient {
     /** @type {Set<string>} Keys ("type:stableid") the client currently holds. */
     private readonly held = new Set<string>();
 
+    /** The last request for each element that is on its way. */
+    private readonly turns = new Map<string, Promise<unknown>>();
+
     /**
      * @param options The client options.
      */
@@ -92,13 +95,40 @@ export class LockClient {
     }
 
     /**
+     * Ask for a lease or give it back only after the answer to the last such request for the same element.
+     *
+     * Requests can overtake each other. After a short press the lease would be given back first and taken
+     * then, and the element would remain blocked for everybody else.
+     *
+     * @param key The element.
+     * @param ask Sends the request, and never fails.
+     * @returns What it returns.
+     */
+    private inTurn<T>(key: string, ask: () => Promise<T>): Promise<T> {
+        const last = this.turns.get(key);
+        const turn = last ? last.then(ask) : ask();
+        this.turns.set(key, turn);
+        void turn.then(() => {
+            if (this.turns.get(key) === turn) {
+                this.turns.delete(key);
+            }
+        });
+        return turn;
+    }
+
+    /**
      * Try to acquire a lease (typically on drag-start).
      *
      * @param targettype The element type.
      * @param stableid The element stable id.
      * @returns True if the lease is now held by this client.
      */
-    public async acquire(targettype: string, stableid: string): Promise<boolean> {
+    public acquire(targettype: string, stableid: string): Promise<boolean> {
+        return this.inTurn(this.key(targettype, stableid), () => this.take(targettype, stableid));
+    }
+
+    /** Send the request for acquire(). */
+    private async take(targettype: string, stableid: string): Promise<boolean> {
         try {
             const res = await this.opts.transport('mod_vimipad_acquire_lock', {
                 cmid: this.opts.cmid,
@@ -152,7 +182,12 @@ export class LockClient {
      * @param stableid The element stable id.
      * @returns A promise that resolves when released.
      */
-    public async release(targettype: string, stableid: string): Promise<void> {
+    public release(targettype: string, stableid: string): Promise<void> {
+        return this.inTurn(this.key(targettype, stableid), () => this.giveBack(targettype, stableid));
+    }
+
+    /** Send the request for release(). */
+    private async giveBack(targettype: string, stableid: string): Promise<void> {
         this.held.delete(this.key(targettype, stableid));
         try {
             await this.opts.transport('mod_vimipad_release_lock', {

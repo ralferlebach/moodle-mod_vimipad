@@ -78,7 +78,7 @@ class stable_id {
         }
 
         $alternation = implode('|', array_map('preg_quote', $prefixes));
-        $pattern = '/^(' . $alternation . ')_[0-9a-f]{' . self::BODY_LENGTH . '}$/';
+        $pattern = '/^(' . $alternation . ')_[0-9a-f]{' . self::BODY_LENGTH . '}$/D';
 
         return (bool) preg_match($pattern, $value);
     }

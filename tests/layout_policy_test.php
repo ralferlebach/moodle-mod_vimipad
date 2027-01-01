@@ -48,6 +48,37 @@ final class layout_policy_test extends \advanced_testcase {
     }
 
     /**
+     * A route has its two ends, its bends in order and, if need be, the place of the label. Nothing else gets in.
+     *
+     * @return void
+     */
+    public function test_routes(): void {
+        $point = ['x' => 1, 'y' => -2.5];
+        $layout = static fn($route): string => json_encode(['v' => 1, 'pos' => (object) [], 'route' => $route]);
+        $bends = static fn(int $count): array => ['a' => $point, 'b' => $point, 'p' => array_fill(0, $count, $point)];
+        foreach ([(object) [], ['r' => $bends(0)], ['r' => $bends(layout_policy::MAX_ROUTE_POINTS) + ['l' => $point]]] as $good) {
+            layout_policy::validate_layout($layout($good));
+        }
+        // In a change, null takes a route away.
+        layout_policy::validate_layout($layout(['r' => null]), true);
+        $bad = [
+            'text', ['no key'], ['r' => 'text'], ['r' => null], ['r' => $bends(1) + ['q' => 1]],
+            ['r' => ['a' => $point, 'b' => $point]], ['r' => ['a' => $point, 'p' => []]],
+            ['r' => $bends(layout_policy::MAX_ROUTE_POINTS + 1)], ['r' => ['p' => ['x' => $point]] + $bends(0)],
+            ['r' => ['p' => [['x' => 1]]] + $bends(0)], ['r' => ['a' => ['x' => '1', 'y' => 2]] + $bends(0)],
+            ['r' => $bends(1) + ['l' => [1, 2]]], ['r' => ['b' => ['x' => 1e12, 'y' => 0]] + $bends(0)],
+        ];
+        foreach ($bad as $i => $route) {
+            try {
+                layout_policy::validate_layout($layout($route));
+                $this->fail("Route $i was accepted.");
+            } catch (\moodle_exception $e) {
+                $this->assertStringContainsStringIgnoringCase('format', $e->getMessage());
+            }
+        }
+    }
+
+    /**
      * A non-object root (scalar or list) is rejected.
      *
      * @return void

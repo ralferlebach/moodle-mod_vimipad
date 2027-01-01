@@ -33,7 +33,7 @@ import {RefObject, useEffect} from 'react';
  * @param onDismiss Called to close the overlay. Should be stable (useCallback).
  */
 export function useDismiss(
-    ref: RefObject<HTMLElement>,
+    ref: RefObject<HTMLElement | null>,
     active: boolean,
     onDismiss: () => void
 ): void {

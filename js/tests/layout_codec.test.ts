@@ -29,6 +29,7 @@ describe('layout_codec', () => {
         expect(decodeLayout(legacy)).toEqual({
             positions: {node_a: {x: 10, y: 20}, node_b: {x: 30, y: 40}},
             sizes: {},
+            routes: {},
         });
     });
 
@@ -37,19 +38,20 @@ describe('layout_codec', () => {
         expect(decodeLayout(json)).toEqual({
             positions: {node_a: {x: 1, y: 2}},
             sizes: {node_a: {w: 120, h: 60}},
+            routes: {},
         });
     });
 
     it('round-trips positions and sizes', () => {
         const pos = {n1: {x: 5, y: 6}, n2: {x: 7, y: 8}};
         const size = {n1: {w: 80, h: 40}};
-        expect(decodeLayout(encodeLayout(pos, size))).toEqual({positions: pos, sizes: size});
+        expect(decodeLayout(encodeLayout(pos, size))).toEqual({positions: pos, sizes: size, routes: {}});
     });
 
     it('returns empty maps for absent or malformed json', () => {
-        expect(decodeLayout('')).toEqual({positions: {}, sizes: {}});
-        expect(decodeLayout('nonsense')).toEqual({positions: {}, sizes: {}});
-        expect(decodeLayout('[]')).toEqual({positions: {}, sizes: {}});
+        expect(decodeLayout('')).toEqual({positions: {}, sizes: {}, routes: {}});
+        expect(decodeLayout('nonsense')).toEqual({positions: {}, sizes: {}, routes: {}});
+        expect(decodeLayout('[]')).toEqual({positions: {}, sizes: {}, routes: {}});
     });
 
     it('discards non-numeric points and non-positive sizes', () => {
@@ -61,6 +63,7 @@ describe('layout_codec', () => {
         expect(decodeLayout(json)).toEqual({
             positions: {ok: {x: 1, y: 2}},
             sizes: {ok: {w: 90, h: 50}},
+            routes: {},
         });
     });
 });

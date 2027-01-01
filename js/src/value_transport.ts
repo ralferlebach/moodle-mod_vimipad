@@ -34,7 +34,7 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-import {decodeLayout, encodeLayout} from './canvas/layout_codec';
+import {decodeLayout, encodeLayout, patchLayout} from './canvas/layout_codec';
 import {operationToAction} from './collab/apply_remote';
 import {reduce} from './store/reducer';
 import {PolledOperation, ServiceTransport, WorkspaceState} from './types';
@@ -47,8 +47,10 @@ export interface ValueTransportOptions {
     onChange?: (valuejson: string) => void;
     /** When true, operations and layout writes are ignored (view-only). */
     readonly?: boolean;
-    /** The profile form config (node/relation types, shapes) from the activity. */
+    /** The form config of the profile that the host expects. A map of another profile does not get it. */
     formconfig?: Record<string, unknown>;
+    /** The form configs by profile, for a host that shows maps of any profile. */
+    formconfigs?: Record<string, Record<string, unknown>>;
 }
 
 /** The handle returned by {@link createValueTransport}. */
@@ -87,7 +89,7 @@ function emptyState(profile: string): WorkspaceState {
  * @param profile The profile to use when the value carries none.
  * @returns The seeded workspace state.
  */
-function stateFromValue(valuejson: string, profile: string): WorkspaceState {
+export function stateFromValue(valuejson: string, profile: string): WorkspaceState {
     const base = emptyState(profile);
     if (!valuejson || valuejson.trim() === '') {
         return base;
@@ -182,6 +184,11 @@ export function createValueTransport(
 ): ValueTransportHandle {
     const profile = options.profile ?? 'conceptmap';
     let state = stateFromValue(valuejson, profile);
+    // The map says which form it has. Drawn by the rules of another one it would have other
+    // symbols and other lines, and nobody would notice.
+    const fits = options.formconfig && (options.formconfig.profile ?? state.profile) === state.profile;
+    const formconfig = options.formconfigs?.[state.profile] ?? (fits ? options.formconfig : undefined);
+    const formunknown = formconfig === undefined && (options.formconfig ?? options.formconfigs) !== undefined;
 
     const emit = (): void => {
         if (options.onChange) {
@@ -197,7 +204,8 @@ export function createValueTransport(
             case 'mod_vimipad_get_workspace':
                 return {
                     ...state,
-                    formconfig: options.formconfig,
+                    formconfig,
+                    formunknown,
                     canmanage: false,
                 };
             case 'mod_vimipad_get_constraint_status':
@@ -233,7 +241,10 @@ export function createValueTransport(
                 const action = operationToAction(op);
                 if (action) {
                     state = reduce(state, action);
-                    state = {...state, revision: state.revision + 1};
+                    state = {
+                        ...state, revision: state.revision + 1,
+                        layoutjson: args.layoutjson ? mergeLayout(state.layoutjson, String(args.layoutjson)) : state.layoutjson,
+                    };
                     emit();
                 }
                 const payloadid = payloadStableId(op.payloadjson);
@@ -248,6 +259,20 @@ export function createValueTransport(
                     : String(args.layoutjson ?? '')};
                 emit();
                 return {};
+            }
+            case 'mod_vimipad_apply_arrangement': {
+                if (options.readonly) {
+                    return {revision: state.revision};
+                }
+                const containers = (Array.isArray(args.containers) ? args.containers : []) as
+                    {stableid: string; geometryjson: string}[];
+                state = reduce(state, {kind: 'arrangeContainers', containers});
+                state = {
+                    ...state, layoutjson: String(args.layoutjson ?? ''),
+                    revision: state.revision + (containers.length > 0 ? 1 : 0),
+                };
+                emit();
+                return {revision: state.revision};
             }
             case 'mod_vimipad_acquire_lock':
             case 'mod_vimipad_renew_lock':
@@ -284,9 +309,8 @@ export function createValueTransport(
  * @returns The merged layout JSON.
  */
 function mergeLayout(stored: string, patch: string): string {
-    const base = decodeLayout(stored);
-    const change = decodeLayout(patch);
-    return encodeLayout({...base.positions, ...change.positions}, {...base.sizes, ...change.sizes});
+    const {positions, sizes, routes} = patchLayout(decodeLayout(stored), patch);
+    return encodeLayout(positions, sizes, routes);
 }
 
 /** Stable id prefix per create operation, as the server's stable_id class uses. */
@@ -322,8 +346,34 @@ export function withMintedStableId(operationtype: string, payloadjson: string): 
     if (typeof payload.stableid === 'string' && payload.stableid !== '') {
         return payloadjson;
     }
-    payload.stableid = prefix + '_' + randomHex(12);
+    payload.stableid = newStableId(prefix);
     return JSON.stringify(payload);
+}
+
+/**
+ * A stable id that nothing else has, as the server would make it.
+ *
+ * @param prefix The kind of element: node, rel or cont.
+ * @returns The id.
+ */
+export function newStableId(prefix: string): string {
+    return prefix + '_' + randomHex(12);
+}
+
+/**
+ * A new id that comes after all others of its kind.
+ *
+ * In a fishbone the first id has the spine as long as there are no relations, and what belongs to no bone is lined up
+ * by the ids. Drawn by lot, a new node could take the spine away from another one or push others aside.
+ *
+ * @param prefix The prefix, for example 'node'.
+ * @param ids The ids that there are.
+ * @returns The id. If there is none left behind the last one, it is any new one.
+ */
+export function nextStableId(prefix: string, ids: string[]): string {
+    const last = ids.filter(id => id.startsWith(prefix + '_') && /^[0-9a-f]{12}$/.test(id.slice(prefix.length + 1))).sort().pop();
+    const next = last === undefined ? NaN : parseInt(last.slice(prefix.length + 1), 16) + 1 + parseInt(randomHex(6), 16);
+    return next < 2 ** 48 ? prefix + '_' + next.toString(16).padStart(12, '0') : newStableId(prefix);
 }
 
 /**

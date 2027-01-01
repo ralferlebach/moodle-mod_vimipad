@@ -19,7 +19,6 @@ namespace mod_vimipad\local\page;
 use cm_info;
 use context_module;
 use core\output\notification;
-use html_table;
 use html_writer;
 use mod_vimipad\event\snapshot_submitted;
 use mod_vimipad\local\access;
@@ -27,18 +26,18 @@ use mod_vimipad\local\activity_settings;
 use mod_vimipad\local\consensus_notifier;
 use mod_vimipad\local\output\feedback_panel;
 use mod_vimipad\local\output\grading_panel;
-use mod_vimipad\local\output\journal_buckets;
-use mod_vimipad\local\output\map_outline;
+use mod_vimipad\local\output\journal_panel;
 use mod_vimipad\local\output\peer_review_panel;
+use mod_vimipad\local\output\states_panel;
+use mod_vimipad\local\output\submission_list;
+use mod_vimipad\local\output\submission_panel;
 use mod_vimipad\local\policy\request_policy;
 use mod_vimipad\local\service\consensus_service;
 use mod_vimipad\local\service\grading_service;
-use mod_vimipad\local\service\journal_service;
 use mod_vimipad\local\service\peer_review_service;
+use mod_vimipad\local\service\savepoint_service;
 use mod_vimipad\local\service\snapshot_service;
 use mod_vimipad\local\service\workspace_service;
-use mod_vimipad\local\submission_cohort;
-use mod_vimipad\profile\profiles;
 use moodle_url;
 use stdClass;
 
@@ -229,6 +228,9 @@ class view_page {
             $this->handle_submission();
             $this->handle_consensus();
         }
+        if ($this->may_keep_states() && request_policy::is_mutating_request()) {
+            $this->handle_state();
+        }
         $this->handle_grading();
         if ($this->tab === 'peer') {
             peer_review_panel::handle_action($this->cm, $this->context, $this->instance, (int) $USER->id);
@@ -240,6 +242,34 @@ class view_page {
      */
     private function may_hand_in(): bool {
         return $this->tab === 'journal' && $this->canedit && $this->cansubmit && !$this->readonly && !$this->isforeigngroup;
+    }
+
+    /**
+     * Whether this person may keep a state of the open map. It takes no more than being allowed to work on it.
+     */
+    private function may_keep_states(): bool {
+        return $this->tab === 'journal' && $this->canedit && !$this->readonly && !$this->isforeigngroup;
+    }
+
+    /**
+     * Keep the state of the map that was on the page.
+     */
+    private function handle_state(): void {
+        global $USER;
+
+        $requestid = optional_param('keepstate', '', PARAM_ALPHANUM);
+        if ($requestid === '' || strlen($requestid) > 32 || !confirm_sesskey()) {
+            return;
+        }
+        try {
+            (new savepoint_service())->keep($this->own_workspace(), $this->instance->defaultprofile, (int) $USER->id, [
+                'revision' => required_param('revision', PARAM_INT),
+                'layoutid' => required_param('layoutid', PARAM_INT),
+            ], $requestid);
+        } catch (\moodle_exception $e) {
+            redirect($this->journal_url(), s($e->getMessage()), null, notification::NOTIFY_ERROR);
+        }
+        redirect($this->journal_url(), get_string('states:done', 'mod_vimipad'), null, notification::NOTIFY_SUCCESS);
     }
 
     /**
@@ -303,7 +333,7 @@ class view_page {
                     optional_param('statetoken', '', PARAM_ALPHANUM)
                 );
         } catch (\moodle_exception $e) {
-            redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
+            redirect($this->journal_url(), s($e->getMessage()), null, notification::NOTIFY_ERROR);
         }
         if ($result['snapshot'] === null) {
             redirect($this->journal_url(), get_string('submitpendingcount', 'mod_vimipad', $result['pending']));
@@ -345,7 +375,7 @@ class view_page {
                 $result = $service->$action(...$step);
             }
         } catch (\moodle_exception $e) {
-            redirect($this->journal_url(), $e->getMessage(), null, notification::NOTIFY_ERROR);
+            redirect($this->journal_url(), s($e->getMessage()), null, notification::NOTIFY_ERROR);
         }
         if ($result !== null && (int) $result['state'] === consensus_service::STATE_SUBMITTED) {
             $this->announce_submission((int) $result['snapshotid'], $workspace);
@@ -396,6 +426,11 @@ class view_page {
             && optional_param('allocatereviews', 0, PARAM_BOOL) && confirm_sesskey()
         ) {
             $allocated = (new peer_review_service())->allocate($this->instance);
+            if ($allocated > 0) {
+                \mod_vimipad\event\peer_reviews_allocated::create([
+                    'context' => $this->context, 'objectid' => (int) $this->instance->id, 'other' => ['count' => $allocated],
+                ])->trigger();
+            }
             redirect(
                 new moodle_url('/mod/vimipad/view.php', ['id' => $this->cm->id, 'tab' => 'grade']),
                 get_string('peerreviewallocated', 'mod_vimipad', $allocated)
@@ -553,189 +588,31 @@ class view_page {
             $this->gradeworkspace
         );
 
-        // Let the grader replay how the submitted map developed, up to the
-        // revision the snapshot was taken at.
-        if ((int) $this->gradesnapshot->revision > 0) {
-            echo html_writer::start_div('vimipad-revision-buttons mt-3');
-            echo html_writer::tag('button', get_string('revision:playtitle', 'mod_vimipad'), [
-                'type' => 'button',
-                'class' => 'btn btn-sm btn-outline-secondary vimipad-playstate',
-                'data-vimipad-play-revision' => (int) $this->gradesnapshot->revision,
-                'data-workspaceid' => (int) $this->gradeworkspace->id,
-            ]);
-            echo html_writer::end_div();
-            echo html_writer::div('', '', [
-                'id' => 'vimipad-revision-viewer',
-                'class' => 'vimipad-revision-viewer-host mt-3',
-            ]);
-            $PAGE->requires->js_call_amd('mod_vimipad/revision', 'init', [$this->cm->id]);
-        }
+        echo html_writer::div(states_panel::play_button(
+            (int) $this->gradeworkspace->id,
+            'start',
+            's' . (int) $this->gradesnapshot->id,
+            get_string('revision:playtitle', 'mod_vimipad')
+        ), 'vimipad-revision-buttons mt-3');
+        echo html_writer::div('', 'vimipad-revision-viewer-host mt-3', ['id' => 'vimipad-revision-viewer']);
+        $PAGE->requires->js_call_amd('mod_vimipad/revision', 'init', [$this->cm->id]);
+
+        // The figures about the people come only when somebody asks for them.
+        echo html_writer::tag('h4', get_string('contributions:heading', 'mod_vimipad'), ['class' => 'mt-4']);
+        echo html_writer::tag('button', get_string('contributions:show', 'mod_vimipad'), [
+            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary mb-2',
+            'data-vimipad-contributions' => (int) $this->gradesnapshot->id, 'data-cmid' => $this->cm->id,
+        ]);
+        echo html_writer::div('', '', ['id' => 'vimipad-contributions', 'aria-live' => 'polite']);
+        $PAGE->requires->js_call_amd('mod_vimipad/contributions', 'init');
     }
 
     /**
      * The list of submissions.
      */
     private function render_submissions(): void {
-        global $DB, $OUTPUT, $USER;
-
-        echo $OUTPUT->heading(get_string('submissions', 'mod_vimipad'), 3);
-        echo html_writer::div(html_writer::link(
-            new moodle_url('/mod/vimipad/report.php', ['cmid' => $this->cm->id]),
-            get_string('report:link', 'mod_vimipad'),
-            ['class' => 'btn btn-secondary']
-        ), 'mb-3');
-
-        if (!empty($this->instance->peerreviewmode)) {
-            // POST form (not a GET link): allocation is state-changing.
-            $allocateform = html_writer::start_tag('form', [
-                'method' => 'post',
-                'action' => new moodle_url('/mod/vimipad/view.php'),
-                'class' => 'vimipad-allocate-form',
-            ]);
-            $allocateform .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'id', 'value' => $this->cm->id]);
-            $allocateform .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'tab', 'value' => 'grade']);
-            $allocateform .= html_writer::empty_tag(
-                'input',
-                ['type' => 'hidden', 'name' => 'allocatereviews', 'value' => 1]
-            );
-            $allocateform .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
-            $allocateform .= html_writer::tag('button', get_string('peerreviewallocate', 'mod_vimipad'), [
-                'type' => 'submit', 'class' => 'btn btn-outline-secondary',
-            ]);
-            $allocateform .= html_writer::end_tag('form');
-            echo html_writer::div($allocateform, 'mb-3');
-        }
-
-        // The submission overview is paginated: a large cohort would otherwise
-        // load every submission row and decode every frozen snapshot JSON on a
-        // single page request. Ordering includes s.id so pages stay stable when
-        // several submissions share a timestamp.
-        $subsperpage = 50;
-        $subspage = optional_param('subspage', 0, PARAM_INT);
-        [$scope, $params] = access::submission_scope($this->context, (int) $USER->id);
-        $params['vid'] = $this->instance->id;
-        $countsql = "SELECT COUNT(1)
-                       FROM {vimipad_snapshot} s
-                       JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-                      WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $scope";
-        $substotal = (int) $DB->count_records_sql($countsql, $params);
-        if ($subspage < 0 || $subspage * $subsperpage >= max(1, $substotal)) {
-            $subspage = 0;
-        }
-        $sql = "SELECT s.id AS snapshotid, s.status, s.timecreated, ws.id AS workspaceid, ws.userid, ws.groupid
-                  FROM {vimipad_snapshot} s
-                  JOIN {vimipad_workspace} ws ON ws.id = s.workspaceid
-                 WHERE ws.vimipadid = :vid AND s.id = ws.submittedsnapshotid AND $scope
-              ORDER BY s.timecreated DESC, s.id DESC";
-        $submissions = $DB->get_records_sql(
-            $sql,
-            $params,
-            $subspage * $subsperpage,
-            $subsperpage
-        );
-
-        if (empty($submissions)) {
-            echo html_writer::tag('p', get_string('nosubmissions', 'mod_vimipad'), ['class' => 'text-muted']);
-            return;
-        }
-
-        $sizes = $this->submission_sizes(array_map(static fn(stdClass $sub): int => (int) $sub->snapshotid, $submissions));
-        $table = new html_table();
-        $table->head = [
-            get_string('participant', 'mod_vimipad'),
-            get_string('gradetab:size', 'mod_vimipad'),
-            get_string('status', 'mod_vimipad'),
-            get_string('actions', 'mod_vimipad'),
-        ];
-        $userids = [];
-        foreach ($submissions as $sub) {
-            if (!empty($sub->userid)) {
-                $userids[(int) $sub->userid] = true;
-            }
-        }
-        $users = empty($userids) ? [] : $DB->get_records_list('user', 'id', array_keys($userids));
-        // Pre-load group names once, instead of a groups_get_group_name()
-        // (an uncached DB read) per submission row.
-        $groupids = [];
-        foreach ($submissions as $sub) {
-            if (empty($sub->userid) && !empty($sub->groupid)) {
-                $groupids[(int) $sub->groupid] = true;
-            }
-        }
-        $groupnames = empty($groupids)
-            ? []
-            : $DB->get_records_list('groups', 'id', array_keys($groupids), '', 'id, name');
-        $orphans = array_filter($submissions, static fn(stdClass $sub): bool =>
-            empty($sub->userid) && !empty($sub->groupid) && !isset($groupnames[$sub->groupid]));
-        $formermembers = $this->former_members(array_map(static fn(stdClass $sub): int => (int) $sub->snapshotid, $orphans));
-        foreach ($submissions as $sub) {
-            if (!empty($sub->userid)) {
-                $who = isset($users[$sub->userid]) ? fullname($users[$sub->userid]) : '';
-            } else if (!empty($sub->groupid)) {
-                $who = isset($groupnames[$sub->groupid])
-                    ? $groupnames[$sub->groupid]->name
-                    : trim(get_string('groupdeleted', 'mod_vimipad') . ': ' . $formermembers[(int) $sub->snapshotid], ': ');
-            } else {
-                $who = get_string('mode_course', 'mod_vimipad');
-            }
-            $gradeurl = grading_panel::detail_url($this->cm, (int) $sub->snapshotid);
-            $table->data[] = [
-                s($who),
-                $sizes[(int) $sub->snapshotid],
-                get_string('snapshotstatus_' . (int) $sub->status, 'mod_vimipad'),
-                html_writer::link(
-                    $gradeurl,
-                    get_string('viewandgrade', 'mod_vimipad'),
-                    ['class' => 'btn btn-sm btn-primary']
-                ),
-            ];
-        }
-        echo html_writer::table($table);
-        if ($substotal > $subsperpage) {
-            $pagingurl = new moodle_url('/mod/vimipad/view.php', $this->baseparams + ['tab' => 'grade']);
-            echo $OUTPUT->paging_bar($substotal, $subspage, $subsperpage, $pagingurl, 'subspage');
-        }
-    }
-
-    /**
-     * Who the submissions of groups that are gone were handed in for.
-     *
-     * @param int[] $snapshotids The submissions.
-     * @return string[] The names by submission, separated by commas.
-     */
-    private function former_members(array $snapshotids): array {
-        global $DB;
-
-        $cohorts = [];
-        foreach ($DB->get_records_list('vimipad_snapshot', 'id', $snapshotids, '', 'id, cohortjson') as $row) {
-            $cohorts[(int) $row->id] = submission_cohort::members($row->cohortjson) ?? [];
-        }
-        $users = $DB->get_records_list('user', 'id', array_unique(array_merge(...array_values($cohorts))));
-        return array_map(
-            static fn(array $ids): string => implode(', ', array_map('fullname', array_intersect_key($users, array_flip($ids)))),
-            $cohorts
-        );
-    }
-
-    /**
-     * How many concepts and relations submissions have.
-     *
-     * They are counted in what was handed in, not in the map as it is now: that can change
-     * after a submission was opened again.
-     *
-     * @param int[] $snapshotids The submissions.
-     * @return string[] The sizes by submission.
-     */
-    private function submission_sizes(array $snapshotids): array {
-        global $DB;
-
-        $sizes = [];
-        foreach ($DB->get_records_list('vimipad_snapshot', 'id', $snapshotids, '', 'id, snapshotjson') as $row) {
-            $map = json_decode((string) $row->snapshotjson, true);
-            $count = static fn(string $part): int => is_array($map[$part] ?? null) ? count($map[$part]) : 0;
-            $sizes[(int) $row->id] = $count('nodes') . ' / ' . $count('relations');
-        }
-        return $sizes;
+        $url = new moodle_url('/mod/vimipad/view.php', $this->baseparams + ['tab' => 'grade']);
+        (new submission_list($this->cm, $this->context, $this->instance, $url))->render();
     }
 
     /**
@@ -777,296 +654,15 @@ class view_page {
         }
 
         if ($this->may_hand_in()) {
-            $this->render_handing_in($ws);
+            (new submission_panel($this->instance, $this->context, $this->journal_url(), $this->isgroup))->render($ws);
         }
-        $this->render_journal($ws);
-    }
-
-    /**
-     * The part of the journal tab for handing in.
-     *
-     * @param stdClass $ws The map.
-     */
-    private function render_handing_in(stdClass $ws): void {
-        global $OUTPUT;
-
-        echo $OUTPUT->heading(get_string('submission', 'mod_vimipad'), 4);
-        if ((int) $ws->locked === 1) {
-            echo html_writer::div(get_string('editor:submitted', 'mod_vimipad'), 'alert alert-success');
-        } else if ($this->isgroup && (int) $this->instance->requireallteamsubmit === 1 && !empty($ws->groupid)) {
-            $this->render_consensus($ws);
-        } else {
-            echo $this->journal_form('dosubmit', '1', get_string('editor:submit', 'mod_vimipad'), 'btn btn-primary', 'mb-4');
-        }
-    }
-
-    /**
-     * A form of the journal tab with one button.
-     *
-     * @param string $name The field that says what to do.
-     * @param string $value Its value.
-     * @param string $label The text on the button.
-     * @param string $class The classes of the button.
-     * @param string $formclass The classes of the form.
-     * @param bool $agree Whether there is a box to tick first.
-     * @param string $statetoken What the person sees, if the step is bound to it.
-     * @return string HTML.
-     */
-    private function journal_form(
-        string $name,
-        string $value,
-        string $label,
-        string $class,
-        string $formclass = 'd-inline',
-        bool $agree = false,
-        string $statetoken = ''
-    ): string {
-        $fields = html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
-            . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => $name, 'value' => $value]);
-        if ($statetoken !== '') {
-            $fields .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'statetoken', 'value' => $statetoken]);
-        }
-        if ($agree) {
-            $fields .= html_writer::tag('label', html_writer::empty_tag('input', [
-                'type' => 'checkbox', 'name' => 'agree', 'value' => 1, 'required' => 'required',
-            ]) . ' ' . get_string('consensus:agree', 'mod_vimipad'), ['class' => 'd-block mb-2']);
-        }
-        $fields .= html_writer::empty_tag('input', ['type' => 'submit', 'value' => $label, 'class' => $class]);
-        return html_writer::tag('form', $fields, [
-            'method' => 'post', 'action' => $this->journal_url()->out(false), 'class' => $formclass,
-        ]);
-    }
-
-    /**
-     * The map that a group is about to agree to, drawn and in words.
-     *
-     * @param array $map The map that belongs to the state token in the forms below it.
-     */
-    private function render_shown_map(array $map): void {
-        global $PAGE;
-
-        echo html_writer::tag('h5', get_string('consensus:shownmap', 'mod_vimipad'));
-        echo html_writer::tag('p', get_string('consensus:shownhint', 'mod_vimipad'), ['class' => 'text-muted']);
-        echo html_writer::div('', 'vimipad-shown-map mb-2', [
-            'data-vimipad-shownmap' => json_encode($map, JSON_THROW_ON_ERROR),
-            'data-formconfig' => json_encode(profiles::form_config($map['profile']), JSON_THROW_ON_ERROR),
-        ]);
-        echo html_writer::tag(
-            'details',
-            html_writer::tag('summary', get_string('consensus:showninwords', 'mod_vimipad')) . map_outline::render($map),
-            ['class' => 'vimipad-shown-outline mb-3']
-        );
-        $PAGE->requires->js_call_amd('mod_vimipad/revision', 'show');
-    }
-
-    /**
-     * Handing in together: the way there and who has agreed.
-     *
-     * @param stdClass $ws The map of the group.
-     */
-    private function render_consensus(stdClass $ws): void {
-        global $DB, $OUTPUT, $USER;
-
-        $status = (new consensus_service())->get_status($this->instance, $ws, $this->context);
-        $this->render_shown_map($status['map']);
-        if ((int) $status['state'] === consensus_service::STATE_OPEN) {
-            echo html_writer::tag('p', get_string('consensus:openhint', 'mod_vimipad'), ['class' => 'text-muted']);
-            echo $this->journal_form(
-                name: 'consensus',
-                value: 'start',
-                label: get_string('consensus:start', 'mod_vimipad'),
-                class: 'btn btn-primary',
-                statetoken: $status['statetoken']
-            );
-            return;
-        }
-        echo html_writer::tag('p', get_string('consensus:changehint', 'mod_vimipad'), ['class' => 'text-muted']);
-
-        // Voting: member overview with confirmation status.
-        $memberids = array_map(static fn($member) => (int) $member['userid'], $status['members']);
-        $memberusers = empty($memberids) ? [] : $DB->get_records_list('user', 'id', $memberids);
-        $confirmedcount = 0;
-        $iconfirmed = false;
-        echo html_writer::start_tag('ul', ['class' => 'vimipad-consensus-members list-unstyled mb-3']);
-        foreach ($status['members'] as $member) {
-            $memberuser = $memberusers[$member['userid']] ?? null;
-            if ($member['confirmed']) {
-                $confirmedcount++;
-                if ((int) $member['userid'] === (int) $USER->id) {
-                    $iconfirmed = true;
-                }
-            }
-            echo html_writer::start_tag('li', ['class' => 'vimipad-consensus-member']);
-            if ($memberuser) {
-                echo $OUTPUT->user_picture($memberuser, ['size' => 28, 'link' => true, 'includefullname' => true]);
-                echo ' ' . html_writer::link(
-                    new moodle_url('/message/index.php', ['id' => $memberuser->id]),
-                    get_string('journal:message', 'mod_vimipad'),
-                    ['class' => 'small']
-                );
-            }
-            $badgetext = $member['confirmed']
-                ? get_string('consensus:confirmed', 'mod_vimipad')
-                : get_string('consensus:pending', 'mod_vimipad');
-            $badgeclass = $member['confirmed'] ? 'badge bg-success text-white' : 'badge bg-secondary text-dark';
-            echo ' ' . html_writer::tag('span', $badgetext, ['class' => $badgeclass]);
-            echo html_writer::end_tag('li');
-        }
-        echo html_writer::end_tag('ul');
-
-        if ($iconfirmed) {
-            echo html_writer::div(get_string('consensus:youconfirmed', 'mod_vimipad'), 'alert alert-info');
-        } else {
-            $islast = (count($status['members']) - $confirmedcount) === 1;
-            $label = $islast
-                ? get_string('consensus:submitfinal', 'mod_vimipad')
-                : get_string('consensus:confirm', 'mod_vimipad');
-            echo $this->journal_form(
-                'consensus',
-                'confirm',
-                $label,
-                'btn btn-primary',
-                'd-inline',
-                true,
-                $status['statetoken']
-            );
-        }
-        echo ' ' . $this->journal_form(
-            name: 'consensus',
-            value: 'cancel',
-            label: get_string('consensus:cancel', 'mod_vimipad'),
-            class: 'btn btn-outline-danger',
-            statetoken: $status['statetoken']
-        );
-    }
-
-    /**
-     * What was written along the way, the newest first.
-     *
-     * @param stdClass|null $ws The map, or null if nobody has begun.
-     */
-    private function render_journal(?stdClass $ws): void {
-        global $DB, $OUTPUT, $PAGE, $USER;
-
-        echo $OUTPUT->heading(get_string('tab:journal', 'mod_vimipad'), 4);
-        // Being allowed to look at a group's map, or to help with it, does not open
-        // what its members wrote about their work. That is for graders.
-        if ($this->isforeigngroup && !$this->cangrade) {
-            echo html_writer::tag('p', get_string('journal:foreigngroup', 'mod_vimipad'), ['class' => 'text-muted']);
-            return;
-        }
-        $journalservice = new journal_service();
-        $foreignjournal = $this->readonly || $this->isforeigngroup;
-        // Journal history is paginated: it grows without bound over a course, so
-        // a long-running workspace must not load every entry into one page.
-        $journalperpage = 50;
-        $journalpage = optional_param('journalpage', 0, PARAM_INT);
-        $journaltotal = 0;
-        if ($ws !== null) {
-            $journaltotal = $foreignjournal
-                ? $journalservice->count_teacher_visible((int) $ws->id)
-                : $journalservice->count_entries_for_user((int) $ws->id, (int) $USER->id);
-        }
-        if ($journalpage < 0 || $journalpage * $journalperpage >= max(1, $journaltotal)) {
-            $journalpage = 0;
-        }
-        $journalfrom = $journalpage * $journalperpage;
-        $entries = ($ws === null) ? [] : ($foreignjournal
-            ? $journalservice->get_teacher_visible((int) $ws->id, $journalfrom, $journalperpage)
-            : $journalservice->get_entries_for_user(
-                (int) $ws->id,
-                (int) $USER->id,
-                $journalfrom,
-                $journalperpage
-            ));
-
-        if (empty($entries)) {
-            echo html_writer::tag('p', get_string('journal:none', 'mod_vimipad'), ['class' => 'text-muted']);
-            return;
-        }
-
-        $authorids = [];
-        foreach ($entries as $entry) {
-            $authorids[(int) $entry->userid] = true;
-        }
-        $authors = $DB->get_records_list('user', 'id', array_keys($authorids));
-        $buckets = journal_buckets::bucketise($entries, time());
-        $hasrevisionbuttons = false;
-
-        foreach ($buckets as $bucketkey => $group) {
-            echo html_writer::start_tag('details', ['class' => 'vimipad-journal-bucket', 'open' => 'open']);
-            echo html_writer::tag(
-                'summary',
-                get_string('journal:bucket:' . $bucketkey, 'mod_vimipad') . ' (' . count($group) . ')'
-            );
-            foreach ($group as $entry) {
-                $this->render_journal_entry($entry, $authors[$entry->userid] ?? null, (int) $ws->id);
-                $hasrevisionbuttons = $hasrevisionbuttons || !empty($entry->revisionref);
-            }
-            echo html_writer::end_tag('details');
-        }
-
-        if ($journaltotal > $journalperpage) {
-            $journalpagingurl = new moodle_url('/mod/vimipad/view.php', $this->baseparams + ['tab' => 'journal']);
-            echo $OUTPUT->paging_bar(
-                $journaltotal,
-                $journalpage,
-                $journalperpage,
-                $journalpagingurl,
-                'journalpage'
-            );
-        }
-
-        if ($hasrevisionbuttons) {
-            echo html_writer::div('', '', ['id' => 'vimipad-revision-viewer', 'class' => 'vimipad-revision-viewer-host mt-3']);
-            $PAGE->requires->js_call_amd('mod_vimipad/revision', 'init', [$this->cm->id]);
-        }
-    }
-
-    /**
-     * One entry of a journal.
-     *
-     * @param stdClass $entry The entry.
-     * @param stdClass|null $author Who wrote it, if the account is still there.
-     * @param int $workspaceid The map it belongs to.
-     */
-    private function render_journal_entry(stdClass $entry, ?stdClass $author, int $workspaceid): void {
-        global $OUTPUT;
-
-        echo html_writer::start_tag('div', ['class' => 'vimipad-journal-entry']);
-        if ($author) {
-            echo $OUTPUT->user_picture($author, ['size' => 35, 'link' => true, 'includefullname' => true]);
-            echo ' ' . html_writer::link(
-                new moodle_url('/message/index.php', ['id' => $author->id]),
-                get_string('journal:message', 'mod_vimipad'),
-                ['class' => 'small']
-            );
-        }
-        echo html_writer::tag('span', ' · ' . userdate($entry->timecreated), ['class' => 'text-muted small']);
-        if (!empty($entry->revisionref)) {
-            echo html_writer::tag(
-                'span',
-                ' · ' . get_string('journal:atrevision', 'mod_vimipad', (int) $entry->revisionref),
-                ['class' => 'text-muted small']
-            );
-        }
-        echo html_writer::div(format_text($entry->entrytext, FORMAT_PLAIN), 'vimipad-journal-text');
-        if (!empty($entry->revisionref)) {
-            echo html_writer::start_div('vimipad-revision-buttons');
-            echo html_writer::tag('button', get_string('journal:showstate', 'mod_vimipad'), [
-                'type' => 'button',
-                'class' => 'btn btn-sm btn-outline-secondary vimipad-showstate',
-                'data-vimipad-revision' => (int) $entry->revisionref,
-                'data-workspaceid' => $workspaceid,
-            ]);
-            echo html_writer::tag('button', get_string('revision:playtitle', 'mod_vimipad'), [
-                'type' => 'button',
-                'class' => 'btn btn-sm btn-outline-secondary vimipad-playstate',
-                'data-vimipad-play-revision' => (int) $entry->revisionref,
-                'data-workspaceid' => $workspaceid,
-            ]);
-            echo html_writer::end_div();
-        }
-        echo html_writer::end_tag('div');
+        // What a map looked like is for those who may look at the map.
+        (new states_panel($this->instance, $this->context, $this->journal_url()))->render($ws, $this->may_keep_states());
+        (new journal_panel(
+            $this->journal_url(),
+            $this->readonly,
+            $this->isforeigngroup,
+            $this->cangrade
+        ))->render($ws);
     }
 }

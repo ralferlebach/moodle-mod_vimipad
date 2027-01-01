@@ -16,6 +16,7 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\local\service\layout_history;
 use mod_vimipad\local\service\layout_service;
 
 /**
@@ -198,7 +199,6 @@ final class layout_service_test extends \advanced_testcase {
      * @return void
      */
     public function test_merge_into_anything(): void {
-        $merge = new \ReflectionMethod(layout_service::class, 'merge_layout');
         $patch = '{"v":1,"pos":{"a":{"x":5,"y":5}},"size":{"a":{"w":9,"h":9}}}';
         foreach (
             [
@@ -211,7 +211,8 @@ final class layout_service_test extends \advanced_testcase {
                 ['{"v":1,"pos":{"b":{"x":2,"y":2}}}', '{}', '{"v":1,"pos":{"b":{"x":2,"y":2}}}'],
             ] as [$stored, $change, $expected]
         ) {
-            $this->assertEquals(json_decode($expected, true), json_decode($merge->invoke(null, $stored, $change), true));
+            $merged = layout_history::encode(layout_history::apply(layout_history::decode($stored), $change));
+            $this->assertEquals(layout_history::decode($expected), layout_history::decode($merged));
         }
     }
 

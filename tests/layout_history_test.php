@@ -16,6 +16,7 @@
 
 namespace mod_vimipad;
 
+use mod_vimipad\local\service\layout_history;
 use mod_vimipad\local\service\layout_service;
 
 defined('MOODLE_INTERNAL') || die();
@@ -30,6 +31,7 @@ require_once(__DIR__ . '/fixtures/workspace_fixture.php');
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \mod_vimipad\local\service\layout_service
+ * @covers     \mod_vimipad\local\service\layout_history
  */
 final class layout_history_test extends \advanced_testcase {
     use \mod_vimipad\workspace_fixture;
@@ -173,5 +175,44 @@ final class layout_history_test extends \advanced_testcase {
 
         $this->assertCount(1, $service->layout_history($this->workspaceid, 'conceptmap'));
         $this->assertCount(1, $service->layout_history($this->workspaceid, 'mindmap'));
+    }
+
+    /**
+     * No layout is lost, however many there are, and each can be read again. Most of them take
+     * up the room of their change only.
+     *
+     * @return void
+     */
+    public function test_history_is_complete_beyond_400(): void {
+        global $DB;
+        $service = new layout_service();
+        $layouts = [];
+        for ($i = 1; $i <= 420; $i++) {
+            $this->set_revision(intdiv($i, 100) + 1);
+            $pos = ['a' => ['x' => $i, 'y' => 0]] + array_fill_keys(range(1000, 1030), ['x' => 5, 'y' => 5]);
+            if ($i > 200) {
+                unset($pos[1000]);
+            }
+            $layouts[] = json_encode(['v' => 1, 'pos' => $pos, 'size' => $i % 7 ? [] : ['a' => ['w' => 100, 'h' => 50]]]);
+            $service->save($this->workspaceid, 'conceptmap', end($layouts), '', $this->userid);
+        }
+        $rows = array_values($DB->get_records('vimipad_layouthist', ['workspaceid' => $this->workspaceid], 'id ASC'));
+        $this->assertCount(420, $rows);
+        $whole = array_filter($rows, static fn($row) => !$row->isdelta);
+        $this->assertCount(9, $whole);
+        $all = [];
+        foreach (layout_history::all($this->workspaceid, 'conceptmap') as $revision => $json) {
+            $all[] = [$revision, layout_history::decode($json)];
+        }
+        foreach ($layouts as $i => $expected) {
+            $this->assertEquals([(int) $rows[$i]->revision, layout_history::decode($expected)], $all[$i]);
+        }
+        foreach ([0, 49, 50, 51, 199, 200, 419] as $i) {
+            $this->assertEquals(
+                layout_history::decode($layouts[$i]),
+                layout_history::decode(layout_history::at($this->workspaceid, 'conceptmap', (int) $rows[$i]->id))
+            );
+        }
+        $this->assertSame('', layout_history::at($this->workspaceid, 'conceptmap', 0));
     }
 }

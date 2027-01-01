@@ -16,6 +16,8 @@
 
 namespace mod_vimipad\local\service;
 
+use mod_vimipad\local\clock;
+
 /**
  * Manages short-lived per-element editing leases (collaborative locking + presence).
  *
@@ -61,7 +63,7 @@ class lock_service {
         if (!in_array($targettype, self::TARGET_TYPES, true)) {
             throw new \invalid_parameter_exception('Unknown element type: ' . $targettype);
         }
-        $now = time();
+        $now = clock::now();
         $expires = $now + max(1, $ttl);
 
         $existing = $DB->get_record('vimipad_lock', [
@@ -168,7 +170,7 @@ class lock_service {
     public function renew(int $workspaceid, string $targettype, string $stableid, int $userid, int $ttl): \stdClass {
         global $DB;
 
-        $now = time();
+        $now = clock::now();
         $existing = $DB->get_record('vimipad_lock', [
             'workspaceid' => $workspaceid,
             'targettype' => $targettype,
@@ -241,7 +243,7 @@ class lock_service {
         return $DB->get_records_select(
             'vimipad_lock',
             'workspaceid = :wid AND timeexpires > :now',
-            ['wid' => $workspaceid, 'now' => time()],
+            ['wid' => $workspaceid, 'now' => clock::now()],
             'timeacquired ASC'
         );
     }
@@ -258,7 +260,7 @@ class lock_service {
         $DB->delete_records_select(
             'vimipad_lock',
             'workspaceid = :wid AND timeexpires <= :now',
-            ['wid' => $workspaceid, 'now' => time()]
+            ['wid' => $workspaceid, 'now' => clock::now()]
         );
     }
 
@@ -273,7 +275,7 @@ class lock_service {
     public function purge_all_expired(): void {
         global $DB;
 
-        $DB->delete_records_select('vimipad_lock', 'timeexpires <= :now', ['now' => time()]);
+        $DB->delete_records_select('vimipad_lock', 'timeexpires <= :now', ['now' => clock::now()]);
     }
 
     /**

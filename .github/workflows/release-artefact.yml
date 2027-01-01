@@ -54,7 +54,7 @@ jobs:
 
     steps:
       - name: Check out the repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: plugin
@@ -103,7 +103,7 @@ jobs:
 
       - name: Set up Node.js
         # v4.4.0. No cache is used or written here.
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # zizmor: ignore[cache-poisoning]
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # zizmor: ignore[cache-poisoning]
         with:
           node-version: 22
 
@@ -264,7 +264,7 @@ jobs:
 
       - name: Keep the artefact for the install check
         id: intern
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: intern-pruefpaket
           path: |
@@ -317,7 +317,7 @@ jobs:
           coverage: none
 
       - name: Check out Moodle
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           repository: moodle/moodle
@@ -325,7 +325,7 @@ jobs:
           path: moodle
 
       - name: Download the release ZIP
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: intern-pruefpaket
           path: artefact
@@ -389,9 +389,12 @@ jobs:
     permissions:
       contents: write
       actions: write
+      # To sign what is published: a certificate for this run, and a place for the statement.
+      id-token: write
+      attestations: write
     steps:
       - name: Download the release ZIP
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: intern-pruefpaket
 
@@ -428,13 +431,31 @@ jobs:
             echo "Internes Pruefpaket entfernt."
           fi
 
+      # Sigstore signs a statement with the checksum, the commit and this workflow. README.md
+      # says how to check it. A trial without a tag is not signed.
+      - name: Sign where the package comes from
+        id: attest
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ needs.artefact.outputs.name }}
+          create-storage-record: false
+
+      - name: Name the signature after the package
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          NAME: ${{ needs.artefact.outputs.name }}
+        run: cp "$BUNDLE" "$NAME.sigstore.json"
+
       - name: Publish the release
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             ${{ needs.artefact.outputs.name }}
             ${{ needs.artefact.outputs.name }}.sha256
+            ${{ needs.artefact.outputs.name }}.sigstore.json
           prerelease: ${{ contains(needs.artefact.outputs.release, 'RC') || contains(needs.artefact.outputs.release, 'beta') || contains(needs.artefact.outputs.release, 'alpha') || contains(needs.artefact.outputs.release, 'dev') }}
           body: |
             **mod_vimipad ${{ needs.artefact.outputs.release }}** - build `${{ needs.artefact.outputs.version }}`
@@ -446,6 +467,7 @@ jobs:
             | PHP | getestet mit 8.2 und 8.3 (ab Moodle 5.2: 8.3) |
             | Reifegrad | `${{ needs.artefact.outputs.maturity }}` (200 = MATURITY_STABLE) |
             | Pruefsumme | SHA-256, als eigene Datei beigelegt |
+            | Herkunft | signiert, siehe README, Abschnitt "Verifying a download" |
 
             Dieses Archiv wurde aus dem getaggten Commit erzeugt und in eine
             frische Moodle-Installation entpackt und installiert, bevor es hier

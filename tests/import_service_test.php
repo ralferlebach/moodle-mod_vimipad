@@ -280,43 +280,141 @@ final class import_service_test extends \advanced_testcase {
     }
 
     /**
-     * Whatever is no element, or belongs to nothing, is left out. The rest arrives
-     * complete.
+     * A small map with every kind of element, as a document.
+     *
+     * @return array
      */
-    public function test_stray_entries_are_left_out(): void {
+    private static function complete(): array {
+        return [
+            'nodes' => [['stableid' => 'a', 'label' => 'A'], ['stableid' => 'b', 'label' => 'B', 'type' => 'concept']],
+            'relations' => [['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to',
+                'direction' => '1', 'metadatajson' => '{}']],
+            'containers' => [['stableid' => 'c', 'label' => 'Box'], ['stableid' => 'd', 'label' => 'Inner']],
+            'memberships' => [
+                ['containerstableid' => 'c', 'itemtype' => 'relation', 'itemstableid' => 'r', 'role' => 'main', 'sortorder' => 4],
+                ['containerstableid' => 'c', 'itemtype' => 'container', 'itemstableid' => 'd'],
+            ],
+        ];
+    }
+
+    /**
+     * What is wrong with a damaged document.
+     *
+     * @return array[]
+     */
+    public static function damage_provider(): array {
+        return [
+            'no list' => [['nodes' => 'stray']],
+            'no element' => [['nodes' => ['stray']]],
+            'no relation' => [['relations' => [5]]],
+            'no container' => [['containers' => [null]]],
+            'no membership' => [['memberships' => ['x']]],
+            'the same id twice' => [['nodes' => [['stableid' => 'a'], ['stableid' => 'a'], ['stableid' => 'b']]]],
+            'a relation with the id of a node' => [['relations' => [
+                ['stableid' => 'a', 'sourceid' => 'a', 'targetid' => 'b'],
+            ], 'memberships' => []]],
+            'the same container twice' => [['containers' => [['stableid' => 'c'], ['stableid' => 'c'], ['stableid' => 'd']]]],
+            'an empty id' => [['containers' => [['stableid' => ''], ['stableid' => 'c'], ['stableid' => 'd']]]],
+            'a relation to nothing' => [['relations' => [['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'ghost']]]],
+            'a relation from nowhere' => [['relations' => [['stableid' => 'r', 'targetid' => 'a']]]],
+            'a relation to a container' => [['relations' => [['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'c']]]],
+            'a member of nothing' => [['memberships' => [
+                ['containerstableid' => 'ghost', 'itemtype' => 'node', 'itemstableid' => 'a'],
+            ]]],
+            'a member that is not there' => [['memberships' => [
+                ['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'ghost'],
+            ]]],
+            'a member of another kind' => [['memberships' => [
+                ['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'r'],
+            ]]],
+            'a member of no kind' => [['memberships' => [
+                ['containerstableid' => 'c', 'itemtype' => 'user', 'itemstableid' => 'a'],
+            ]]],
+            'a label that is no text' => [['nodes' => [['stableid' => 'a', 'label' => ['x']], ['stableid' => 'b']]]],
+            'a label that is a number' => [['nodes' => [['stableid' => 'a', 'label' => 5], ['stableid' => 'b']]]],
+            'a direction that is no number' => [['relations' => [
+                ['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'direction' => '1.5'],
+            ]]],
+            'a type that is no type' => [['containers' => [['stableid' => 'c', 'type' => 'a b'], ['stableid' => 'd']]]],
+        ];
+    }
+
+    /**
+     * A damaged document is refused as a whole, and the map from before is still there.
+     *
+     * @dataProvider damage_provider
+     * @param array $damage The parts of the document that are damaged.
+     */
+    public function test_damaged_documents_change_nothing(array $damage): void {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
         $course = $this->getDataGenerator()->create_course();
         $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
         $workspace = $this->make_workspace((int) $instance->id, 2);
-        $counts = (new import_service())->import_json(json_encode([
-            'generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
-                'nodes' => ['stray', ['stableid' => 'a', 'label' => 'A'], ['stableid' => 'b', 'label' => 'B', 'type' => 'concept']],
-                'relations' => [
-                    5,
-                    ['sourceid' => 'a', 'targetid' => 'ghost'],
-                    ['stableid' => 'r', 'sourceid' => 'a', 'targetid' => 'b', 'label' => 'to',
-                        'direction' => '1', 'metadatajson' => '{}'],
-                ],
-                'containers' => [null, ['stableid' => 'c', 'label' => 'Box'], ['stableid' => 'd', 'label' => 'Inner']],
-                'memberships' => [
-                    'x',
-                    ['containerstableid' => 'ghost', 'itemtype' => 'node', 'itemstableid' => 'a'],
-                    ['containerstableid' => 'c', 'itemtype' => 'node', 'itemstableid' => 'ghost'],
-                    ['containerstableid' => 'c', 'itemtype' => 'user', 'itemstableid' => 'a'],
-                    ['containerstableid' => 'c', 'itemtype' => 'relation', 'itemstableid' => 'r',
-                        'role' => 'main', 'sortorder' => 4],
-                    ['containerstableid' => 'c', 'itemtype' => 'container', 'itemstableid' => 'd'],
-                ],
-            ],
-        ]), $workspace, 2);
-        $this->assertSame([2, 1, 2, 2], array_values(array_intersect_key(
-            $counts,
-            array_flip(['nodes', 'relations', 'containers', 'memberships'])
-        )));
-        $this->assertSame(2, $DB->count_records('vimipad_node', ['workspaceid' => $workspace->id]));
+        $service = new import_service();
+        $document = fn(array $data): string => json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => $data]);
+        $counts = $service->import_json($document(self::complete()), $workspace, 2);
+        $this->assertSame(['nodes' => 2, 'relations' => 1, 'containers' => 2, 'memberships' => 2], $counts);
         $member = $DB->get_record('vimipad_membership', ['itemtype' => 'relation']);
         $this->assertSame(['main', '4'], [$member->role, (string) $member->sortorder]);
+
+        $tables = ['workspace', 'node', 'relation', 'container', 'membership', 'operation', 'layout'];
+        $state = fn(): string => json_encode(array_map(fn(string $table): array => $DB->get_records("vimipad_$table"), $tables));
+        $before = $state();
+        foreach (['append', 'replace'] as $mode) {
+            $events = $this->redirectEvents();
+            try {
+                $service->import_json($document($damage + self::complete()), $workspace, 2, $mode);
+                $this->fail("$mode took a damaged document");
+            } catch (\moodle_exception $refused) {
+                $this->assertSame('error:importformat', $refused->errorcode);
+            }
+            $this->assertSame($before, $state(), $mode);
+            $this->assertSame([], $events->get_events());
+            $events->close();
+        }
+        // The same file, repaired, goes in.
+        $service->import_json($document(self::complete()), $workspace, 2, 'replace');
+        $this->assertSame(2, $DB->count_records('vimipad_node', ['workspaceid' => $workspace->id, 'deleted' => 0]));
+    }
+
+    /**
+     * Every text that a map can hold comes back from both formats, line breaks and spaces included.
+     */
+    public function test_texts_survive_both_formats(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $instance = $this->getDataGenerator()->create_module('vimipad', ['course' => $course->id]);
+        $texts = ["a\nb", "a\r\nb", "a\rb", "a\tb", '  a  b ', "\n", 'a<b & c>d', ']]>', '<![CDATA[x]]>', '&amp;', "'\"", '0', '',
+            "\u{1F600}\u{0301}\u{202E}\u{00A0}"];
+        $labels = fn(\stdClass $workspace): array => array_map(
+            fn(\stdClass $node): array => [$node->label, $node->content],
+            array_values($DB->get_records('vimipad_node', ['workspaceid' => $workspace->id, 'deleted' => 0], 'id'))
+        );
+        $expected = array_map(fn(string $text): array => [$text, $text], $texts);
+        $first = $this->make_workspace((int) $instance->id, 2);
+        $service = new import_service();
+        $service->import_json(json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'data' => [
+            'nodes' => array_map(fn(string $text): array => ['label' => $text, 'content' => $text], $texts),
+        ]]), $first, 2);
+        $this->assertSame($expected, $labels($first));
+        $export = new export_service();
+        foreach (['json', 'xml'] as $format) {
+            $second = $this->make_workspace((int) $instance->id, 2);
+            $service->{"import_$format"}($export->{"export_$format"}($instance, $first, 'conceptmap'), $second, 2);
+            $this->assertSame($expected, $labels($second), $format);
+        }
+
+        // An older map can hold what is no text. It can be taken along all the same.
+        $node = $DB->get_records('vimipad_node', ['workspaceid' => $first->id], 'id', '*', 0, 1);
+        $DB->set_field('vimipad_node', 'label', "a\u{FFFE}\u{1}b", ['id' => reset($node)->id]);
+        foreach (['json' => "a\u{1}b", 'xml' => 'ab'] as $format => $label) {
+            $second = $this->make_workspace((int) $instance->id, 2);
+            $service->{"import_$format"}($export->{"export_$format"}($instance, $first, 'conceptmap'), $second, 2);
+            $this->assertSame($label, $labels($second)[0][0], $format);
+        }
     }
 }

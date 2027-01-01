@@ -45,6 +45,12 @@ async function drawnSize(page: Page, label: string, scope = 'body'): Promise<Siz
 /** Drag the lower right corner of a node and wait until the size is stored. */
 async function enlarge(page: Page, label: string, dx: number, dy: number): Promise<Size> {
     const node = canvasNode(page, label);
+    // The bar of a node that is still chosen could lie above this one.
+    const canvas = page.locator('svg.vimipad-canvas');
+    await canvas.focus();
+    await page.keyboard.press('Escape');
+    // Something dragged towards the edge of the window moves the picture, so the whole canvas has to be in sight.
+    await canvas.evaluate(el => el.scrollIntoView({block: 'center'}));
     const saved = page.waitForResponse(r => /save_layout/.test(r.url()) || /save_layout/.test(r.request().postData() ?? ''));
     await node.hover();
     const handle = node.locator('.vimipad-canvas-handle').last();
@@ -89,7 +95,6 @@ test('R1 - revision view and replay show the sizes of their revision', async ({p
         });
         expect(removed.errorcode).toBeUndefined();
     }
-    const start = await revision();
     await openEditor(page, env.baseURL, env.individualPath);
     await node('Rectangle');
     await node('Oval');
@@ -135,19 +140,30 @@ test('R1 - revision view and replay show the sizes of their revision', async ({p
     await expectSize(page, 'Rectangle', viewer, rectangle);
     await expectSize(page, 'Oval', viewer, ellipse);
 
-    await page.locator(`[data-vimipad-play-revision="${last}"]`).first().click();
+    await page.locator(`[data-vimipad-play="r${last}"]`).first().click();
     const scrubber = page.locator(`${viewer} .vimipad-revision-scrubber`);
     await expect(scrubber).toBeVisible({timeout: 30_000});
+    // The player goes by steps, and a resize is one as well. The steps with a node are found by their words.
+    const total = Number(await scrubber.getAttribute('max'));
     const scrub = async(to: number): Promise<void> => {
         await scrubber.fill(String(to));
         await expect(page.locator(`${viewer} .vimipad-revision-counter`)).toContainText(`${to} /`);
     };
-    await scrub(earlier);
+    const stepOf = async(words: string): Promise<number> => {
+        for (let step = total; step > 0; step--) {
+            await scrub(step);
+            if ((await page.locator(`${viewer} .vimipad-revision-who`).textContent())!.includes(words)) {
+                return step;
+            }
+        }
+        throw new Error(`no step with ${words}`);
+    };
+    await scrub(await stepOf('“Third”'));
     await expectSize(page, 'Rectangle', viewer, rectangle);
     await expectSize(page, 'Oval', viewer, ellipse);
-    await scrub(last);
+    await scrub(total);
     await expectSize(page, 'Rectangle', viewer, later);
     // Before it was resized for the first time, the node had its automatic size.
-    await scrub(start + 2);
+    await scrub(await stepOf('Added “Oval”'));
     await expectSize(page, 'Rectangle', viewer, automatic);
 });

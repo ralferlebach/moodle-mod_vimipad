@@ -89,16 +89,13 @@ class create_snapshot extends external_api {
         }
 
         $service = new snapshot_service();
+        $members = empty($workspace->groupid) ? [] : $service->consensus_required_userids($workspace, $context);
         $result = $service->create_submission($instance, $workspace, $context, (int) $USER->id, $params['statetoken']);
         $snapshot = $result['snapshot'];
 
-        if ($snapshot !== null) {
-            \mod_vimipad\event\snapshot_submitted::create([
-                'context' => $context,
-                'objectid' => (int) $snapshot->id,
-                'other' => ['workspaceid' => (int) $workspace->id],
-            ])->trigger();
+        helper::announce_consensus($instance, $workspace, $context, $result['news'], (int) ($snapshot->id ?? 0), $members);
 
+        if ($snapshot !== null) {
             // Re-evaluate activity completion (submit/graded/min-nodes custom rules).
             $completion = new \completion_info($course);
             if ($completion->is_enabled($cm)) {

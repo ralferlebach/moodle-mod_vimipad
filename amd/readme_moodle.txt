@@ -11,19 +11,19 @@ Bundled components
 
 * react
   - npm package:   react
-  - version:       18.3.1
+  - version:       19.3.1
   - upstream:      https://github.com/facebook/react
   - license:       MIT (https://github.com/facebook/react/blob/main/LICENSE)
 
 * react-dom
   - npm package:   react-dom
-  - version:       18.3.1
+  - version:       19.3.1
   - upstream:      https://github.com/facebook/react
   - license:       MIT
 
 * scheduler
   - npm package:   scheduler (a react-dom runtime dependency)
-  - version:       0.23.2
+  - version:       0.28.0
   - upstream:      https://github.com/facebook/react
   - license:       MIT
 

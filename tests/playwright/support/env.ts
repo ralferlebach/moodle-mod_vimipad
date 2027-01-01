@@ -40,6 +40,8 @@ export interface VimipadEnv {
     courseName: string;
     /** The activity graded in the submission story. */
     gradedPath: string;
+    /** The activity with two submissions that their authors review for each other. */
+    peerPath: string;
     /** The group activity the support stories work in. */
     groupPath: string;
     /** The group activity the import stories work in. */
@@ -60,6 +62,12 @@ export interface VimipadEnv {
     fishbonePath: string;
     /** Path to the stock-and-flow fixture, if seeded. */
     stockflowPath: string;
+    /** The folder of the reference maps. */
+    referenceDir: string;
+    /** The activities with the reference maps, by the id of the map. */
+    referencePaths: Record<string, string>;
+    /** Fresh activities, by the story they are for. */
+    storyPaths: Record<string, string>;
 }
 
 /**
@@ -104,7 +112,11 @@ export function readEnv(): VimipadEnv {
         flowPath: process.env.VIMIPAD_FLOW_PATH ?? '',
         fishbonePath: process.env.VIMIPAD_FISHBONE_PATH ?? '',
         stockflowPath: process.env.VIMIPAD_STOCKFLOW_PATH ?? '',
+        referenceDir: need('VIMIPAD_REFERENCE_DIR'),
+        referencePaths: JSON.parse(need('VIMIPAD_REFERENCE_PATHS')) as Record<string, string>,
+        storyPaths: JSON.parse(need('VIMIPAD_STORY_PATHS')) as Record<string, string>,
         gradedPath: need('VIMIPAD_GRADED_PATH'),
+        peerPath: need('VIMIPAD_PEER_PATH'),
         groupPath: need('VIMIPAD_GROUP_PATH'),
         groupImportPath: need('VIMIPAD_GROUPIMPORT_PATH'),
         consentPath: need('VIMIPAD_CONSENT_PATH'),

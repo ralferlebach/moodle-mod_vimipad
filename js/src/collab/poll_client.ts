@@ -30,6 +30,18 @@
 import {AdaptiveConfig, nextInterval} from './adaptive';
 import {Lease, PolledOperation, PollResult, ServiceTransport} from '../types';
 
+/**
+ * The least time between two requests that hints bring about, in milliseconds. The first hint is followed at
+ * once. If many people write at the same moment, one more request fetches all the rest together.
+ */
+export const HINT_GAP = 1000;
+
+/**
+ * The same as a multiple of the time that the last answer took. A server that answers slowly has too much to do
+ * already: nobody keeps it busy for more than a fifth of the time because of hints.
+ */
+export const HINT_STRAIN = 4;
+
 /** Options for constructing a PollClient. */
 export interface PollClientOptions {
     cmid: number;
@@ -74,8 +86,20 @@ export class PollClient {
     /** @type {boolean} Whether the loop is running. */
     private running = false;
 
-    /** @type {number|null} The pending timer handle. */
+    /** @type {number|null} The pending timer handle, null while a request of the loop is under way. */
     private handle: number | null = null;
+
+    /** When the pending timer is due. */
+    private due = 0;
+
+    /** The newest revision that a hint has told of since the last request began, or 0. */
+    private announced = 0;
+
+    /** When the next request because of a hint may begin. */
+    private open = 0;
+
+    /** Whether the server has more than it could send in the last answer. */
+    private backlog = false;
 
     /**
      * @param options The client options.
@@ -144,9 +168,12 @@ export class PollClient {
             const poll = raw as PollResult;
             const rttMs = clock() - started;
 
-            const hasOperations = poll.operations.length > 0;
+            // Should two requests be under way at the same time after all, what the other
+            // one has brought already is not applied again: an older change would undo a later one.
+            const operations = poll.operations.filter(operation => operation.revision > this.revision);
+            const hasOperations = operations.length > 0;
             if (hasOperations && this.opts.onOperations) {
-                this.opts.onOperations(poll.operations);
+                this.opts.onOperations(operations);
             }
             if (this.opts.onPresence) {
                 this.opts.onPresence(poll.leases);
@@ -157,7 +184,8 @@ export class PollClient {
             // with a layout of our own is left out: it would undo on the screen what the
             // person has just moved. The next poll brings the layout as it is then.
             if (!this.opts.layoutMark || (mark !== null && this.opts.layoutMark() === mark)) {
-                if (poll.layoutjson && this.opts.onLayout) {
+                const outdated = typeof poll.layouttime === 'number' && poll.layouttime < this.layoutTime;
+                if (poll.layoutjson && !outdated && this.opts.onLayout) {
                     this.opts.onLayout(poll.layoutjson);
                 }
                 if (typeof poll.layouttime === 'number' && poll.layouttime > this.layoutTime) {
@@ -174,11 +202,12 @@ export class PollClient {
             // last received operation so a later batch is not skipped; otherwise
             // catch up to the workspace's current revision.
             if (hasOperations) {
-                this.revision = poll.operations[poll.operations.length - 1].revision;
-            } else if (poll.revision > this.revision) {
+                this.revision = operations[operations.length - 1].revision;
+            } else if (poll.operations.length === 0 && poll.revision > this.revision) {
                 this.revision = poll.revision;
             }
 
+            this.backlog = poll.hasmore === true;
             if (poll.hasmore) {
                 // A backlog remains beyond this batch; poll again promptly.
                 this.interval = this.opts.adaptive.min;
@@ -215,10 +244,7 @@ export class PollClient {
      */
     public stop(): void {
         this.running = false;
-        if (this.handle !== null) {
-            (this.opts.cancel ?? clearTimeout)(this.handle);
-            this.handle = null;
-        }
+        this.unschedule();
     }
 
     /**
@@ -228,9 +254,39 @@ export class PollClient {
      */
     public wake(): void {
         if (this.handle !== null) {
-            (this.opts.cancel ?? clearTimeout)(this.handle);
+            this.unschedule();
             this.interval = this.opts.adaptive.base;
             this.loop();
+        }
+    }
+
+    /**
+     * There is something new, as the push service says. It is fetched at once, unless we have it already or are
+     * fetching it: there is one request at a time, and because of hints there are fewer the slower the server
+     * is, see HINT_GAP and HINT_STRAIN. The timer begins anew after it.
+     *
+     * @param revision The announced revision. Without it, something may have been missed.
+     * @returns void
+     */
+    public hint(revision = Infinity): void {
+        if (!this.running || revision <= this.revision) {
+            return;
+        }
+        this.announced = Math.max(this.announced, revision);
+        if (this.handle !== null) {
+            this.follow();
+        }
+    }
+
+    /** Fetch what has been announced, as soon as the last such request is long enough ago. */
+    private follow(): void {
+        const now = (this.opts.now ?? Date.now)();
+        const wait = this.open - now;
+        if (wait <= 0) {
+            this.unschedule();
+            this.loop();
+        } else if (this.handle === null || now + wait < this.due) {
+            this.schedule(wait);
         }
     }
 
@@ -243,10 +299,26 @@ export class PollClient {
         this.handle = null;
         if (this.opts.paused?.()) {
             this.interval = this.opts.adaptive.max;
+            this.announced = 0;
             this.next();
             return;
         }
-        void this.pollOnce().then(() => this.next());
+        const clock = this.opts.now ?? Date.now;
+        const began = clock();
+        const hinted = this.announced > this.revision;
+        // The answer contains whatever has been announced until now. Only what comes in the meantime counts again.
+        this.announced = 0;
+        void this.pollOnce().then(() => {
+            if (hinted) {
+                const now = clock();
+                this.open = Math.max(began + HINT_GAP, now + HINT_STRAIN * (now - began));
+                // The next change will be announced as well, so there is no reason for the timer to hurry.
+                if (!this.backlog) {
+                    this.interval = Math.max(this.interval, this.opts.adaptive.base);
+                }
+            }
+            this.next();
+        });
     }
 
     /**
@@ -258,7 +330,30 @@ export class PollClient {
         if (!this.running) {
             return;
         }
-        const schedule = this.opts.schedule ?? ((fn, ms) => window.setTimeout(fn, ms));
-        this.handle = schedule(() => this.loop(), this.interval);
+        if (this.announced > this.revision) {
+            this.follow();
+        } else {
+            this.schedule(this.interval);
+        }
+    }
+
+    /**
+     * Set the one timer.
+     *
+     * @param ms The time until the next step.
+     * @returns void
+     */
+    private schedule(ms: number): void {
+        this.unschedule();
+        this.due = (this.opts.now ?? Date.now)() + ms;
+        this.handle = (this.opts.schedule ?? ((fn, time) => window.setTimeout(fn, time)))(() => this.loop(), ms);
+    }
+
+    /** Take the timer back. */
+    private unschedule(): void {
+        if (this.handle !== null) {
+            (this.opts.cancel ?? clearTimeout)(this.handle);
+            this.handle = null;
+        }
     }
 }

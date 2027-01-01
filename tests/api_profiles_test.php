@@ -93,4 +93,20 @@ final class api_profiles_test extends \advanced_testcase {
         // Null is coerced to the default.
         $this->assertSame($default, profiles::clamp_shape('conceptmap', null));
     }
+
+    /**
+     * A host that shows a map gets the rules of the form it expects and of the one the map has.
+     *
+     * @return void
+     */
+    public function test_form_configs_of_maps(): void {
+        $this->assertSame(['conceptmap'], array_keys(profiles::form_configs('conceptmap')));
+        $configs = profiles::form_configs('conceptmap', '{"profile":"flow"}', '{"profile":"conceptmap"}', '{"profile":"flow"}');
+        $this->assertSame(['conceptmap', 'flow'], array_keys($configs));
+        $this->assertSame(profiles::form_config('flow'), $configs['flow']);
+        // A form that is not installed has no rules. Nobody makes some up.
+        foreach (['', 'broken', '7', '{"profile":7}', '{"profile":"not_a_real_profile"}', '{"nodes":[]}'] as $map) {
+            $this->assertSame(['tree'], array_keys(profiles::form_configs('tree', $map)));
+        }
+    }
 }

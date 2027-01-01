@@ -83,4 +83,15 @@ class form extends \mod_vimipad\local\form\base {
     public function get_relation_types(): array {
         return ['positive', 'negative'];
     }
+
+    /**
+     * Causes and effects run in circles, so there is no direction the whole map could have.
+     *
+     * @return array
+     */
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'network',
+        ];
+    }
 }

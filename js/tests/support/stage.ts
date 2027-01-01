@@ -116,7 +116,21 @@ export class Stage {
         return this.fire(target, new MouseEvent(type, {
             bubbles: true, cancelable: true, clientX: x, clientY: y,
             relatedTarget: (extra.relatedTarget as EventTarget) ?? null,
-        }), {pointerId});
+        }), {...(extra.pointerType !== undefined && {pointerType: extra.pointerType}), pointerId});
+    }
+
+    /** Several pointer events at once, before React draws again. */
+    public async burst(
+        target: Element | string, steps: [type: string, x: number, y: number, pointerId?: number][], extra: Init = {},
+    ): Promise<void> {
+        const el = typeof target === 'string' ? this.one(target) : target;
+        await act(async () => {
+            steps.forEach(([type, x, y, pointerId = 1]) => {
+                const event = new MouseEvent(type, {bubbles: true, cancelable: true, clientX: x, clientY: y});
+                Object.entries({pointerId, ...extra}).forEach(([key, value]) => Object.defineProperty(event, key, {value}));
+                el.dispatchEvent(event);
+            });
+        });
     }
 
     /** A drag from one point to another, step by step. */

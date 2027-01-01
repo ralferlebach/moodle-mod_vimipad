@@ -107,6 +107,22 @@ keine Aktivitätsinstanz, kein DB-Zugriff nötig.
 - Konstanten `MATCH_EXACT`, `MATCH_FUZZY`, `MATCH_TOKEN` wählen die
   Label-Matching-Strategie.
 
+## Das Feld `content` eines Knotens
+
+Jeder Knoten hat neben `label` ein Feld `content` (Text, höchstens 50 000 Zeichen, `contentformat` ist
+immer `FORMAT_HTML`). Der Editor bietet dafür keine Eingabe an. Das Feld ist trotzdem Teil des Vertrags und
+bleibt es bis mindestens zur nächsten Hauptversion:
+
+- **Woher es kommt:** aus Importdateien, aus Webservice-Aufrufen (`node_create`, `node_update`) und aus
+  Sicherungen.
+- **Wer es liest:** der Bewerter `text` (Textähnlichkeit von Erläuterungen), die Suche des Datenbankfelds, die
+  Datenschutzauskunft sowie `map::current_value()`, Snapshot, Export und Sicherung.
+- **Was zugesichert ist:** Es geht bei Bearbeitung, Duplizieren, Rückgängigmachen, Wiederherstellen des Verlaufs,
+  Export und Import nicht verloren und wird nie still gelöscht. Wer es ausgibt, behandelt es als nicht
+  vertrauenswürdiges HTML und reinigt es mit `format_text()`; ViMi Pad selbst gibt es nirgends aus.
+- **Wie es enden dürfte:** nur mit einem Upgrade-Schritt, der vorhandene Inhalte übernimmt, und einer Ankündigung
+  im CHANGELOG eine Version vorher.
+
 ## PHP: `\mod_vimipad\profile\*`
 
 Kontextfreie Profilvalidierung: benötigt *keinen* Moodle-Aktivitätskontext
@@ -116,6 +132,9 @@ und keine gespeicherte vimipad-Instanz.
 
 - `profiles::all(): string[]` - alle bekannten Profil-Keys.
 - `profiles::exists(string $profile): bool`
+- `profiles::form_configs(string $expected, string ...$maps): array` - die Formkonfigurationen zu den Maps, die
+  gleich gezeigt werden, nach Profil. Jede Map wird damit nach ihrer eigenen Form gezeichnet, auch wenn der
+  Host eine andere erwartet hat (seit 1.2.0).
 - `profiles::form_config(string $profile): array` - vollständige Formkonfig
   (`profile`, `name`, `allowedshapes`, `defaultshape`, `line`, `bifurcation`);
   für unbekannte Profile ein sicherer Fallback.

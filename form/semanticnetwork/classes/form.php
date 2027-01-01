@@ -91,4 +91,15 @@ class form extends \mod_vimipad\local\form\base {
     public function get_relation_layout(): array {
         return ['partof' => ['restscale' => 0.6]];
     }
+
+    /**
+     * A net has no beginning and no direction.
+     *
+     * @return array
+     */
+    public function get_tidy_rules(): array {
+        return [
+            'structure' => 'network',
+        ];
+    }
 }

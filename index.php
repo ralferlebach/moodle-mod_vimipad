@@ -36,6 +36,8 @@ $PAGE->set_title(get_string('modulenameplural', 'mod_vimipad'));
 $PAGE->set_heading(format_string($course->fullname));
 $PAGE->set_context($context);
 
+\mod_vimipad\event\course_module_instance_list_viewed::create(['context' => $context])->trigger();
+
 echo $OUTPUT->header();
 echo $OUTPUT->heading(get_string('modulenameplural', 'mod_vimipad'));
 
