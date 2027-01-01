@@ -108,6 +108,7 @@ cd tests/playwright && npm ci && npm run install-browsers
 # The hub is entered in the settings of ViMi Pad: address and key for publishing.
 cd ../load
 export HUB_STOP='systemctl stop mercure' HUB_START='systemctl start mercure'   # or whatever stops and starts yours
+node push.mjs timing /tmp/push && export TIMING=/tmp/timing.log   # optional, see the head of push.mjs
 export PROCESSES='{"moodle":"php-fpm","database":"postgres","hub":"mercure run"}'  # what belongs to which server
 node push.mjs faults /tmp/push               # what happens when something goes wrong, 8 minutes
 node push.mjs run /tmp/push                  # 81 runs, an hour and a half
@@ -174,6 +175,27 @@ a long interval as a safety net could have both, which would be a change of its 
 **The limit of 1500 ms** (95 of 100 requests, 2026-12-31, 20 runs): with up to 16 people writing took 67 to 756 ms and polling 76 to 825 ms. With
 40 people who take turns it was at most 1106 and 1114 ms. With 40 who write at the same moment A stayed within the limit with 1088 to 1276 ms, and
 B went beyond it in every run, with 1664 to 1952 ms for writing and 1712 to 1960 ms for polling.
+
+### Fewer requests with push (2026-12-31, #63)
+
+Where the time went in B with 40 people writing at the same moment, measured with `TIMING`: the server worked as long on each request as in A, and
+announcing a change cost next to nothing. But there were nearly twice as many polls, and hundreds of them ran beside another one
+of the same client. The rest was waiting for a free process of the server.
+
+Since then a client has one request under way, follows hints at a distance of at least a second and four times the last answer, and its timer
+begins anew after each of them. 95 of 100 requests, in milliseconds, three runs each, everything else as above:
+
+| | A writing | A polling | A polling after a conflict | B writing | B polling | B polling after a conflict |
+|---|---|---|---|---|---|---|
+| before | 1088 / 1276 / 1248 | 1072 / 1167 / 1207 | 943 / 1246 / 1218 | 1664 / 1753 / 1952 | 1785 / 1712 / 1960 | 1910 / 1833 / 2071 |
+| after | 937 / 978 / 930 | 899 / 1064 / 926 | 905 / 1093 / 945 | 1106 / 1291 / 1040 | 1099 / 1336 / 1180 | 1093 / 1352 / 1394 |
+
+Nothing was lost, applied twice or shown to another group, and as many changes were offered and confirmed as before (160 in each run). With 4 and 16 people who
+take turns, half of the changes were visible after 0.13 and 0.33 seconds.
+
+**Where it ends:** B keeps the limit on this machine, with little to spare. In another series, while other programs ran beside it, one of three runs went
+beyond it with 1728 ms. So the recommendation stays: push is off by default, and whoever has more than about 40 people writing at the same moment on
+such a server should leave it off.
 
 **A breakdown of the hub:** the editor connects again by itself, see `push_client.ts`. In `faults` two pages in browsers and the clients went through
 several breakdowns. After each of them the next change came by a hint again, with one connection each and nothing missing or applied twice.

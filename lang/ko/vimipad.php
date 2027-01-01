@@ -299,6 +299,7 @@ $string['editor:node'] = '노드';
 $string['editor:nodelabel'] = '개념 레이블';
 $string['editor:norelations'] = '아직 관계가 없습니다. 개념을 추가한 다음 연결하세요.';
 $string['editor:normalview'] = '일반 보기';
+$string['editor:noroom'] = '해당 컨테이너에는 “{$a}”의 복사본을 넣을 공간이 없습니다. 아무것도 변경되지 않았습니다. 컨테이너 크기를 늘리거나, 컨테이너 안의 항목을 일부 이동하십시오.';
 $string['editor:object'] = '목적어';
 $string['editor:readonly'] = '이 맵을 읽기 전용으로 보고 있습니다. 편집이 비활성화되어 있습니다.';
 $string['editor:redo'] = '다시 실행';

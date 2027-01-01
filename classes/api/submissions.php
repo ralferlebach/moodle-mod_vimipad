@@ -38,9 +38,10 @@ class submissions {
      * The submissions of an activity that somebody may see, the oldest first.
      *
      * Each entry has the integer properties 'id' (of the submission), 'userid' (0 unless
-     * one person handed it in) and 'groupid' (0 unless a group did), and the string
-     * 'mapjson'. Whether the user may enter the activity at all is a question for the
-     * course module and is not asked here.
+     * one person handed it in) and 'groupid' (0 unless a group did), and the strings
+     * 'mapjson' and 'profile'. The latter is the diagram form of the activity. Which one a
+     * map has is said by the map itself. Whether the user may enter the activity at all is
+     * a question for the course module and is not asked here.
      *
      * Whoever shows submissions elsewhere uses this and no rule of their own, so that a
      * map is not hidden in one place and open in another.
@@ -48,27 +49,33 @@ class submissions {
      * @param int $cmid The course module of the activity.
      * @param int $userid The user.
      * @param int $limit The most entries to return, the latest ones, or 0 for all.
+     * @param int[]|null $maps The ids of the submissions whose map is wanted, or null for all. A map can
+     *     have some megabytes, so a list should not ask for them. For the others 'mapjson' is null.
      * @return stdClass[] The entries.
      */
-    public static function visible(int $cmid, int $userid, int $limit = 0): array {
+    public static function visible(int $cmid, int $userid, int $limit = 0, ?array $maps = null): array {
         global $DB;
 
         [$scope, $params] = access::submission_scope(\context_module::instance($cmid), $userid);
         $records = $DB->get_records_sql(
-            "SELECT s.id, s.snapshotjson, ws.userid, ws.groupid
+            "SELECT s.id, ws.userid, ws.groupid, v.defaultprofile AS profile
                FROM {vimipad_workspace} ws
                JOIN {vimipad_snapshot} s ON s.id = ws.submittedsnapshotid
+               JOIN {vimipad} v ON v.id = ws.vimipadid
               WHERE ws.vimipadid = :vimipadid AND $scope
            ORDER BY s.timecreated DESC, s.id DESC",
             $params + ['vimipadid' => self::instance($cmid)],
             0,
             $limit
         );
+        $wanted = $maps === null ? array_keys($records) : array_intersect(array_keys($records), $maps);
+        $jsons = $DB->get_records_list('vimipad_snapshot', 'id', $wanted, '', 'id, snapshotjson');
         return array_values(array_map(static fn(stdClass $record): stdClass => (object) [
             'id' => (int) $record->id,
             'userid' => (int) $record->userid,
             'groupid' => (int) $record->groupid,
-            'mapjson' => (string) $record->snapshotjson,
+            'mapjson' => isset($jsons[$record->id]) ? (string) $jsons[$record->id]->snapshotjson : null,
+            'profile' => (string) $record->profile,
         ], array_reverse($records)));
     }
 

@@ -54,8 +54,6 @@ interface Props {
     onDragStart: (
         event: React.PointerEvent, mode: 'move' | 'resize', stableid: string, box: ContainerBox, corner?: BoxCorner
     ) => void;
-    onDragMove: (event: React.PointerEvent) => void;
-    onDragEnd: (event: React.PointerEvent) => void;
     /** Whether a container can get another size. */
     resizable: boolean;
 }
@@ -69,7 +67,7 @@ interface Props {
 export function CanvasContainers(props: Props): React.ReactElement {
     const {
         state, interaction, disabled, preview, name, onName, onCommitName, onCancelName, onStartRename,
-        onSelect, onDragStart, onDragMove, onDragEnd, resizable,
+        onSelect, onDragStart, resizable,
     } = props;
 
     return (
@@ -142,8 +140,6 @@ export function CanvasContainers(props: Props): React.ReactElement {
                                     }
                                 })
                                 : undefined}
-                            onPointerMove={onDragMove}
-                            onPointerUp={onDragEnd}
                             onDoubleClick={editable
                                 ? (() => onStartRename(container.stableid, container.label))
                                 : undefined}
@@ -210,8 +206,6 @@ export function CanvasContainers(props: Props): React.ReactElement {
                                 fill="rgba(84, 110, 122, 0.5)"
                                 style={{cursor: h.cursor, touchAction: 'none'}}
                                 onPointerDown={e => onDragStart(e, 'resize', container.stableid, stored, h.c)}
-                                onPointerMove={onDragMove}
-                                onPointerUp={onDragEnd}
                             />
                         )))}
                         {/* The container's format menu is rendered in the top

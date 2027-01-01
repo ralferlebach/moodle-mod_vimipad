@@ -657,6 +657,17 @@ final class lifecycle_test extends \advanced_testcase {
         [$ada, $cem] = [(int) $this->people['Ada']->id, (int) $this->people['Cem']->id];
         $this->assertSame([[$ada, $cem], [$ada, $cem], [$ada], []], array_map($sees, ['Teacher', 'Tutor', 'Ada', 'Ben']));
         $this->assertCount(1, api\submissions::visible($cmid, (int) $this->people['Teacher']->id, 1));
+        // A list can do without the maps, or ask for some of them. Nobody gets one this way that is not in the list.
+        $maps = fn(string $name, ?array $wanted): array => array_map(
+            static fn(\stdClass $entry): ?bool => $entry->mapjson === null ? null : json_decode($entry->mapjson) !== null,
+            array_column(api\submissions::visible($cmid, (int) $this->people[$name]->id, 0, $wanted), null, 'userid')
+        );
+        $of = (int) $snapshots['Cem']->id;
+        $this->assertSame([$ada => true, $cem => true], $maps('Teacher', null));
+        $this->assertSame([$ada => null, $cem => null], $maps('Teacher', []));
+        $this->assertSame([$ada => null, $cem => true], $maps('Teacher', [$of]));
+        $this->assertSame([$ada => null], $maps('Ada', [$of]));
+        $this->assertSame('conceptmap', api\submissions::visible($cmid, $ada)[0]->profile);
         $DB->update_record('course', (object) ['id' => $this->course->id, 'groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
         rebuild_course_cache($this->course->id, true);
         $this->assertSame([[$ada, $cem], [$ada], [$ada], []], array_map($sees, ['Teacher', 'Tutor', 'Ada', 'Ben']));

@@ -294,6 +294,7 @@ $string['editor:node'] = 'Knoten';
 $string['editor:nodelabel'] = 'Begriffsbezeichnung';
 $string['editor:norelations'] = 'Noch keine Relationen. Fügen Sie Begriffe hinzu und verbinden Sie sie.';
 $string['editor:normalview'] = 'Normalansicht';
+$string['editor:noroom'] = 'In dem Container ist kein Platz für eine Kopie von „{$a}“. Es wurde nichts verändert. Vergrößern Sie den Container oder entfernen Sie etwas daraus.';
 $string['editor:object'] = 'Objekt';
 $string['editor:readonly'] = 'Sie sehen diese Karte schreibgeschützt. Bearbeiten ist deaktiviert.';
 $string['editor:redo'] = 'Wiederholen';

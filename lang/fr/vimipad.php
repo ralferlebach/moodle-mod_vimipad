@@ -299,6 +299,7 @@ $string['editor:node'] = 'Nœud';
 $string['editor:nodelabel'] = 'Libellé du concept';
 $string['editor:norelations'] = 'Aucune relation pour l’instant. Ajoutez des concepts, puis reliez-les.';
 $string['editor:normalview'] = 'Vue normale';
+$string['editor:noroom'] = 'Il n\'y a pas assez de place pour une copie de « {$a} » dans son conteneur. Aucune modification n\'a été apportée. Agrandissez le conteneur ou retirez-en un élément.';
 $string['editor:object'] = 'Objet';
 $string['editor:readonly'] = 'Vous consultez cette carte en lecture seule. Les modifications sont désactivées.';
 $string['editor:redo'] = 'Rétablir';

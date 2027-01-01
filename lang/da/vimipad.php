@@ -299,6 +299,7 @@ $string['editor:node'] = 'Knude';
 $string['editor:nodelabel'] = 'Begrebsetiket';
 $string['editor:norelations'] = 'Ingen relationer endnu. Tilføj begreber, og forbind dem derefter.';
 $string['editor:normalview'] = 'Normal visning';
+$string['editor:noroom'] = 'Der er ikke plads til en kopi af „{$a}“ i dens container. Der er ikke foretaget ændringer. Gør containeren større, eller flyt noget ud af den.';
 $string['editor:object'] = 'Objekt';
 $string['editor:readonly'] = 'Du ser dette kort skrivebeskyttet. Redigering er deaktiveret.';
 $string['editor:redo'] = 'Gentag';

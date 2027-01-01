@@ -981,7 +981,8 @@ export function EditorApp(props: Props): React.ReactElement {
 
     /**
      * Put a new node on the map: at a free place, without moving anything else for it. The node and its
-     * place are stored together, so that nobody ever sees it without one or builds on it meanwhile.
+     * place are stored together, so that nobody ever sees it without one or builds on it meanwhile. If
+     * there is no place for it, nothing happens but a message.
      */
     const insertNode = useCallback(async (parts: Omit<VimiNode, 'stableid'>, original?: string): Promise<boolean> => {
         const node: VimiNode = {stableid: newStableId('node'), ...parts};
@@ -999,6 +1000,11 @@ export function EditorApp(props: Props): React.ReactElement {
         }
         if (!place) {
             place = freePlace({map, size, original, view: canvasRef.current?.visible() ?? null});
+            if (!place) {
+                // A copy anywhere else would no longer belong to what its original belongs to.
+                setError(t('editor:noroom').replace('{$a}', () => node.label));
+                return false;
+            }
             patch = inPlace({positions: {[node.stableid]: place}, ...(own && {sizes: {[node.stableid]: own}})}, node);
         }
         const create = nodeCreateSpec(node);
@@ -1018,7 +1024,7 @@ export function EditorApp(props: Props): React.ReactElement {
         });
         canvasRef.current?.reveal({x: place.x - size.w / 2, y: place.y - size.h / 2, ...size});
         return true;
-    }, [runOperation, layout, stored, sizes, routes, patchHere, inPlace, pushHistory]);
+    }, [runOperation, layout, stored, sizes, routes, patchHere, inPlace, pushHistory, t]);
 
     const addNode = useCallback(async () => {
         const label = nodeLabel.trim();

@@ -436,12 +436,41 @@ foreach (json_decode(file_get_contents($referencedir . '/maps.json'), true) as $
 
 // Fresh activities for the stories about the canvas, tidying up, states and the player.
 $freshpaths = [];
-foreach (['canvas', 'insertion', 'touch', 'tidy', 'conflict', 'states', 'player'] as $name) {
+foreach (['canvas', 'insertion', 'containers', 'dense', 'touch', 'tidy', 'conflict', 'states', 'player'] as $name) {
     $freshinfo = clone $moduleinfo;
     $freshinfo->name = 'Story ' . $name;
     $freshinfo->grade = 100;
     $freshcreated = add_moduleinfo($freshinfo, $course);
     $freshpaths[$name] = '/mod/vimipad/view.php?id=' . $freshcreated->coursemodule;
+    if ($name !== 'containers') {
+        continue;
+    }
+    // One container with room and one without, both within a third one.
+    $workspace = $workspaces->get_or_create_for_user(
+        $DB->get_record('vimipad', ['id' => $freshcreated->instance], '*', MUST_EXIST),
+        context_module::instance($freshcreated->coursemodule),
+        (int) $usera->id
+    );
+    $node = static fn(string $id, string $label): array => ['stableid' => $id, 'type' => 'concept', 'label' => $label];
+    $container = static fn(string $id, string $label, int $x, int $y, int $w, int $h): array => [
+        'stableid' => $id, 'type' => 'group', 'label' => $label,
+        'geometryjson' => json_encode(['x' => $x, 'y' => $y, 'w' => $w, 'h' => $h]),
+    ];
+    (new \mod_vimipad\local\service\import_service())->import_json(
+        json_encode(['generator' => 'mod_vimipad', 'formatversion' => 1, 'profile' => $freshinfo->defaultprofile, 'data' => [
+            'nodes' => [$node('tight', 'Tight'), $node('roomy', 'Roomy')],
+            'relations' => [],
+            'containers' => [
+                $container('all', 'All', 700, 400, 1000, 800),
+                $container('full', 'Full', 780, 480, 160, 100),
+                $container('wide', 'Wide', 1050, 480, 500, 400),
+            ],
+            'layout' => ['v' => 1, 'pos' => ['tight' => ['x' => 860, 'y' => 540], 'roomy' => ['x' => 1200, 'y' => 600]]],
+        ]]),
+        $workspace,
+        (int) $usera->id,
+        'replace'
+    );
 }
 
 // Print shell exports for the Playwright run. The base URL is derived from the

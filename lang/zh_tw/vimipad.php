@@ -299,6 +299,7 @@ $string['editor:node'] = '節點';
 $string['editor:nodelabel'] = '概念標籤';
 $string['editor:norelations'] = '尚無關係。請先新增概念，然後連線它們。';
 $string['editor:normalview'] = '普通檢視';
+$string['editor:noroom'] = '該容器內已無空間容納「{$a}」的副本。目前尚未進行任何變更。請擴大容器，或將其中某些元素移出。';
 $string['editor:object'] = '賓語';
 $string['editor:readonly'] = '你正在以只讀方式檢視此圖。編輯已停用。';
 $string['editor:redo'] = '重做';

@@ -55,7 +55,7 @@ export const STRING_KEYS = [
     'editor:selectseveral', 'editor:selecthint', 'editor:tidy', 'editor:tidygentle', 'editor:tidygentlehint',
     'editor:tidyrebuild', 'editor:tidyrebuildhint', 'editor:tidyall', 'editor:tidyselection', 'editor:tidydone',
     'editor:tidynothing', 'editor:tidynorules', 'editor:tidyconflict_rules', 'editor:tidyconflict_space',
-    'editor:tidyconflict_line', 'editor:tidyconflict_text',
+    'editor:tidyconflict_line', 'editor:tidyconflict_text', 'editor:noroom',
     'editor:relation', 'editor:relations', 'editor:relationtype', 'editor:reledit',
     'editor:reverse', 'editor:retarget', 'editor:revision',
     'editor:subject', 'editor:submit', 'editor:submitconfirm', 'editor:submitpending',

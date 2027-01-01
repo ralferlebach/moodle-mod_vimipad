@@ -26,6 +26,7 @@
 import {MapParts, ownSize, placeMap} from '../src/canvas/map_geometry';
 import {drawRelation} from '../src/canvas/relation_path';
 import {labelBounds} from '../src/canvas/content_bounds';
+import {centerInBox, ContainerBox} from '../src/canvas/container_geometry';
 import {freePlace, Insertion, standsFree} from '../src/graph/insertion';
 import {lineTouches} from '../src/graph/tidy/lines';
 import {Point, Size} from '../src/types';
@@ -67,7 +68,7 @@ const touched = (parts: MapParts, at: Point, size: Size): string[] => {
     return found;
 };
 const size = ownSize('New node');
-const put = (parts: MapParts, more: Partial<Insertion> = {}): Point => freePlace({map: parts, size, view: VIEW, ...more});
+const put = (parts: MapParts, more: Partial<Insertion> = {}): Point => freePlace({map: parts, size, view: VIEW, ...more})!;
 
 describe('a new node', () => {
     test('has its usual place in an empty map, and another direction each time', () => {
@@ -175,12 +176,73 @@ describe('a copy', () => {
         expect(touched(parts, at, size)).toEqual([]);
     });
 
-    test('goes outside of a full container instead of lying on something', () => {
+    /** Whether a place counts as inside of a container, as the server and the tidying up see it. */
+    const inside = (at: Point | null, box: ContainerBox): boolean => at !== null && centerInBox(at, box);
+
+    test('of an element in a full container has no place, and nothing is given out instead', () => {
         const full = {x: 440, y: 270, w: 120, h: 60};
-        const parts = map({a: {x: 500, y: 300}}, {containers: [box('c', full)]});
-        const at = copy(parts);
-        expect(meet(boxAt(at, size), full)).toBe(false);
-        expect(Math.hypot(at.x - 500, at.y - 300)).toBeLessThan(160);
+        expect(freePlace({map: map({a: {x: 500, y: 300}}, {containers: [box('c', full)]}), size, view: VIEW, original: 'a'})).toBeNull();
+    });
+
+    test.each<[string, [number, number, number, number][], boolean]>([
+        ['one with room', [[100, 100, 500, 400]], true],
+        ['one without', [[130, 160, 140, 80]], false],
+        ['two nested ones, room in both', [[50, 50, 700, 600], [100, 100, 400, 300]], true],
+        ['two nested ones, room in the outer one only', [[50, 50, 700, 600], [130, 160, 140, 80]], false],
+        ['two that overlap, room in their common part', [[50, 50, 400, 400], [100, 100, 500, 500]], true],
+        ['two that overlap, room beside it only', [[-200, 50, 480, 400], [120, 150, 600, 90]], false],
+        ['three', [[0, 0, 900, 700], [50, 50, 500, 500], [100, 100, 300, 300]], true],
+    ])('of an element in %s keeps every one of them, or there is none', (_name, boxes, room) => {
+        const containers = boxes.map(([x, y, w, h]) => ({x, y, w, h}));
+        const parts = map({a: {x: 200, y: 200}}, {containers: [
+            ...containers.map((one, n) => box(`c${n}`, one)),
+            // A container that the original does not belong to, close by.
+            box('other', {x: 60, y: 420, w: 60, h: 20}),
+        ]});
+        const at = freePlace({map: parts, size, view: VIEW, original: 'a'});
+        expect(at !== null).toBe(room);
+        containers.forEach(one => expect(inside(at, one)).toBe(room));
+        expect(inside(at, {x: 60, y: 420, w: 60, h: 20})).toBe(false);
+        expect(at === null ? [] : touched(parts, at, size)).toEqual([]);
+    });
+
+    test('finds the last gap, also out of sight', () => {
+        // Rows of nodes fill the container but for one place at its lower end.
+        const outer = {x: 0, y: 0, w: 400, h: 1965};
+        const places: Record<string, Point> = {a: {x: 70, y: 40}};
+        for (let y = 40; y < 1965; y += 70) {
+            for (const x of [70, 200, 330]) {
+                if ((x !== 70 || y !== 40) && (x !== 200 || y !== 1930)) {
+                    places[`n${x}-${y}`] = {x, y};
+                }
+            }
+        }
+        const parts = map(places, {containers: [box('c', outer)]});
+        const at = freePlace({map: parts, size, view: VIEW, original: 'a'});
+        expect(at).not.toBeNull();
+        expect(Math.hypot(at!.x - 200, at!.y - 1930)).toBeLessThan(35);
+        expect(freePlace({map: map({...places, last: {x: 200, y: 1930}}, {containers: [box('c', outer)]}), size, view: VIEW, original: 'a'})).toBeNull();
+    });
+
+    test('finds a gap between relations, where no edge leads to', () => {
+        const rows = [30, 75, 150, 230, 285];
+        const ends = rows.slice(1).flatMap((y, i) => [[`l${i}`, {x: -200, y}], [`r${i}`, {x: 700, y}]] as [string, Point][]);
+        const parts = map({a: {x: 60, y: 30}, b: {x: 700, y: 30}, ...Object.fromEntries(ends)}, {
+            containers: [box('c', {x: 0, y: 0, w: 400, h: 300})],
+            relations: [['a', 'b'], ...rows.slice(1).map((_, i) => [`l${i}`, `r${i}`])].map(([sourceid, targetid]) =>
+                ({stableid: `${sourceid}-${targetid}`, sourceid, targetid, type: 'related', label: '', direction: 1})),
+        });
+        const at = freePlace({map: parts, size, view: VIEW, original: 'a'});
+        expect(inside(at, {x: 0, y: 0, w: 400, h: 300})).toBe(true);
+        expect(touched(parts, at!, size)).toEqual([]);
+    });
+
+    test('of an element that reaches beyond its container may do so as well, with its middle inside', () => {
+        const flat = {x: 100, y: 280, w: 600, h: 40};
+        const parts = map({a: {x: 200, y: 300}}, {containers: [box('c', flat)]});
+        const at = freePlace({map: parts, size, view: VIEW, original: 'a'});
+        expect(inside(at, flat)).toBe(true);
+        expect(touched(parts, at!, size)).toEqual([]);
     });
 });
 

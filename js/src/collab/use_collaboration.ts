@@ -218,17 +218,11 @@ export function useCollaboration(
         };
         document.addEventListener('visibilitychange', onVisibility);
 
-        // Optional real-time accelerator: if an admin configured a hub, wake an
-        // immediate poll on each push event. Purely additive — the poll loop
-        // above stays the transport and the fallback.
+        // Optional real-time accelerator: if an admin configured a hub, its hints
+        // make the poll loop ask earlier. The loop stays the transport and the fallback.
         if (pushAvailable(pushCfg)) {
-            const ask = (): void => {
-                if (!paused()) {
-                    void poll.pollOnce();
-                }
-            };
-            push = new PushClient(pushCfg, ask, undefined, undefined, {
-                renew: () => api.renewPush(workspaceid), onReconnect: ask, paused,
+            push = new PushClient(pushCfg, revision => poll.hint(revision), undefined, undefined, {
+                renew: () => api.renewPush(workspaceid), onReconnect: () => poll.hint(), paused,
             });
             push.start();
         }

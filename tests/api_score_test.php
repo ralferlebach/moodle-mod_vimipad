@@ -229,4 +229,33 @@ final class api_score_test extends \advanced_testcase {
         // A reviewer reproducing the author's map scores a perfect peer match.
         $this->assertEqualsWithDelta(1.0, score::fraction($author, $author), 0.0001);
     }
+
+    /**
+     * How alike two maps are does not depend on which of them comes first.
+     *
+     * @covers \mod_vimipad\api\score::similarity
+     */
+    public function test_similarity(): void {
+        $this->resetAfterTest();
+        $maps = [
+            $this->map([]),
+            $this->map(['Water', 'Ice']),
+            $this->map(['Ice', 'Water', 'Steam']),
+            $this->map(['Water', 'Ice'], [['Water', 'freezes to', 'Ice']]),
+            $this->map(['Ice', 'cold water'], [['cold water', 'to', 'Ice'], ['Ice', 'melts to', 'cold water']]),
+            $this->map(['Stone', 'Sand'], [['Stone', 'becomes', 'Sand']]),
+        ];
+        foreach ($maps as $one) {
+            foreach ($maps as $other) {
+                $lower = min(
+                    score::fraction($one, $other, 'reference', score::MATCH_TOKEN),
+                    score::fraction($other, $one, 'reference', score::MATCH_TOKEN)
+                );
+                $this->assertEqualsWithDelta($lower, score::similarity($one, $other), 0.000001, "$one $other");
+            }
+        }
+        $this->assertEqualsWithDelta(1.0, score::similarity($maps[4], $maps[4]), 0.000001);
+        $this->assertNull(score::similarity('nonsense', $maps[1]));
+        $this->assertNull(score::similarity($maps[1], ''));
+    }
 }

@@ -20,6 +20,7 @@
  *     node push.mjs run <folder for the results> [--sizes=4,16,40] [--repeat=3] [--seconds=30] [--modes=A,B,C]
  *     node push.mjs faults <folder>
  *     node push.mjs report <folder>
+ *     node push.mjs timing <folder>      (writes timing.php, see TIMING)
  *
  * Needs a disposable site with a Mercure hub, k6, and the packages of the plugin and of its
  * browser stories. Everybody in the test is a client of its own: the very classes of the editor,
@@ -27,7 +28,10 @@
  * browsers with the editor. See README.md for how to set it up and take it down again.
  *
  * Environment: PHP (php), K6 (k6), HUB_PID, HUB_STOP and HUB_START (commands, for "faults"),
- * PROCESSES (patterns of pgrep by name, as JSON, for the use of CPU and memory).
+ * PROCESSES (patterns of pgrep by name, as JSON, for the use of CPU and memory), TIMING (the file that
+ * timing.php writes, to tell the work of the server from the wait for it: `timing` puts that file into a folder of
+ * your choice outside of Moodle. Start the server of the disposable site with
+ * `VIMIPAD_TIMING=<file> php -d auto_prepend_file=<folder>/timing.php -S localhost:8000`).
  *
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -120,6 +124,8 @@ class Person {
     trace = [];
     meter = {requests: 0, bytes: 0, errors: 0, hints: 0, opened: 0, lost: 0, open: 0, most: 0, renewed: 0};
     #due = 0;
+    /** The newest revision that a hint has told of. */
+    #told = 0;
 
     constructor(fixture, number, mode, clients) {
         Object.assign(this, {fixture, number, mode, clients});
@@ -158,7 +164,9 @@ class Person {
                 const at = Date.now();
                 const answer = await this.call(name, args);
                 this.push?.resume();
-                this.trace.push({what: 'delta', from: at, at: Date.now(), revision: answer.revision, timer: this.#due});
+                // A request that begins behind what has been announced has been brought about by a hint, or would be.
+                this.trace.push({what: 'delta', from: at, at: Date.now(), revision: answer.revision, timer: this.#due,
+                    byhint: this.#told > args.sincerevision, news: answer.operations.length});
                 return answer;
             },
             onOperations: operations => {
@@ -178,7 +186,13 @@ class Person {
                     this.push?.suspend();
                 }
             },
-            schedule: (callback, ms) => { this.#due = Date.now() + ms; return setTimeout(callback, ms); },
+            schedule: (callback, ms) => {
+                // The time of the timer, not that of a request that waits because of a hint.
+                if (this.#told <= this.poll.getRevision()) {
+                    this.#due = Date.now() + ms;
+                }
+                return setTimeout(callback, ms);
+            },
         });
         this.poll.setRevision(map.revision);
         this.poll.start();
@@ -216,6 +230,7 @@ class Person {
             let failed = null;
             Object.defineProperty(source, 'onmessage', {get: () => event => {
                 this.meter.hints++;
+                this.#told = Math.max(this.#told, JSON.parse(event.data).revision);
                 this.trace.push({what: 'hint', at: Date.now(), revision: JSON.parse(event.data).revision, timer: this.#due});
                 own?.(event);
             }, set: handler => { own = handler; }});
@@ -237,10 +252,11 @@ class Person {
                 this.meter.renewed++;
                 return this.call('mod_vimipad_get_push_subscription', {cmid: this.fixture.cmid, workspaceid: this.workspaceid});
             },
-            onReconnect: () => { void this.poll.pollOnce(); },
+            onReconnect: () => this.poll.hint(),
             schedule: setTimeout, cancel: clearTimeout,
         };
-        this.push = new PushClient(collab, () => { void this.poll.pollOnce(); }, factory, value => { cookie = value.split(';')[0]; }, again);
+        const ask = this.mode === 'C' ? () => { void this.poll.pollOnce(); } : revision => this.poll.hint(revision);
+        this.push = new PushClient(collab, ask, factory, value => { cookie = value.split(';')[0]; }, again);
         this.push.start();
     }
 
@@ -307,6 +323,17 @@ const usage = () => {
     return out;
 };
 
+/** How long the server itself worked on each function since a moment, from what timing.php has noted. */
+const TIMING = process.env.TIMING;
+const work = since => {
+    const lines = TIMING && existsSync(TIMING) ? readFileSync(TIMING, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    const own = lines.filter(({at}) => at >= since);
+    return own.length === 0 ? null : Object.fromEntries([...new Set(own.map(({name}) => name))].map(name => {
+        const took = own.filter(entry => entry.name === name).map(entry => entry.took);
+        return [name.replace('mod_vimipad_', ''), {...spread(took), sum: took.reduce((sum, value) => sum + value, 0)}];
+    }));
+};
+
 const percentile = (values, share) => {
     const sorted = [...values].sort((a, b) => a - b);
     return sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(share * sorted.length) - 1)] : null;
@@ -369,6 +396,13 @@ const measure = async(clients, {mode, people, pattern, repeat, seconds}) => {
     const after = usage();
     const meters = crowd.map(person => ({...person.meter}));
     const polls = spread(crowd.flatMap(person => person.trace.filter(({what, from}) => what === 'delta' && from >= began).map(({from, at}) => at - from)));
+    // Where the requests come from: asked by the timer or after a hint, for something new or in vain, and how many of a person at a time.
+    const deltas = crowd.flatMap(person => person.trace.filter(({what, from}) => what === 'delta' && from >= began)
+        .map((entry, _, all) => ({...entry, beside: all.some(other => other !== entry && other.from <= entry.from && other.at > entry.from)})));
+    const count = test => deltas.filter(test).length;
+    const origin = {timer: count(({byhint}) => !byhint), hint: count(({byhint}) => byhint), invain: count(({byhint, news}) => byhint && news === 0),
+        beside: count(({beside}) => beside)};
+    const server = work(began);
     const browserrequests = browsers.pages.map(({meter}) => meter.requests);
 
     // Until everybody has everything, and no longer than the limit.
@@ -462,7 +496,7 @@ const measure = async(clients, {mode, people, pattern, repeat, seconds}) => {
         servers: Object.fromEntries(Object.keys(after).map(name => [name, {
             cpu: Math.max(0, after[name].cpu - before[name].cpu) / lasted * 100, memory: after[name].memory,
         }])),
-        generator: {late: k6.late, lag: spread(lagged)}, proof, wrong,
+        origin, server, generator: {late: k6.late, lag: spread(lagged)}, proof, wrong,
         // Without hints on the line, B and C would only show that polling works.
         ok: missing === 0 && lost.length === 0 && foreign === 0 && k6.errors === 0 && wrong.length === 0
             && (mode === 'A' ? connected === 0 : connected === people && (pattern === 'idle' || hints > 0)),
@@ -782,8 +816,25 @@ const report = () => {
     process.stdout.write(out.join('\n').trim() + '\n');
 };
 
-if (!folder || !['run', 'faults', 'report'].includes(action)) {
-    process.stderr.write('Usage: node push.mjs run|faults|report <folder> [--sizes=] [--repeat=] [--seconds=] [--patterns=]\n');
+/** Runs in front of Moodle and notes the function and two times of each web service call, nothing about who asks or what for. */
+const timing = () => {
+    mkdirSync(folder, {recursive: true});
+    writeFileSync(join(folder, 'timing.php'), `<?php
+if (getenv('VIMIPAD_TIMING') && is_string($_POST['wsfunction'] ?? null)) {
+    register_shutdown_function(static function () {
+        $began = $_SERVER['REQUEST_TIME_FLOAT'];
+        file_put_contents(getenv('VIMIPAD_TIMING'), json_encode([
+            'name' => preg_replace('/\\W/', '', $_POST['wsfunction']),
+            'at' => (int) round($began * 1000), 'took' => (int) round((microtime(true) - $began) * 1000),
+        ]) . "\\n", FILE_APPEND | LOCK_EX);
+    });
+}
+`);
+    process.stdout.write(`${join(folder, 'timing.php')}\n`);
+};
+
+if (!folder || !['run', 'faults', 'report', 'timing'].includes(action)) {
+    process.stderr.write('Usage: node push.mjs run|faults|report|timing <folder> [--sizes=] [--repeat=] [--seconds=] [--patterns=]\n');
     process.exit(1);
 }
-await {run, faults, report}[action]();
+await {run, faults, report, timing}[action]();

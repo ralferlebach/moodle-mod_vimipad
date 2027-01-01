@@ -299,6 +299,7 @@ $string['editor:node'] = 'Node';
 $string['editor:nodelabel'] = 'Begrepsetikett';
 $string['editor:norelations'] = 'Ingen relasjoner ennå. Legg til begreper, og koble dem deretter.';
 $string['editor:normalview'] = 'Normal visning';
+$string['editor:noroom'] = 'Det er ikke plass til en kopi av «{$a}» i containeren. Ingenting er endret. Gjør containeren større, eller flytt noe ut av den.';
 $string['editor:object'] = 'Objekt';
 $string['editor:readonly'] = 'Du ser dette kartet skrivebeskyttet. Redigering er deaktivert.';
 $string['editor:redo'] = 'Gjør om';

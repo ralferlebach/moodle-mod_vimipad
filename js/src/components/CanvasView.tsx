@@ -46,6 +46,7 @@ import {useFullview} from '../hooks/use_fullview';
 import {CanvasHandle, useViewport} from '../hooks/use_viewport';
 import {parseNodeStyle} from '../canvas/node_style';
 import {BoxCorner, boxFromDrag, ContainerBox, isDrawable, moveBox, parseGeometry, resizeBoxCorner, serializeGeometry} from '../canvas/container_geometry';
+import {DragArm, Picture} from '../canvas/drag_arm';
 import {isLocked, readGroupLocks, writeGroupLocks, LockGroup, isGroupLocked} from '../canvas/element_lock';
 import {editableToText} from '../canvas/editable_text';
 import {NodeFormatToolbar} from './NodeFormatToolbar';
@@ -167,6 +168,16 @@ let drawings = 0;
 /** The fewest pixels that make a click a drag, so that a trembling hand moves nothing. */
 const DRAG_START = 3;
 
+/** What is being dragged, and where it is at this moment. The key tells one drag from the next. */
+type Dragged = {key: number} & (
+    {kind: 'node'; id: string; at: Point} | {kind: 'size'; id: string; size: Size}
+    | {kind: 'connection'; from: string; to: Point} | {kind: 'container'; stableid: string; box: ContainerBox}
+    | {kind: 'frame' | 'drawing'; box: ContainerBox}
+);
+
+/** The same without the key. */
+type Shown<T = Dragged> = T extends unknown ? Omit<T, 'key'> : never;
+
 /**
  * Render the SVG canvas.
  *
@@ -175,9 +186,9 @@ const DRAG_START = 3;
  */
 export function CanvasView(props: Props): React.ReactElement {
     const {
-        state, layout, profile, formconfig, sizes, disabled, onNodeMoved, onNodeResized,
+        state, layout, profile, formconfig, sizes, disabled, onNodeResized,
         onDeleteNode, onDeleteRelation, onRenameNode, onRenameRelation, t,
-        isLockedByOther, beginEdit, endEdit, onSelectionChange, onChangeStyle, onDuplicateNode,
+        isLockedByOther, onSelectionChange, onChangeStyle, onDuplicateNode,
         onCreateRelation, onChangeDirection, onChangeRelationType,
         onUndo, onRedo, canUndo, canRedo, onTidy, arrangeBusy,
         onExportSvg, onExportPng, onExportPdf,
@@ -205,21 +216,8 @@ export function CanvasView(props: Props): React.ReactElement {
     const wrapRef = useRef<HTMLDivElement>(null);
     const {expanded, fallback: fallbackFs, toggle: toggleFullview} = useFullview(wrapRef);
 
-    const [dragId, setDragId] = useState<string | null>(null);
-    const [dragPos, setDragPos] = useState<Point | null>(null);
-    const [moved, setMoved] = useState(false);
-    // Where a dragged node is held: from the pointer to its middle, and where the pointer was.
-    const grip = useRef({x: 0, y: 0, clientX: 0, clientY: 0});
-    const [resizeId, setResizeId] = useState<string | null>(null);
-    const [resizeSize, setResizeSize] = useState<Size | null>(null);
-    // Refs mirror the drag state so the async lock callback and the
-    // lost-capture/cancel handlers read live values rather than a stale closure.
-    const dragIdRef = useRef<string | null>(null);
-    const movedRef = useRef(false);
-    const resizeIdRef = useRef<string | null>(null);
-    useEffect(() => { dragIdRef.current = dragId; }, [dragId]);
-    useEffect(() => { movedRef.current = moved; }, [moved]);
-    useEffect(() => { resizeIdRef.current = resizeId; }, [resizeId]);
+    // What is being dragged, as it is drawn. What is stored in the end does not depend on it.
+    const [dragged, setDragged] = useState<Dragged | null>(null);
     const [interaction, dispatchInteraction] = useReducer(interactionReduce, initialInteraction);
     const [editValue, setEditValue] = useState('');
     const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -246,15 +244,10 @@ export function CanvasView(props: Props): React.ReactElement {
         // Re-grab focus on the next frame in case a default action stole it.
         requestAnimationFrame(focusEnd);
     }, []);
-    // Dragging a new connection out of a node's connector dock.
-    const [connectFrom, setConnectFrom] = useState<string | null>(null);
-    const [connectTo, setConnectTo] = useState<Point | null>(null);
-
     // Several elements at once, for tidying up a part of the map. They are added by a click with
     // Shift or Ctrl, by drawing a frame around them, or one by one while the tool is on.
     const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
     const [selecting, setSelecting] = useState(false);
-    const [lasso, setLasso] = useState<{start: Point; box: ContainerBox} | null>(null);
     const selection = useMemo(() => {
         const known = new Set([...state.nodes, ...state.containers ?? []].map(el => el.stableid));
         const one = interaction.selected && interaction.selected.kind !== 'relation' ? [interaction.selected.id] : [];
@@ -320,11 +313,11 @@ export function CanvasView(props: Props): React.ReactElement {
     // The map as it is drawn at this moment, with what is being dragged where it is.
     const shown = useMemo(() => placeMap({
         nodes: state.nodes, relations: state.relations, containers: state.containers, profile, formconfig,
-        positions: dragId !== null && dragPos ? {...layout, [dragId]: dragPos} : layout,
-        sizes: resizeId !== null && resizeSize ? {...sizes, [resizeId]: resizeSize} : sizes,
+        positions: dragged?.kind === 'node' ? {...layout, [dragged.id]: dragged.at} : layout,
+        sizes: dragged?.kind === 'size' ? {...sizes, [dragged.id]: dragged.size} : sizes,
         routes: props.routes,
     }), [state.nodes, state.relations, state.containers, profile, formconfig, layout, sizes, props.routes,
-        dragId, dragPos, resizeId, resizeSize]);
+        dragged]);
     const {positionOf, sizeOf, shapeOfNode} = shown.geometry;
     const {fishbone} = shown;
 
@@ -345,14 +338,18 @@ export function CanvasView(props: Props): React.ReactElement {
     const {scene} = props;
     const sceneRef = useRef(scene);
     sceneRef.current = scene;
-    const abortRef = useRef<() => void>(() => undefined);
+    const picture = useRef<Picture>({dragTo: () => undefined, dragEnd: () => undefined});
+    const [arm] = useState(() => new DragArm({
+        dragTo: (client, tick) => picture.current.dragTo(client, tick), dragEnd: () => picture.current.dragEnd(),
+    }));
     const viewport = useViewport({
         svgRef, wrapRef,
         bounds: () => sceneRef.current ?? drawnBounds(shown),
         follow: disabled && !props.busy ? (scene ? `${scene.x} ${scene.y} ${scene.w} ${scene.h}` : shown) : undefined,
-        onInterrupt: () => abortRef.current(),
+        onInterrupt: () => arm.cancel(),
     });
-    const {view, toWorld: toSvgPoint, dragTo, dragEnd, visible, reveal} = viewport;
+    const {view, toWorld: toSvgPoint, visible, reveal} = viewport;
+    picture.current = viewport;
     const {handle} = props;
     useEffect(() => {
         if (!handle) {
@@ -362,107 +359,88 @@ export function CanvasView(props: Props): React.ReactElement {
         return () => { handle.current = null; };
     }, [handle, visible, reveal]);
 
-    // Container drawing (isolated from the node/connect pointer state machine:
-    // a dedicated overlay captures these events only while the tool is active).
-    const [drawStart, setDrawStart] = useState<Point | null>(null);
-    const [drawBox, setDrawBox] = useState<ContainerBox | null>(null);
+    // A drag outlives many renderings: what it needs in the end is what is current then.
+    const latest = useRef({props, nodeAt});
+    latest.current = {props, nodeAt};
+    const drags = useRef(0);
 
+    /**
+     * Take hold of something.
+     *
+     * @param event The pointer that does so.
+     * @param shown How it is drawn at first.
+     * @param follow How it is drawn with the pointer there, or null to leave it as it is.
+     * @param drop Store it as it was drawn last.
+     * @param more What else belongs to it.
+     */
+    const take = useCallback(<T extends Shown>(
+        event: React.PointerEvent, shown: T, follow: (client: Point) => T, drop: (last: T) => void,
+        more: {target?: Element | null; click?: () => void; leased?: string; threshold?: number} = {}
+    ): void => {
+        drags.current += 1;
+        const key = drags.current;
+        let last = shown;
+        const {leased} = more;
+        const {beginEdit: ask, endEdit: giveBack} = latest.current.props;
+        const begun = arm.begin(event, more.target ?? event.target as Element, {
+            follow: client => {
+                last = follow(client);
+                setDragged({...last, key} as unknown as Dragged);
+            },
+            drop: () => drop(last),
+            click: more.click,
+            clear: () => setDragged(now => (now?.key === key ? null : now)),
+            ...(leased !== undefined && ask && {lease: {
+                acquire: () => ask('node', leased), release: () => { void giveBack?.('node', leased); },
+            }}),
+        }, more.threshold);
+        if (begun) {
+            setDragged({...shown, key} as unknown as Dragged);
+        }
+    }, [arm]);
+
+    // Container drawing: an overlay takes the pointer only while the tool is active.
     const onDrawDown = useCallback((event: React.PointerEvent) => {
-        if (!props.drawingContainer) {
-            return;
-        }
         event.stopPropagation();
-        (event.target as Element).setPointerCapture?.(event.pointerId);
-        const p = toSvgPoint(event.clientX, event.clientY);
-        setDrawStart(p);
-        setDrawBox({x: p.x, y: p.y, w: 0, h: 0});
-    }, [props.drawingContainer, toSvgPoint]);
+        const start = toSvgPoint(event.clientX, event.clientY);
+        take(event, {kind: 'drawing', box: {...start, w: 0, h: 0}},
+            at => ({kind: 'drawing', box: boxFromDrag(start, toSvgPoint(at.x, at.y))}),
+            ({box}) => {
+                if (isDrawable(box)) {
+                    latest.current.props.onCreateContainer?.(serializeGeometry(box));
+                }
+                latest.current.props.onFinishDrawContainer?.();
+            },
+            {click: () => latest.current.props.onFinishDrawContainer?.()});
+    }, [take, toSvgPoint]);
 
-    const onDrawMove = useCallback((event: React.PointerEvent) => {
-        if (!props.drawingContainer || !drawStart) {
-            return;
-        }
-        event.stopPropagation();
-        dragTo({x: event.clientX, y: event.clientY},
-            at => setDrawBox(boxFromDrag(drawStart, toSvgPoint(at.x, at.y))));
-    }, [props.drawingContainer, drawStart, toSvgPoint, dragTo]);
-
-    const onDrawUp = useCallback((event: React.PointerEvent) => {
-        if (!props.drawingContainer || !drawStart) {
-            return;
-        }
-        event.stopPropagation();
-        const box = drawBox;
-        dragEnd();
-        setDrawStart(null);
-        setDrawBox(null);
-        if (box && isDrawable(box) && props.onCreateContainer) {
-            props.onCreateContainer(serializeGeometry(box));
-        }
-        props.onFinishDrawContainer?.();
-    }, [props.drawingContainer, drawStart, drawBox, dragEnd, props.onCreateContainer, props.onFinishDrawContainer]);
-
-    // Container move/resize via title-bar and corner-handle drags (pointer
-    // capture keeps this out of the node/connect pointer state machine).
-    const [containerDrag, setContainerDrag] = useState<
-        {mode: 'move' | 'resize'; stableid: string; start: Point; startBox: ContainerBox; corner?: BoxCorner} | null
-    >(null);
-    const [containerPreview, setContainerPreview] = useState<ContainerBox | null>(null);
+    // Containers are moved by their title and resized by their corners.
     const [renamingContainer, setRenamingContainer] = useState<string | null>(null);
     const [containerName, setContainerName] = useState('');
 
     const beginContainerDrag = useCallback((
-        event: React.PointerEvent, mode: 'move' | 'resize', stableid: string, box: ContainerBox,
-        corner?: BoxCorner
+        event: React.PointerEvent, mode: 'move' | 'resize', stableid: string, before: ContainerBox,
+        corner: BoxCorner = 'se'
     ) => {
         if (disabled || containerMoveLockedForMe(stableid)) {
             return;
         }
         event.stopPropagation();
-        (event.target as Element).setPointerCapture?.(event.pointerId);
-        setContainerDrag({
-            mode, stableid, start: toSvgPoint(event.clientX, event.clientY), startBox: box, corner,
-        });
-        setContainerPreview(box);
-    }, [disabled, containerMoveLockedForMe, toSvgPoint]);
-
-    const onContainerDragMove = useCallback((event: React.PointerEvent) => {
-        if (!containerDrag) {
-            return;
-        }
-        event.stopPropagation();
-        dragTo({x: event.clientX, y: event.clientY}, at => {
+        const start = toSvgPoint(event.clientX, event.clientY);
+        take(event, {kind: 'container', stableid, box: before}, at => {
             const p = toSvgPoint(at.x, at.y);
-            const dx = p.x - containerDrag.start.x;
-            const dy = p.y - containerDrag.start.y;
-            setContainerPreview(containerDrag.mode === 'move'
-                ? moveBox(containerDrag.startBox, dx, dy)
-                : resizeBoxCorner(containerDrag.startBox, containerDrag.corner ?? 'se', dx, dy));
+            const [dx, dy] = [p.x - start.x, p.y - start.y];
+            return {kind: 'container', stableid, box: mode === 'move'
+                ? moveBox(before, dx, dy) : resizeBoxCorner(before, corner, dx, dy)};
+        }, ({box}) => {
+            // A click that only selects is a drag of no distance. Saving it would raise the
+            // revision, the next edit would be refused as outdated, and the reload would
+            // drop the selection.
+            if ((['x', 'y', 'w', 'h'] as const).some(side => Math.abs(box[side] - before[side]) > 0.5)) {
+                latest.current.props.onUpdateContainer?.(stableid, serializeGeometry(box));
+            }
         });
-    }, [containerDrag, toSvgPoint, dragTo]);
-
-    const onContainerDragUp = useCallback((event: React.PointerEvent) => {
-        if (!containerDrag) {
-            return;
-        }
-        event.stopPropagation();
-        const box = containerPreview;
-        const start = containerDrag.startBox;
-        const dragged = containerDrag.stableid;
-        dragEnd();
-        setContainerDrag(null);
-        setContainerPreview(null);
-        // A click that only selects is a drag of no distance. Saving it would raise the
-        // revision, the next edit would be refused as outdated, and the reload would
-        // drop the selection.
-        const changed = !!box && (
-            Math.abs(box.x - start.x) > 0.5 || Math.abs(box.y - start.y) > 0.5
-            || Math.abs(box.w - start.w) > 0.5 || Math.abs(box.h - start.h) > 0.5
-        );
-        if (box && changed && props.onUpdateContainer) {
-            props.onUpdateContainer(dragged, serializeGeometry(box));
-        }
-    }, [containerDrag, containerPreview, props.onUpdateContainer, dragEnd]);
+    }, [disabled, containerMoveLockedForMe, toSvgPoint, take]);
 
     const startRenameContainer = useCallback((stableid: string, current: string) => {
         if (disabled) {
@@ -477,7 +455,7 @@ export function CanvasView(props: Props): React.ReactElement {
         props.onRenameContainer?.(stableid, containerName.trim());
     }, [containerName, props.onRenameContainer]);
 
-    const onNodePointerDown = useCallback(async (event: React.PointerEvent, stableid: string, label: string) => {
+    const onNodePointerDown = useCallback((event: React.PointerEvent, stableid: string, label: string) => {
         if (event.button > 0) {
             return;
         }
@@ -501,9 +479,6 @@ export function CanvasView(props: Props): React.ReactElement {
             // blur our editor a few ms after it mounts — the diagnosed race).
             event.preventDefault();
             vdbg('node-startEditing', stableid);
-            setDragId(null);
-            setDragPos(null);
-            setMoved(false);
             editValueRef.current = label;
             setEditValue(label);
             dispatchInteraction({kind: 'startEditing', target: {kind: 'node', id: stableid}});
@@ -514,159 +489,46 @@ export function CanvasView(props: Props): React.ReactElement {
         if (disabled || lockedByOther(stableid) || nodeMoveLockedForMe(stableid)) {
             return;
         }
-        // Capture the pointer and start the drag before any await. If the pointer were
-        // released while the lock is still being fetched, onPointerUp would find no drag
-        // to end, and the node would follow the next bare pointermove. The lock is
-        // fetched in the background; if it is refused, the drag is cancelled.
         event.preventDefault();
-        (event.target as Element).setPointerCapture(event.pointerId);
-        setDragId(stableid);
         const at = positionOf(stableid);
         const held = toSvgPoint(event.clientX, event.clientY);
         // The node stays where it has been taken hold of. It does not jump to the pointer.
-        grip.current = {x: at.x - held.x, y: at.y - held.y, clientX: event.clientX, clientY: event.clientY};
-        setDragPos(at);
-        setMoved(false);
-        if (beginEdit) {
-            const dragToken = stableid;
-            void beginEdit('node', stableid).then(granted => {
-                if (!granted) {
-                    // Lock refused: drop the drag if it is still the same one and
-                    // has not become an actual move.
-                    setDragId(cur => (cur === dragToken && !movedRef.current ? null : cur));
-                }
-            });
-        }
-    }, [disabled, adds, mark, lockedByOther, nodeMoveLockedForMe, beginEdit, positionOf, toSvgPoint]);
+        const grip = {x: at.x - held.x, y: at.y - held.y};
+        take(event, {kind: 'node', id: stableid, at}, client => {
+            const p = toSvgPoint(client.x, client.y);
+            return {kind: 'node', id: stableid, at: withinReach({x: Math.round(p.x + grip.x), y: Math.round(p.y + grip.y)})};
+        }, last => latest.current.props.onNodeMoved(stableid, last.at), {leased: stableid, threshold: DRAG_START});
+    }, [disabled, adds, mark, lockedByOther, nodeMoveLockedForMe, positionOf, toSvgPoint, take]);
 
-    const onHandlePointerDown = useCallback(async (
-        event: React.PointerEvent, stableid: string, label: string
-    ) => {
+    const onHandlePointerDown = useCallback((event: React.PointerEvent, stableid: string, label: string) => {
         event.stopPropagation();
         if (disabled || lockedByOther(stableid) || nodeMoveLockedForMe(stableid) || !onNodeResized) {
             return;
         }
-        // Arm the resize synchronously (same reasoning as onNodePointerDown): the
-        // lock is acquired in the background, never before capture/arming.
         event.preventDefault();
-        (event.target as Element).setPointerCapture(event.pointerId);
-        setResizeId(stableid);
-        setResizeSize(sizeOf(stableid, label));
-        if (beginEdit) {
-            const token = stableid;
-            void beginEdit('node', stableid).then(granted => {
-                if (!granted) {
-                    setResizeId(cur => (cur === token ? null : cur));
-                }
-            });
-        }
-    }, [disabled, lockedByOther, nodeMoveLockedForMe, onNodeResized, beginEdit, sizeOf]);
+        // It grows about its middle, so a drag from any corner behaves the same.
+        const centre = positionOf(stableid);
+        take(event, {kind: 'size', id: stableid, size: sizeOf(stableid, label)}, client => {
+            const p = toSvgPoint(client.x, client.y);
+            return {kind: 'size', id: stableid, size: clampSize(2 * Math.abs(p.x - centre.x), 2 * Math.abs(p.y - centre.y))};
+        }, last => latest.current.props.onNodeResized?.(stableid, last.size), {leased: stableid});
+    }, [disabled, lockedByOther, nodeMoveLockedForMe, onNodeResized, positionOf, sizeOf, toSvgPoint, take]);
 
-    const onPointerMove = useCallback((event: React.PointerEvent) => {
-        if (viewport.onPointerMove(event)) {
-            return;
+    const onPointerMove = (event: React.PointerEvent): void => {
+        if (!viewport.onPointerMove(event)) {
+            arm.move(event);
         }
-        const client = {x: event.clientX, y: event.clientY};
-        if (lasso !== null) {
-            dragTo(client, at => setLasso({...lasso, box: boxFromDrag(lasso.start, toSvgPoint(at.x, at.y))}));
-            return;
+    };
+    const onPointerUp = (event: React.PointerEvent): void => {
+        if (!viewport.onPointerUp(event)) {
+            arm.release(event);
         }
-        if (connectFrom !== null) {
-            dragTo(client, at => setConnectTo(toSvgPoint(at.x, at.y)));
-            return;
-        }
-        if (resizeId !== null) {
-            // Centre-anchored resize: the box grows symmetrically about its
-            // position, so a drag from any corner behaves the same.
-            const centre = positionOf(resizeId);
-            dragTo(client, at => {
-                const p = toSvgPoint(at.x, at.y);
-                setResizeSize(clampSize(2 * Math.abs(p.x - centre.x), 2 * Math.abs(p.y - centre.y)));
-            });
-            return;
-        }
-        if (dragId === null) {
-            return;
-        }
-        const {current: held} = grip;
-        if (!movedRef.current && Math.hypot(client.x - held.clientX, client.y - held.clientY) < DRAG_START) {
-            return;
-        }
-        movedRef.current = true;
-        setMoved(true);
-        dragTo(client, at => {
-            const p = toSvgPoint(at.x, at.y);
-            setDragPos(withinReach({x: Math.round(p.x + held.x), y: Math.round(p.y + held.y)}));
-        });
-    }, [viewport, lasso, connectFrom, resizeId, dragId, positionOf, toSvgPoint, dragTo]);
-
-    const onPointerUp = useCallback((event: React.PointerEvent) => {
-        dragEnd();
-        if (viewport.onPointerUp(event)) {
-            return;
-        }
-        if (connectFrom !== null) {
-            const target = connectTo ? nodeAt(connectTo) : null;
-            if (target && target !== connectFrom && onCreateRelation) {
-                onCreateRelation(connectFrom, target);
-            }
-            setConnectFrom(null);
-            setConnectTo(null);
-            return;
-        }
-        if (resizeId !== null) {
-            if (resizeSize && onNodeResized) {
-                onNodeResized(resizeId, resizeSize);
-            }
-            if (endEdit) {
-                void endEdit('node', resizeId);
-            }
-            setResizeId(null);
-            setResizeSize(null);
-            return;
-        }
-        if (dragId !== null && dragPos && moved) {
-            onNodeMoved(dragId, dragPos);
-        }
-        if (dragId !== null && endEdit) {
-            void endEdit('node', dragId);
-        }
-        setDragId(null);
-        setDragPos(null);
-        setMoved(false);
-    }, [viewport, dragEnd, connectFrom, connectTo, nodeAt, onCreateRelation,
-        resizeId, resizeSize, onNodeResized, dragId, dragPos, moved, onNodeMoved, endEdit]);
-
-    // Safety net: if the pointer capture is lost or the gesture is cancelled
-    // (pointercancel, e.g. a context menu or an interrupted touch), a drag that
-    // was armed but never received its pointerup would otherwise stay latched and
-    // the node would follow the bare cursor. Clear it and release any lock.
-    const abortDrag = useCallback(() => {
-        dragEnd();
-        setConnectFrom(null);
-        setConnectTo(null);
-        setContainerDrag(null);
-        setContainerPreview(null);
-        setDrawStart(null);
-        setDrawBox(null);
-        setLasso(null);
-        if (dragIdRef.current !== null) {
-            if (endEdit) {
-                void endEdit('node', dragIdRef.current);
-            }
-            setDragId(null);
-            setDragPos(null);
-            setMoved(false);
-        }
-        if (resizeIdRef.current !== null) {
-            if (endEdit) {
-                void endEdit('node', resizeIdRef.current);
-            }
-            setResizeId(null);
-            setResizeSize(null);
-        }
-    }, [endEdit, dragEnd]);
-    abortRef.current = abortDrag;
+    };
+    // The browser takes the pointer away, for a context menu or a gesture of its own.
+    const onPointerCancel = (event: React.PointerEvent): void => {
+        viewport.onPointerUp(event);
+        arm.cancel(event.pointerId);
+    };
 
     // Begin dragging a new connection out of a node's connector dock.
     const startConnect = useCallback((event: React.PointerEvent, stableid: string) => {
@@ -675,17 +537,25 @@ export function CanvasView(props: Props): React.ReactElement {
             return;
         }
         event.preventDefault();
-        (event.target as Element).setPointerCapture(event.pointerId);
-        setConnectFrom(stableid);
-        setConnectTo(toSvgPoint(event.clientX, event.clientY));
-    }, [disabled, lockedByOther, onCreateRelation, toSvgPoint]);
+        const to = (at: Point): Shown<Extract<Dragged, {kind: 'connection'}>> =>
+            ({kind: 'connection', from: stableid, to: toSvgPoint(at.x, at.y)});
+        take(event, to({x: event.clientX, y: event.clientY}), to, last => {
+            const target = latest.current.nodeAt(last.to);
+            if (target && target !== stableid) {
+                latest.current.props.onCreateRelation?.(stableid, target);
+            }
+        });
+    }, [disabled, lockedByOther, onCreateRelation, toSvgPoint, take]);
+
+    const markWithin = useRef<(box: ContainerBox) => void>(() => undefined);
 
     // Pointer-down on free space: clear the selection and move the picture.
     const onBackgroundPointerDown = (event: React.PointerEvent): void => {
         if (adds(event)) {
             const start = toSvgPoint(event.clientX, event.clientY);
-            svgRef.current?.setPointerCapture?.(event.pointerId);
-            setLasso({start, box: {...start, w: 0, h: 0}});
+            take(event, {kind: 'frame', box: {...start, w: 0, h: 0}},
+                at => ({kind: 'frame', box: boxFromDrag(start, toSvgPoint(at.x, at.y))}),
+                last => markWithin.current(last.box), {target: svgRef.current});
             return;
         }
         dispatchInteraction({kind: 'clear'});
@@ -693,12 +563,8 @@ export function CanvasView(props: Props): React.ReactElement {
         viewport.startPan(event);
     };
 
-    /** Add what lies completely in the frame that has been drawn. */
-    const endLasso = (): void => {
-        if (!lasso) {
-            return;
-        }
-        const {box} = lasso;
+    /** Add what lies completely in a frame that has been drawn. */
+    markWithin.current = box => {
         const inside = (x: number, y: number, w: number, h: number): boolean =>
             x >= box.x && y >= box.y && x + w <= box.x + box.w && y + h <= box.y + box.h;
         const found = state.nodes.filter(node => {
@@ -711,7 +577,6 @@ export function CanvasView(props: Props): React.ReactElement {
             return own !== null && inside(own.x, own.y, own.w, own.h);
         }).map(container => container.stableid);
         setMarked(new Set([...selection, ...found, ...boxes]));
-        setLasso(null);
     };
 
     // Begin inline editing of a node's label (double-click on its text).
@@ -816,20 +681,19 @@ export function CanvasView(props: Props): React.ReactElement {
     }, []);
 
     // Escape while something is dragged takes it back to where it was, without a word to the server.
-    const dragging = dragId !== null || resizeId !== null || containerDrag !== null || drawStart !== null
-        || connectFrom !== null || lasso !== null;
+    const dragging = dragged !== null;
     useEffect(() => {
         if (!dragging) {
             return undefined;
         }
         const onKey = (event: KeyboardEvent): void => {
             if (event.key === 'Escape') {
-                abortDrag();
+                arm.cancel();
             }
         };
         document.addEventListener('keydown', onKey, true);
         return () => document.removeEventListener('keydown', onKey, true);
-    }, [dragging, abortDrag]);
+    }, [dragging, arm]);
 
     const selectRelation = useCallback((event: React.PointerEvent, stableid: string) => {
         event.stopPropagation();
@@ -885,9 +749,9 @@ export function CanvasView(props: Props): React.ReactElement {
             aria-describedby={`${uid}-desc`}
             onPointerDownCapture={viewport.onPointerDownCapture}
             onPointerMove={onPointerMove}
-            onPointerUp={event => { endLasso(); onPointerUp(event); }}
-            onPointerCancel={abortDrag}
-            onLostPointerCapture={abortDrag}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerCancel}
+            onLostPointerCapture={event => arm.cancel(event.pointerId)}
             onKeyDown={onKeyDown}
         >
             <title id={`${uid}-title`}>{t('editor:canvasaria')}</title>
@@ -921,8 +785,7 @@ export function CanvasView(props: Props): React.ReactElement {
                 interaction={interaction}
                 marked={marked}
                 disabled={disabled}
-                preview={containerDrag && containerPreview
-                    ? {stableid: containerDrag.stableid, box: containerPreview} : null}
+                preview={dragged?.kind === 'container' ? dragged : null}
                 renaming={renamingContainer}
                 name={containerName}
                 onName={setContainerName}
@@ -939,8 +802,6 @@ export function CanvasView(props: Props): React.ReactElement {
                     return true;
                 }}
                 onDragStart={beginContainerDrag}
-                onDragMove={onContainerDragMove}
-                onDragEnd={onContainerDragUp}
                 resizable={props.onUpdateContainer !== undefined}
             />
 
@@ -1144,13 +1005,13 @@ export function CanvasView(props: Props): React.ReactElement {
                 );
             })}
 
-            {connectFrom !== null && connectTo && (
+            {dragged?.kind === 'connection' && (
                 <line
                     className="vimipad-canvas-connectline"
-                    x1={positionOf(connectFrom).x}
-                    y1={positionOf(connectFrom).y}
-                    x2={connectTo.x}
-                    y2={connectTo.y}
+                    x1={positionOf(dragged.from).x}
+                    y1={positionOf(dragged.from).y}
+                    x2={dragged.to.x}
+                    y2={dragged.to.y}
                     stroke={selColor}
                     strokeWidth={2}
                     strokeDasharray="6 4"
@@ -1169,8 +1030,8 @@ export function CanvasView(props: Props): React.ReactElement {
                     if (!isLocked(container.metadatajson)) {
                         return null;
                     }
-                    const box = (containerDrag?.stableid === container.stableid && containerPreview)
-                        ? containerPreview
+                    const box = dragged?.kind === 'container' && dragged.stableid === container.stableid
+                        ? dragged.box
                         : parseGeometry(container.geometryjson);
                     if (!box) {
                         return null;
@@ -1222,8 +1083,8 @@ export function CanvasView(props: Props): React.ReactElement {
                     // detaching to the committed geometry and snapping back on
                     // release (the "menu jumps around" bug on overlapping
                     // containers, where a stray nudge starts a move).
-                    const box = (containerDrag?.stableid === container.stableid && containerPreview)
-                        ? containerPreview
+                    const box = dragged?.kind === 'container' && dragged.stableid === container.stableid
+                        ? dragged.box
                         : parseGeometry(container.geometryjson);
                     if (!box) {
                         return null;
@@ -1342,10 +1203,10 @@ export function CanvasView(props: Props): React.ReactElement {
                 );
             })()}
 
-            {lasso && (
+            {dragged?.kind === 'frame' && (
                 <rect
                     className="vimipad-canvas-lasso"
-                    {...{x: lasso.box.x, y: lasso.box.y, width: lasso.box.w, height: lasso.box.h}}
+                    {...{x: dragged.box.x, y: dragged.box.y, width: dragged.box.w, height: dragged.box.h}}
                     fill="rgba(37, 99, 235, 0.08)"
                     stroke={selColor}
                     strokeDasharray="4 3"
@@ -1366,15 +1227,13 @@ export function CanvasView(props: Props): React.ReactElement {
                         fill="rgba(38, 50, 56, 0.04)"
                         style={{touchAction: 'none', cursor: 'crosshair'}}
                         onPointerDown={onDrawDown}
-                        onPointerMove={onDrawMove}
-                        onPointerUp={onDrawUp}
                     />
-                    {drawBox && (
+                    {dragged?.kind === 'drawing' && (
                         <rect
-                            x={drawBox.x}
-                            y={drawBox.y}
-                            width={drawBox.w}
-                            height={drawBox.h}
+                            x={dragged.box.x}
+                            y={dragged.box.y}
+                            width={dragged.box.w}
+                            height={dragged.box.h}
                             rx={8}
                             fill="rgba(120, 144, 156, 0.12)"
                             stroke="rgba(84, 110, 122, 0.9)"

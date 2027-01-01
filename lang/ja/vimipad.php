@@ -299,6 +299,7 @@ $string['editor:node'] = 'ノード';
 $string['editor:nodelabel'] = '概念のラベル';
 $string['editor:norelations'] = 'リレーションはまだありません。概念を追加してから接続してください。';
 $string['editor:normalview'] = '通常表示';
+$string['editor:noroom'] = 'そのコンテナ内には、「{$a}」のコピーを配置するスペースがありません。何も変更されていません。コンテナを大きくするか、コンテナ内の何かを移動させてください。';
 $string['editor:object'] = '目的語';
 $string['editor:readonly'] = 'このマップは読み取り専用で表示しています。編集は無効です。';
 $string['editor:redo'] = 'やり直し';

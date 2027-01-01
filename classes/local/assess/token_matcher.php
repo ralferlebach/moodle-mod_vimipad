@@ -28,6 +28,9 @@ namespace mod_vimipad\local\assess;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class token_matcher implements matcher {
+    /** @var array[] For each label its normalised form and its distinct words as keys. Taking a label apart is what costs time. */
+    private array $labels = [];
+
     /**
      * The Jaccard word-overlap of two labels.
      *
@@ -36,30 +39,25 @@ class token_matcher implements matcher {
      * @return float
      */
     public function weight(string $a, string $b): float {
-        $na = exact_matcher::normalise($a);
-        if ($na !== '' && $na === exact_matcher::normalise($b)) {
+        [$na, $ta] = $this->labels[$a] ??= self::parts($a);
+        [$nb, $tb] = $this->labels[$b] ??= self::parts($b);
+        if ($na !== '' && $na === $nb) {
             // Also labels without a word in them, such as "+".
             return 1.0;
         }
-        $ta = self::tokens($a);
-        $tb = self::tokens($b);
-        if (empty($ta) || empty($tb)) {
-            return 0.0;
-        }
-        $intersection = count(array_intersect($ta, $tb));
-        $union = count(array_unique(array_merge($ta, $tb)));
-        return $union > 0 ? $intersection / $union : 0.0;
+        $common = count(array_intersect_key($ta, $tb));
+        return $common === 0 ? 0.0 : $common / (count($ta) + count($tb) - $common);
     }
 
     /**
-     * Split a normalised label into distinct word tokens.
+     * What is compared of a label.
      *
      * @param string $value The raw label.
-     * @return string[]
+     * @return array The normalised label, and its distinct words as keys.
      */
-    private static function tokens(string $value): array {
+    private static function parts(string $value): array {
         $normalised = exact_matcher::normalise($value);
-        $parts = preg_split('/[^\p{L}\p{M}\p{N}]+/u', $normalised, -1, PREG_SPLIT_NO_EMPTY);
-        return $parts ? array_values(array_unique($parts)) : [];
+        $words = preg_split('/[^\p{L}\p{M}\p{N}]+/u', $normalised, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        return [$normalised, array_fill_keys($words, true)];
     }
 }

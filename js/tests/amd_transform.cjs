@@ -25,9 +25,17 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 
-const {transformSync} = require('esbuild');
+const {createHash} = require('crypto');
+const {readFileSync} = require('fs');
+const {transformSync, version} = require('esbuild');
+
+const self = readFileSync(__filename);
 
 module.exports = {
+    // Jest keeps translations and does not notice by itself when this file changes. Without this it went on with
+    // the old ones, whose lines are not ours.
+    getCacheKey: (source, filename, {configString, instrument}) => createHash('sha256')
+        .update([self, version, source, filename, configString, String(instrument)].join('\0')).digest('hex'),
     process: (source, filename) => {
         const {code, map} = transformSync(source.replace(/\brequire\(\[/g, 'window.require(['), {
             format: 'cjs', sourcefile: filename, sourcemap: 'external', target: 'node20',

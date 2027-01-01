@@ -20,7 +20,7 @@
 
 import {Browser, CDPSession, expect, Locator, Page, test} from '@playwright/test';
 import {readEnv} from './support/env';
-import {addConcept, canvasNode, login, openEditor, openTab, scriptsReady, storedMap, tidyUp} from './support/vimipad';
+import {addConcept, callService, canvasNode, login, openEditor, openTab, scriptsReady, storedMap, tidyUp} from './support/vimipad';
 
 const env = readEnv();
 
@@ -284,6 +284,123 @@ test('E5 - new and copied concepts of two people get free places, which stay in 
     await Promise.all([ada, ben].map(page => page.context().close()));
 });
 
+test('E6 - what is let go of in the middle of a movement stays exactly there, for everybody and in one step', async({browser}) => {
+    test.setTimeout(150_000);
+    const path = env.storyPaths.dense;
+    const ada = await enter(browser, env.userA, path);
+    await concepts(ada, ['Carried', 'Other']);
+    const ben = await enter(browser, env.userB, path);
+    const cmid = Number(new URLSearchParams(path.split('?')[1]).get('id'));
+    const steps = async(): Promise<{type: string; actor: number}[]> => (await callService<{steps: {type: string; actor: number}[]}>(
+        ada, 'mod_vimipad_get_history', {cmid, workspaceid: (await storedMap(ada, path)).workspaceid})).data!.steps;
+    const saved: string[] = [];
+    ada.on('request', request => {
+        if ((request.postData() ?? '').includes('mod_vimipad_save_layout')) {
+            saved.push(request.url());
+        }
+    });
+    /** All of a drag within one task of the browser, so that it cannot draw in between. */
+    const atOnce = (label: string, way: [string, number, number][]): Promise<void> => canvasNode(ada, label).evaluate((node, events) => {
+        const box = node.getBoundingClientRect();
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+        const target = node.querySelector('rect, ellipse, path')!;
+        events.forEach(([type, dx, dy]) => target.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: x + dx, clientY: y + dy,
+        })));
+        // With a real release the browser does this by itself.
+        target.releasePointerCapture(1);
+    }, way);
+    const start = await placeOf(ada, 'Carried');
+    const before = await steps();
+    const revision = (await storedMap(ada, path)).revision;
+    const unit = 1 / await scale(ada);
+    const at = (dx: number, dy: number): {x: number; y: number} => ({x: Math.round(start.x + dx * unit), y: Math.round(start.y + dy * unit)});
+    const near = (is: {x: number; y: number}, should: {x: number; y: number}): void => {
+        expect(Math.abs(is.x - should.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(is.y - should.y)).toBeLessThanOrEqual(1);
+    };
+    const ways: [[string, number, number][], [number, number]][] = [
+        // Two movements and the release; the first is too small to be one.
+        [[['pointerdown', 0, 0], ['pointermove', 1, 0], ['pointermove', 90, 60], ['pointerup', 90, 60]], [90, 60]],
+        // The last step comes with the release only.
+        [[['pointerdown', 0, 0], ['pointermove', -50, -20], ['pointerup', -60, -30]], [30, 30]],
+    ];
+    for (const [i, [way, to]] of ways.entries()) {
+        await atOnce('Carried', way);
+        await expect.poll(() => saved.length, {timeout: 15_000}).toBe(i + 1);
+        const shown = await placeOf(ada, 'Carried');
+        near(shown, at(...to));
+        await expect.poll(async() => (await storedMap(ada, path)).places.Carried, {timeout: 15_000}).toEqual(shown);
+        await expect.poll(async() => {
+            const {x, y} = await placeOf(ben, 'Carried');
+            return [Math.round(x), Math.round(y)];
+        }, {timeout: 30_000}).toEqual([shown.x, shown.y]);
+    }
+    const last = await placeOf(ada, 'Carried');
+
+    // Clicks and drags that are given up leave nothing behind.
+    await atOnce('Carried', [['pointerdown', 0, 0], ['pointermove', 1, 1], ['pointerup', 1, 1]]);
+    await atOnce('Other', [['pointerdown', 0, 0], ['pointermove', 80, 40], ['pointercancel', 0, 0], ['pointerup', 80, 40]]);
+    await ada.waitForTimeout(1500);
+    expect(saved).toHaveLength(2);
+    const after = await steps();
+    expect(after.slice(before.length).map(({type}) => type)).toEqual(['', '']);
+    expect(new Set(after.map(({actor}) => actor)).size).toBe(1);
+    expect((await storedMap(ada, path)).revision).toBe(revision);
+    // Nothing is blocked for the other one.
+    await expect(ben.locator('.vimipad-canvas-node-locked')).toHaveCount(0);
+
+    await button(ada, 'Undo').click();
+    await expect.poll(() => placeOf(ada, 'Carried'), {timeout: 15_000}).not.toEqual(last);
+    near(await placeOf(ada, 'Carried'), at(90, 60));
+    await button(ada, 'Redo').click();
+    await expect.poll(() => placeOf(ada, 'Carried'), {timeout: 15_000}).toEqual(last);
+    await expect.poll(async() => (await storedMap(ada, path)).places.Carried, {timeout: 15_000}).toEqual(last);
+    await ada.reload();
+    await expect(canvasNode(ada, 'Carried')).toBeAttached({timeout: 30_000});
+    expect(await placeOf(ada, 'Carried')).toEqual(last);
+    await Promise.all([ada, ben].map(page => page.context().close()));
+});
+
+test('E7 - a copy belongs to the containers of its original, or there is none', async({browser}) => {
+    const path = env.storyPaths.containers;
+    const ada = await enter(browser, env.userA, path);
+    await button(ada, 'Fit to view').click();
+    const nodes = (label: string): Locator => ada.locator('svg.vimipad-canvas .vimipad-canvas-node').filter({hasText: label});
+    const copy = async(label: string): Promise<void> => {
+        await canvas(ada).focus();
+        await ada.keyboard.press('Escape');
+        await nodes(label).first().click();
+        await ada.locator('.vimipad-node-dock').getByRole('button', {name: 'Duplicate'}).click();
+    };
+    const before = await storedMap(ada, path);
+    const picture = await view(ada);
+    await copy('Tight');
+    await expect(ada.locator('.alert-danger')).toContainText('There is no room for a copy of “Tight” in its container');
+    await expect(nodes('Tight')).toHaveCount(1);
+    await expect(button(ada, 'Undo')).toBeDisabled();
+    expect(await view(ada)).toEqual(picture);
+    const same = await storedMap(ada, path);
+    expect([same.revision, same.layoutjson]).toEqual([before.revision, before.layoutjson]);
+
+    await copy('Roomy');
+    await expect(nodes('Roomy')).toHaveCount(2);
+    const places = (): Promise<(string | null)[]> => nodes('Roomy').evaluateAll(all => all.map(node => node.getAttribute('transform')).sort());
+    const shown = await places();
+    for (const place of shown) {
+        const [x, y] = place!.match(/-?[\d.]+/g)!.map(Number);
+        expect(x > 1050 && x < 1550 && y > 480 && y < 880).toBe(true);
+    }
+    await button(ada, 'Undo').click();
+    await expect(nodes('Roomy')).toHaveCount(1);
+    await button(ada, 'Redo').click();
+    await expect(nodes('Roomy')).toHaveCount(2);
+    await ada.reload();
+    await expect(nodes('Roomy')).toHaveCount(2, {timeout: 30_000});
+    expect(await places()).toEqual(shown);
+    await ada.context().close();
+});
+
 test('F1 - with fingers: one moves the picture or a node, two zoom, and a second one ends a drag', async({browser}) => {
     const path = env.storyPaths.touch;
     const page = await enter(browser, env.userA, path, {hasTouch: true, viewport: {width: 900, height: 700}});
@@ -298,11 +415,14 @@ test('F1 - with fingers: one moves the picture or a node, two zoom, and a second
     const at = await middle(canvasNode(page, 'Finger'));
     const before = await placeOf(page, 'Finger');
 
+    // The finger is faster than the page is drawn: nothing here waits for anything, and the browser is slowed down.
+    await cdp.send('Emulation.setCPUThrottlingRate', {rate: 6});
     await touch('touchStart', [[at.x, at.y]]);
-    for (let i = 1; i <= 8; i++) {
-        await touch('touchMove', [[at.x + i * 10, at.y + i * 5]]);
-    }
-    await touch('touchEnd', []);
+    await Promise.all([
+        ...Array.from({length: 8}, (_, i) => touch('touchMove', [[at.x + (i + 1) * 10, at.y + (i + 1) * 5]])),
+        touch('touchEnd', []),
+    ]);
+    await cdp.send('Emulation.setCPUThrottlingRate', {rate: 1});
     const moved = await placeOf(page, 'Finger');
     expect(moved.x - before.x).toBeCloseTo(80, -1);
     expect(moved.y - before.y).toBeCloseTo(40, -1);

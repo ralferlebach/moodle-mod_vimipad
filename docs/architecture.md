@@ -40,6 +40,9 @@ A change, from the browser to the others
 4. The others ask for news every few seconds, or are told by the push service that there are some. They get
    the logged operation. The history of a map is replayed from the same log.
 
+A hint of the push service leads to one request that fetches everything there is. Hints that arrive meanwhile wait for the next one, which comes
+after a second at the earliest, and later if the server answers slowly (`poll_client.ts`). The timer begins anew each time.
+
 If the push service is away, the editor polls and tries to connect again at growing distances. For each attempt it asks
 `get_push_subscription` for a new token, which only somebody gets who may read the map at that moment.
 

@@ -299,6 +299,7 @@ $string['editor:node'] = 'Nó';
 $string['editor:nodelabel'] = 'Etiqueta do conceito';
 $string['editor:norelations'] = 'Ainda não há relações. Adicione conceitos e depois ligue-os.';
 $string['editor:normalview'] = 'Vista normal';
+$string['editor:noroom'] = 'Não há espaço para uma cópia de «{$a}» no seu contentor. Nada foi alterado. Aumente o tamanho do contentor ou retire algo de dentro dele.';
 $string['editor:object'] = 'Objeto';
 $string['editor:readonly'] = 'Está a ver este mapa em modo apenas de leitura. A edição está desativada.';
 $string['editor:redo'] = 'Refazer';

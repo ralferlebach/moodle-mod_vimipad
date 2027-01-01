@@ -273,6 +273,161 @@ describe('PollClient', () => {
         });
     });
 
+    describe('hints', () => {
+        /** A server whose answers take a while, and a client that hears of its changes. */
+        const world = (took = 100): {
+            client: PollClient; requests: number[]; seen: number[]; change: (told?: boolean) => void; fail: {now: boolean};
+        } => {
+            let revision = 0;
+            const [requests, seen]: number[][] = [[], []];
+            const began = Date.now();
+            const fail = {now: false};
+            const client = new PollClient({
+                cmid: 1, workspaceid: 2, adaptive: {min: 10000, max: 10000, base: 10000, adaptive: true},
+                transport: async(_method, args) => {
+                    requests.push(Date.now() - began);
+                    // The server reads what there is when it gets to it, not when it answers.
+                    const answer = result({revision, operations: Array.from({length: revision - Number(args.sincerevision)}, (_, i) =>
+                        ({revision: Number(args.sincerevision) + i + 1, operationtype: 'node_create', payloadjson: '{}', userid: 9}))});
+                    await new Promise(resolve => setTimeout(resolve, took));
+                    if (fail.now) {
+                        throw new Error('away');
+                    }
+                    return answer;
+                },
+                onOperations: operations => seen.push(...operations.map(operation => operation.revision)),
+                onError: () => undefined,
+            });
+            client.start();
+            return {client, requests, seen, fail, change: (told = true) => {
+                revision++;
+                if (told) {
+                    client.hint(revision);
+                }
+            }};
+        };
+        const pass = (ms: number): Promise<void> => jest.advanceTimersByTimeAsync(ms);
+        beforeEach(() => { jest.useFakeTimers(); });
+        afterEach(() => { jest.useRealTimers(); });
+
+        test('one brings the change at once, and the timer begins anew', async() => {
+            const {client, requests, seen, change} = world();
+            await pass(4000);
+            change();
+            await pass(100);
+            expect([requests, seen]).toEqual([[0, 4000], [1]]);
+            // Ten seconds after that answer, not after the one before.
+            await pass(9900);
+            expect(requests).toHaveLength(2);
+            await pass(200);
+            expect(requests).toEqual([0, 4000, 14100]);
+            client.stop();
+        });
+
+        test('many at the same time bring two requests, one after the other, and every change once', async() => {
+            const {client, requests, seen, change} = world();
+            await pass(4000);
+            for (let i = 0; i < 20; i++) {
+                change();
+                await pass(30);
+            }
+            await pass(1000);
+            expect(requests).toEqual([0, 4000, 5000]);
+            expect(seen).toEqual(Array.from({length: 20}, (_, i) => i + 1));
+            client.stop();
+        });
+
+        test.each([[100, 1000], [700, 3500]])('changes that go on are fetched at a distance: answers after %i ms, every %i ms', async(took, every) => {
+            const {client, requests, seen, change} = world(took);
+            await pass(4000);
+            for (let i = 0; i < 90; i++) {
+                change();
+                await pass(100);
+            }
+            await pass(4000);
+            const own = requests.slice(1);
+            expect(own[0]).toBe(4000);
+            // Four times as long as the answer took, but never less than a second.
+            own.slice(1).forEach((at, i) => expect(at - own[i]).toBe(every));
+            // The last one is not forgotten.
+            expect(seen).toEqual(Array.from({length: 90}, (_, i) => i + 1));
+            client.stop();
+        });
+
+        test('with hints the timer does not hurry, but a backlog is fetched quickly', async() => {
+            const answers = [result({}), result({revision: 9, operations: [{revision: 1, operationtype: 'x', payloadjson: '{}', userid: 9}], hasmore: true}),
+                result({revision: 9, operations: [{revision: 9, operationtype: 'x', payloadjson: '{}', userid: 9}]})];
+            const client = new PollClient({
+                cmid: 1, workspaceid: 2, transport: async() => answers.shift() ?? result({revision: 9}),
+                adaptive: {min: 1000, max: 10000, base: 3000, adaptive: true},
+            });
+            client.start();
+            await pass(100);
+            client.hint(9);
+            await pass(10);
+            expect(client.getInterval()).toBe(1000);
+            await pass(1000);
+            expect(client.getRevision()).toBe(9);
+            client.hint(10);
+            await pass(1000);
+            expect(client.getInterval()).toBeGreaterThanOrEqual(3000);
+            client.stop();
+        });
+
+        test('one that tells nothing new brings no request, neither before nor after an answer', async() => {
+            const {client, requests, seen, change} = world();
+            await pass(4000);
+            change();
+            await pass(200);
+            client.hint(1);
+            // The request that is under way brings this one already.
+            await pass(3000);
+            change(false);
+            client.wake();
+            client.hint(2);
+            await pass(3000);
+            expect(requests).toEqual([0, 4000, 7200]);
+            expect(seen).toEqual([1, 2]);
+            client.stop();
+        });
+
+        test('one during a request that knows nothing of it yet brings another one right after it', async() => {
+            const {client, requests, seen, change} = world(300);
+            await pass(100);
+            change();
+            await pass(500);
+            expect([requests, seen]).toEqual([[0, 300], [1]]);
+            client.stop();
+        });
+
+        test('without a revision it asks in any case, as after a breakdown of the hub', async() => {
+            const {client, requests, change} = world();
+            await pass(4000);
+            change(false);
+            client.hint();
+            await pass(200);
+            expect(requests).toEqual([0, 4000]);
+            client.stop();
+            client.hint();
+            await pass(20000);
+            expect(requests).toHaveLength(2);
+        });
+
+        test('after a failure the timer goes on, without asking again and again', async() => {
+            const {client, requests, seen, change, fail} = world();
+            await pass(4000);
+            fail.now = true;
+            change();
+            await pass(5000);
+            expect(requests).toEqual([0, 4000]);
+            fail.now = false;
+            await pass(6000);
+            expect(requests).toHaveLength(3);
+            expect(seen).toEqual([1]);
+            client.stop();
+        });
+    });
+
     describe('behind another tab', () => {
         test('it does not ask, and asks at once when it is seen again', async() => {
             const transport = jest.fn(async() => result());

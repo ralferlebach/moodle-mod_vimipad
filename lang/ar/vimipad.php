@@ -299,6 +299,7 @@ $string['editor:node'] = 'عقدة';
 $string['editor:nodelabel'] = 'تسمية المفهوم';
 $string['editor:norelations'] = 'لا توجد علاقات بعد. أضف مفاهيم ثم اربط بينها.';
 $string['editor:normalview'] = 'العرض العادي';
+$string['editor:noroom'] = 'لا توجد مساحة كافية لنسخة من «{$a}» داخل الحاوية. لم يتم تغيير أي شيء. قم بتوسيع الحاوية أو انقل شيئًا منها.';
 $string['editor:object'] = 'المفعول';
 $string['editor:readonly'] = 'أنت تعرض هذه الخريطة للقراءة فقط. التحرير معطَّل.';
 $string['editor:redo'] = 'إعادة';

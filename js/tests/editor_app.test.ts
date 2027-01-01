@@ -368,6 +368,37 @@ describe('a new or copied node gets a free place', () => {
         expect(piles()).toEqual(before);
     });
 
+    test('no copy if the containers of the original are full: a message, and nothing has happened', async () => {
+        const containers = [
+            {stableid: 'c', type: 'group', label: '', geometryjson: '{"x":500,"y":350,"w":200,"h":100}', metadatajson: ''},
+            {stableid: 'd', type: 'group', label: '', geometryjson: '{"x":100,"y":100,"w":900,"h":700}', metadatajson: ''},
+        ];
+        await start({}, map([node('a', 'Water')], {a: {x: 600, y: 400}}, {containers}));
+        const [before, picture] = [content(), stage.one('svg.vimipad-canvas').getAttribute('viewBox')];
+        await copy('Water');
+        expect(alert()).toBe('editor:noroom');
+        expect(content()).toBe(before);
+        expect([...sent('apply_operation'), ...sent('save_layout')]).toEqual([]);
+        expect(stage.named('editor:undo')).toHaveProperty('disabled', true);
+        expect(stage.one('svg.vimipad-canvas').getAttribute('viewBox')).toBe(picture);
+
+        // With more room it works.
+        await stage.close();
+        stage = new Stage();
+        await start({}, map([node('a', 'Water')], {a: {x: 600, y: 400}}, {containers: [
+            {...containers[0], geometryjson: '{"x":500,"y":350,"w":300,"h":200}'}, containers[1],
+        ]}));
+        await copy('Water');
+        expect(alert()).toBe('');
+        const [, {x, y}] = boxes();
+        expect(x > 500 && x < 800 && y > 350 && y < 550).toBe(true);
+        expect(piles()).toEqual([]);
+        await stage.click(stage.named('editor:undo'));
+        expect(boxes()).toHaveLength(1);
+        await stage.click(stage.named('editor:redo'));
+        expect(boxes()[1]).toMatchObject({x, y});
+    });
+
     test('many new nodes and copies, with long labels, leave everybody in place', async () => {
         await start({}, map([node('a', LONG)], {a: {x: 1200, y: 800}}));
         for (let i = 0; i < 4; i++) {

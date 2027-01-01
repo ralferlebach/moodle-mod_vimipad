@@ -299,6 +299,7 @@ $string['editor:node'] = 'Nodo';
 $string['editor:nodelabel'] = 'Etichetta del concetto';
 $string['editor:norelations'] = 'Ancora nessuna relazione. Aggiungi concetti e poi collegali.';
 $string['editor:normalview'] = 'Vista normale';
+$string['editor:noroom'] = 'Non c\'è spazio sufficiente nel contenitore per una copia di “{$a}”. Non è stata apportata alcuna modifica. Ingrandisci il contenitore oppure sposta qualcosa al di fuori di esso.';
 $string['editor:object'] = 'Oggetto';
 $string['editor:readonly'] = 'Stai visualizzando questa mappa in sola lettura. La modifica è disattivata.';
 $string['editor:redo'] = 'Ripristina';

@@ -8,6 +8,43 @@
 
 
 
+## 1.2.0-dev, build 2026123102
+
+A state for development, not for real use. mod_vimigallery 2026123102 needs it. The other two plugins work with it as they are.
+
+### Added
+- For other plugins: `api\score::similarity()` says how alike two maps are, and `api\submissions::visible()` can leave out the maps, so that a
+  list does not need the memory for all of them. (ralferlebach/moodle-mod_vimigallery#26)
+
+### Fixed
+- Comparing two maps by their contents compares each pair of labels once. Before, every relation took its labels apart again for each other
+  relation, and two maps with 200 concepts needed more than 30 seconds. The results are the same.
+  (ralferlebach/moodle-mod_vimigallery#26)
+
+## 1.2.0-dev, build 2026123101
+
+A state for development, not for real use. The other three plugins work with it as they are.
+
+### Changed
+- A copy always belongs to the same containers as its original. If they have no room left, there is no copy, a message says why, and nothing has
+  been changed. Before, the copy was put outside of them. (#60)
+- With push switched on the server gets fewer requests. Several hints in a short time are followed by one request that fetches everything, no client asks
+  twice at the same time, and the slower the server answers, the longer the distance. A single change arrives as quickly as before. (#63)
+
+### Fixed
+- What is let go of in the middle of a quick movement stays where the pointer is. If the last movement and the release came before the browser had
+  drawn again, that movement was lost. This goes for concepts, sizes, new relations, containers and the frame for a selection. (#62, #51)
+- If somebody else holds a concept already, it goes back to its place, also when the answer comes only after the release. Before, the movement was
+  stored nevertheless. (#62)
+- Pressing a corner of a concept without moving it no longer stores its size again. (#62)
+- With a pen and a hand on the screen only the pointer that carries something moves it. A finger that the browser takes away no longer
+  counts as a second one later on. (#62)
+
+### Build and tests
+- Jest kept old translations of the AMD modules after a change of the converter, so that a machine with such a cache counted 141 lines and a
+  fresh one 124. The converter is part of the key of the cache now. (#42)
+- `tests/load/push.mjs` tells where the requests come from, and with `TIMING` how long the server works on them. (#63)
+
 ## 1.2.0-dev, build 2026123100
 
 A state for development, not for real use. Update all four plugins together.

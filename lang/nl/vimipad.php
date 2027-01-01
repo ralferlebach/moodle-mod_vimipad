@@ -299,6 +299,7 @@ $string['editor:node'] = 'Knoop';
 $string['editor:nodelabel'] = 'Conceptlabel';
 $string['editor:norelations'] = 'Nog geen relaties. Voeg concepten toe en verbind ze vervolgens.';
 $string['editor:normalview'] = 'Normale weergave';
+$string['editor:noroom'] = 'Er is geen ruimte voor een kopie van “{$a}” in de bijbehorende container. Er is niets gewijzigd. Maak de container groter of verplaats iets uit de container.';
 $string['editor:object'] = 'Object';
 $string['editor:readonly'] = 'Je bekijkt deze kaart alleen-lezen. Bewerken is uitgeschakeld.';
 $string['editor:redo'] = 'Opnieuw';

@@ -299,6 +299,7 @@ $string['editor:node'] = 'Вузол';
 $string['editor:nodelabel'] = 'Позначка поняття';
 $string['editor:norelations'] = 'Зв’язків ще немає. Додайте поняття, а потім з’єднайте їх.';
 $string['editor:normalview'] = 'Звичайний перегляд';
+$string['editor:noroom'] = 'У контейнері немає місця для копії «{$a}». Нічого не було змінено. Збільште розмір контейнера або перемістіть з нього щось.';
 $string['editor:object'] = 'Об’єкт';
 $string['editor:readonly'] = 'Ви переглядаєте цю карту лише для читання. Редагування вимкнено.';
 $string['editor:redo'] = 'Повторити';

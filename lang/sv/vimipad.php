@@ -299,6 +299,7 @@ $string['editor:node'] = 'Nod';
 $string['editor:nodelabel'] = 'Begreppsetikett';
 $string['editor:norelations'] = 'Inga relationer ännu. Lägg till begrepp och koppla dem sedan.';
 $string['editor:normalview'] = 'Normal vy';
+$string['editor:noroom'] = 'Det finns inte plats för en kopia av ”{$a}” i dess container. Ingenting har ändrats. Gör containern större eller flytta något ur den.';
 $string['editor:object'] = 'Objekt';
 $string['editor:readonly'] = 'Du visar denna karta skrivskyddad. Redigering är inaktiverad.';
 $string['editor:redo'] = 'Gör om';

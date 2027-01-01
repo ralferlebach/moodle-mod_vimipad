@@ -96,8 +96,11 @@ wenn alles gespeichert ist: ein Import meldet jede Map einmal am Ende, ein abgeb
 gar nichts.
 
 **Lohnt sich das?** Push macht das gemeinsame Arbeiten schneller, entlastet den Server aber nicht: Beim Arbeiten fallen
-sogar mehr Abfragen an. Sinnvoll für kleine Gruppen, die gleichzeitig an einer Map arbeiten, wenn der Server Reserven
-hat. Messung: [`tests/load/README.md`](../tests/load/README.md).
+etwas mehr Abfragen an. Treffen viele Hinweise kurz nacheinander ein, holt eine Abfrage alles zusammen, und je langsamer
+der Server antwortet, desto größer werden die Abstände. Sinnvoll für kleine Gruppen, die gleichzeitig an einer Map arbeiten,
+wenn der Server Reserven hat. **Empfehlung:** Push ausgeschaltet lassen, bis die eigene Anlage gemessen ist. Auf einem Server mit zwei
+Kernen und acht PHP-Prozessen war bei 40 Personen, die im selben Moment schreiben, die Grenze von 1500 ms gerade noch eingehalten, für mehr
+ist keine Reserve da. Messung: [`tests/load/README.md`](../tests/load/README.md).
 
 **Warum Mercure:** ein einzelnes, eigenständiges Go-Binary (Caddy-basiert, mit
 eigenem TLS) — **keine Abhängigkeit von nginx oder Apache**, keine mitgelieferte

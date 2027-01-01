@@ -17,7 +17,7 @@
  * Where a new or copied node goes: to a free place close by, in what is seen of the map.
  *
  * Nothing else moves for it. In the way are nodes, relations with their labels, and containers: a new
- * node belongs to none, and a copy to those of its original, as long as there is room in them.
+ * node belongs to none, and a copy to exactly those of its original. If they are full, there is no copy.
  *
  * @module     mod_vimipad/graph/insertion
  * @copyright  2026 Ralf Erlebach
@@ -33,7 +33,7 @@ import {Point, Size} from '../types';
 import {withinReach} from './autolayout';
 import {CANVAS_HEIGHT, CANVAS_WIDTH, MAX_COORDINATE} from './canvas_size';
 import {lineTouches} from './tidy/lines';
-import {boxOf, corners, inEllipse, Item, nearestFree, overlap} from './tidy/space';
+import {boxOf, contains, corners, inEllipse, Item, nearestFree, overlap} from './tidy/space';
 
 /** How far a new node is from the middle of what is seen, as far as there is room. */
 const RING = 170;
@@ -84,9 +84,10 @@ function common(a: ContainerBox, b: ContainerBox): ContainerBox {
  * Find a free place for a new or copied node.
  *
  * @param insertion What is to be put where.
- * @returns The middle of the place. It is outside of what is seen if there is no room left in there.
+ * @returns The middle of the place. It is outside of what is seen if there is no room left in there. Null
+ *     if there is none at all, or none within the containers that the original of a copy belongs to.
  */
-export function freePlace(insertion: Insertion): Point {
+export function freePlace(insertion: Insertion): Point | null {
     const {map, size, original} = insertion;
     const view = common(insertion.view ?? USUAL_VIEW, WORLD);
     const placed = placeMap(map);
@@ -106,8 +107,9 @@ export function freePlace(insertion: Insertion): Point {
         }
     });
 
-    // The containers of the original, and all others.
+    // Where a copy has to be to belong to the containers of its original, and all other containers.
     const inside: ContainerBox[] = [];
+    const own = original === undefined ? null : boxOf({...item, ...positionOf(original)});
     const round: ContainerBox[] = [];
     const titles: ContainerBox[] = [];
     const outside: ContainerBox[] = [];
@@ -120,8 +122,11 @@ export function freePlace(insertion: Insertion): Point {
             outside.push(box);
             return;
         }
-        inside.push(box);
-        if (parseNodeStyle(container.metadatajson).shape === 'ellipse') {
+        // The original belongs to it with its middle. If it reaches beyond the edge, the copy may as well.
+        const whole = own !== null && contains(box, own);
+        inside.push(whole ? box : {x: box.x - size.w / 2, y: box.y - size.h / 2, w: box.w + size.w, h: box.h + size.h});
+        if (parseNodeStyle(container.metadatajson).shape === 'ellipse'
+            && own !== null && corners(own).every(corner => inEllipse(corner, box, 1))) {
             round.push(box);
         }
         if (container.label) {
@@ -129,11 +134,13 @@ export function freePlace(insertion: Insertion): Point {
         }
     });
 
-    const search = (within: ContainerBox, obstacles: ContainerBox[], shapes: ContainerBox[]): Point | null => nearestFree(item, {
+    const search = (
+        within: ContainerBox, obstacles: ContainerBox[], shapes: ContainerBox[], everywhere = shapes.length > 0
+    ): Point | null => nearestFree(item, {
         within,
         // A place has to be free, and what is further away than that cannot be in the way.
         obstacles: obstacles.filter(box => overlap(box, within)),
-        grid: shapes.length > 0 ? within : undefined,
+        grid: everywhere ? within : undefined,
         allowed: at => {
             const box = boxOf({...item, ...at});
             return shapes.every(shape => corners(box).every(corner => inEllipse(corner, shape, 1)))
@@ -144,17 +151,16 @@ export function freePlace(insertion: Insertion): Point {
     if (inside.length > 0) {
         const room = inside.reduce(common);
         const obstacles = [...things, ...titles, ...outside];
-        const place = search(common(room, view), obstacles, round) ?? search(room, obstacles, round);
-        if (place) {
-            return place;
-        }
+        // Between relations no edge leads to the last gap, so in the end all of the room is looked through.
+        return search(common(room, view), obstacles, round) ?? search(room, obstacles, round)
+            ?? search(room, obstacles, round, true);
     }
-    const obstacles = [...things, ...inside, ...outside];
+    const obstacles = [...things, ...outside];
     let place = search(view, obstacles, []);
     for (let reach = FIRST_REACH; !place && reach < 4 * MAX_COORDINATE; reach *= 2) {
         place = search(common(WORLD, {x: item.x - reach, y: item.y - reach, w: 2 * reach, h: 2 * reach}), obstacles, []);
     }
-    return place ?? {x: item.x, y: item.y};
+    return place;
 }
 
 /**

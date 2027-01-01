@@ -294,6 +294,7 @@ $string['editor:node'] = 'Node';
 $string['editor:nodelabel'] = 'Concept label';
 $string['editor:norelations'] = 'No relations yet. Add concepts, then connect them.';
 $string['editor:normalview'] = 'Normal view';
+$string['editor:noroom'] = 'There is no room for a copy of “{$a}” in its container. Nothing has been changed. Make the container larger or move something out of it.';
 $string['editor:object'] = 'Object';
 $string['editor:readonly'] = 'You are viewing this map read-only. Edits are disabled.';
 $string['editor:redo'] = 'Redo';
