@@ -10,8 +10,12 @@
 
 ## 1.2.0, build 2027010200
 
-A candidate for 1.2.0, still MATURITY_ALPHA. The other three plugins need their builds of the same number with it. The plugin itself works as in
-build 2027010100.
+A candidate for 1.2.0, still MATURITY_ALPHA. The other three plugins need their builds of the same number with it. Apart from the
+correction below, the plugin itself works as in build 2027010100.
+
+### Fixed
+- The grades of a group are stored in the same order every time. Before, the order was up to the database, and two teachers who graded the same
+  people at the same moment could have locked each other out.
 
 ### Tests
 - The six pictures of maps no longer contain letters. Every system smooths them in its own way, and the comparison failed on GitHub for that reason

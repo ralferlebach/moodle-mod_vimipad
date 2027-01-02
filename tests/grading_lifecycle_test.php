@@ -129,6 +129,50 @@ final class grading_lifecycle_test extends \advanced_testcase {
     }
 
     /**
+     * The grades of a group are stored in the same order every time, however the database lists the people.
+     */
+    public function test_the_order_in_which_grades_are_stored(): void {
+        global $DB;
+        $this->resetAfterTest();
+        [, $instance, , $membera, $memberb, $workspace] = $this->setup_group_activity();
+        $snapshotid = (int) (new snapshot_service())->finalize($instance, $workspace, (int) $membera->id)->id;
+        $real = $DB;
+        $DB = new class ($real) {
+            /**
+             * Constructor.
+             *
+             * @param \moodle_database $real The database.
+             */
+            public function __construct(
+                /** @var \moodle_database The database. */
+                private \moodle_database $real
+            ) {
+            }
+
+            /**
+             * Pass on a call, and turn lists around.
+             *
+             * @param string $name The method.
+             * @param array $arguments Its arguments.
+             * @return mixed What the database answers.
+             */
+            public function __call(string $name, array $arguments): mixed {
+                $answer = $this->real->$name(...$arguments);
+                return $name === 'get_fieldset_select' ? array_reverse($answer) : $answer;
+            }
+        };
+        try {
+            (new grading_service())->save_grade($instance, $workspace, $snapshotid, 80.0, '', FORMAT_PLAIN, 2);
+        } finally {
+            $DB = $real;
+        }
+        $this->assertEquals(
+            [$membera->id, $memberb->id],
+            $DB->get_fieldset_select('vimipad_grade', 'userid', '1 = 1 ORDER BY id')
+        );
+    }
+
+    /**
      * If the database breaks down, nobody is told that a grade has been saved, and no activity is complete.
      *
      * Before the grades are stored, nothing of them is there. After that, saving once more brings it to an end.

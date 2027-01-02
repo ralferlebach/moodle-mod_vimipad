@@ -220,6 +220,9 @@ class grading_service {
     /**
      * Those of some users whose accounts have not been deleted.
      *
+     * Always in the same order: two teachers who grade the same people at the same moment would otherwise
+     * lock each other out in the database.
+     *
      * @param int[] $userids The users.
      * @return int[]
      */
@@ -230,7 +233,9 @@ class grading_service {
             return [];
         }
         [$insql, $params] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
-        return array_map('intval', $DB->get_fieldset_select('user', 'id', "id $insql AND deleted = 0", $params));
+        $there = array_map('intval', $DB->get_fieldset_select('user', 'id', "id $insql AND deleted = 0", $params));
+        sort($there);
+        return $there;
     }
 
     /**
