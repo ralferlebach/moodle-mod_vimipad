@@ -16,8 +16,9 @@ import json
 import re
 import sys
 import uuid
-import xml.etree.ElementTree as ElementTree
 import zipfile
+# Safe here: libraries() refuses documents that define entities.
+import xml.etree.ElementTree as ElementTree  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml
 
 LICENCE = [{"license": {"id": "GPL-3.0-or-later"}}]
 BUNDLED = re.compile(r"/\*![^*]*Bundled third-party components: ([^;]*);")
@@ -91,7 +92,9 @@ def libraries(files):
     """The libraries in thirdpartylibs.xml, which have to be those the bundles name."""
     found = {}
     if "thirdpartylibs.xml" in files:
-        for library in ElementTree.fromstring(files["thirdpartylibs.xml"]).iter("library"):
+        text = files["thirdpartylibs.xml"].decode("utf-8")
+        need("<!DOCTYPE" not in text and "<!ENTITY" not in text, "thirdpartylibs.xml defines entities")
+        for library in ElementTree.fromstring(text).iter("library"):
             entry = {name: (library.findtext(name) or "").strip() for name in ("location", "name", "version", "license")}
             need(all(entry.values()), f"thirdpartylibs.xml: {entry['name'] or 'a library'} lacks a version, licence or place")
             need(any(name == entry["location"] or name.startswith(entry["location"] + "/") for name in files),

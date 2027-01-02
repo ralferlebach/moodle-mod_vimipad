@@ -89,6 +89,7 @@ class BillTest(unittest.TestCase):
             "names": {"thirdpartylibs.xml": LIBRARIES.replace("19.3.1", "19.3.0")},
             "names ": {"thirdpartylibs.xml": None},
             "lacks a version": {"thirdpartylibs.xml": LIBRARIES.replace("MIT", "")},
+            "defines entities": {"thirdpartylibs.xml": '<!DOCTYPE a [<!ENTITY x "MIT">]>' + LIBRARIES.replace("MIT", "&x;")},
             "is not in the package": {"thirdpartylibs.xml": LIBRARIES.replace("x.min.js", "y.min.js")},
             "release is not readable": {"version.php": VERSION.format("mod_vimix").replace("release", "name")},
             "no single root": {"version.php": None},
@@ -96,6 +97,8 @@ class BillTest(unittest.TestCase):
         for reason, change in cases.items():
             with self.subTest(reason), self.assertRaisesRegex(release_sbom.Refused, reason.strip()):
                 release_sbom.create(self.pack(**change), SHA, "v1.2.0", "", LOCK)
+        with self.assertRaises(UnicodeDecodeError):
+            release_sbom.create(self.pack(**{"thirdpartylibs.xml": LIBRARIES.encode("utf-16")}), SHA)
         with self.assertRaisesRegex(release_sbom.Refused, "pins react-dom"):
             release_sbom.create(self.pack(), SHA, "v1.2.0", "", {"packages": {}})
         with self.assertRaisesRegex(release_sbom.Refused, "the tag is v1.3.0"):
