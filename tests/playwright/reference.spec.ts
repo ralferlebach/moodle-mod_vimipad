@@ -55,11 +55,20 @@ test.describe('Pictures', () => {
             // buttons of their own. The map itself has to be the same.
             await page.addStyleTag({content: '.vimipad-canvas-wrap { position: fixed !important; inset: 0 auto auto 0; z-index: 99999; width: 800px; height: 480px; }'
                 + ' svg.vimipad-canvas { width: 800px !important; height: 480px !important; border: 0 !important; }'
-                + ' svg.vimipad-canvas text, svg.vimipad-canvas * { font-family: "Liberation Sans", Arial, sans-serif !important; }'
                 + ' .vimipad-canvas-actions { opacity: 0; }'});
             await page.getByRole('button', {name: 'Fit to view'}).click();
             await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
             await page.mouse.move(1200, 880);
+            // The text of a concept is in the middle of it, give or take what letters are rounded to.
+            const beside = await canvas(page).locator('.vimipad-canvas-node').evaluateAll(nodes => nodes.flatMap(node => {
+                const [box, text] = ['foreignObject', 'foreignObject span'].map(part => node.querySelector(part)!.getBoundingClientRect());
+                const off = [box.x + box.width / 2 - text.x - text.width / 2, box.y + box.height / 2 - text.y - text.height / 2];
+                return text.width > 0 && Math.max(...off.map(Math.abs)) <= 2 ? [] : [`${node.textContent}: ${off}`];
+            }));
+            expect(beside).toEqual([]);
+            // Every system draws letters in its own way, so there are none in the picture. What they say and how they are
+            // set is compared in the stories below.
+            await page.addStyleTag({content: 'svg.vimipad-canvas text, svg.vimipad-canvas foreignObject span { visibility: hidden !important; }'});
             // One missing arrowhead is more than that, except on a map so large that it is a dot. The stories below find that.
             await expect(canvas(page)).toHaveScreenshot(`${id}.png`, {maxDiffPixels: 3});
         });

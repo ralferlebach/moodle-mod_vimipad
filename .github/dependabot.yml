@@ -20,6 +20,10 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # ts-jest 29.4.16, the latest, accepts TypeScript below 7 only. Remove this once it accepts more.
+      - dependency-name: typescript
+        versions: ['>=7']
 
   - package-ecosystem: npm
     directory: /tests/playwright

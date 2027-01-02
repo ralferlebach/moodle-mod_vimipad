@@ -20,6 +20,9 @@
       "npm audit",
       "Workflow lint",
       "Static rules"
+    ],
+    "load.yml": [
+      "Load test / selfcontained"
     ]
   }
 }

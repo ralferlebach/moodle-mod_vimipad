@@ -34,5 +34,5 @@ What is checked
 Each change is checked automatically for known vulnerabilities in the development dependencies and
 for weaknesses in the workflows. Which checks run, and which do not, is listed in CONTRIBUTING.md.
 
-What the plugin protects, against whom and how, is described in docs/security.md. How to check that a
-downloaded release is genuine is described in README.md.
+What the plugin protects, against whom and how, is described in docs/security.md.
+Every release on GitHub has the SHA-256 checksum of its package next to it.

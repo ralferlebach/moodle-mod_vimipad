@@ -8,6 +8,26 @@
 
 
 
+## 1.2.0, build 2027010200
+
+A candidate for 1.2.0, still MATURITY_ALPHA. The other three plugins need their builds of the same number with it. The plugin itself works as in
+build 2027010100.
+
+### Tests
+- The six pictures of maps no longer contain letters. Every system smooths them in its own way, and the comparison failed on GitHub for that reason
+  alone. Instead the test measures that the text of each concept is in the middle of it. What the texts say and how they are set is compared as before.
+
+### Development
+- A release now needs one start: the workflow "Release orchestrator" takes a tag, uses or starts the required checks on its commit, and publishes
+  only if all of them are green. Files that are already published are never replaced. The load test is now required for a release. CONTRIBUTING.md describes it.
+- Releases come with a bill of materials in the format CycloneDX 1.6.
+- The test tools use glob 15, as versions before 15.0.14 have two known weaknesses. They are not part of the package.
+- Dependabot no longer proposes TypeScript 7, as ts-jest does not work with it yet.
+
+### Documentation
+- The README is shorter. It no longer repeats which combinations the pipeline tests, and no longer explains how to verify signed packages that are
+  not there yet. It says where releases are published. The text of a signed release will have the command to verify it.
+
 ## 1.2.0-dev, build 2027010100
 
 A state for development, not for real use. The other three plugins need their builds of the same number with it.

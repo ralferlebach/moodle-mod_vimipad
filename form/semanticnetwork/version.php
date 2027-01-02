@@ -28,7 +28,7 @@ $plugin->version = 2026123000;
 $plugin->requires = 2024100700; // Moodle 4.5.
 $plugin->component = 'vimipadform_semanticnetwork';
 $plugin->maturity = MATURITY_ALPHA;
-$plugin->release = '1.2.0-dev';
+$plugin->release = '1.2.0';
 
 $plugin->dependencies = [
     'mod_vimipad' => 2026123000,

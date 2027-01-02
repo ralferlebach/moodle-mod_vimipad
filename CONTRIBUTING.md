@@ -58,13 +58,39 @@ What the pipelines do
 |---|---|---|
 | moodle-ci.yml | development and pull requests to it | quick feedback on all supported Moodle versions |
 | moodle-release.yml | main and pull requests to it | qualifies the state that may be released |
-| playwright.yml | by hand, once before a release | user stories in a real browser, on Moodle 4.5 and 5.3 |
+| playwright.yml | by hand, and for a release | user stories in a real browser, on Moodle 4.5 and 5.3 |
+| load.yml | by hand, and for a release | load test with JMeter on a site of its own |
 | security.yml | changes and weekly | npm audit, workflow checks, Semgrep, PHPCompatibility, CodeQL, Scorecard (main only) |
 | release-artefact.yml | version tags, by hand | builds, checks and publishes the release ZIP |
+| release-orchestrator.yml | by hand, with a tag | does all of this for a release, see below |
 
 PHP 8.1 and older are not tested. A tagged release needs every check listed in
 `.github/release-requirements.json`, successful and on the very commit that is packed. A missing,
 skipped or neutral check stops it. A ZIP built by hand, without a tag, is a trial and not a release.
+
+Making a release
+----------------
+
+1. In version.php set the release, `MATURITY_STABLE` and a build of the day of the commit. Merge to main.
+2. Set the tag, `v` and the release, on that commit.
+3. Actions, **Release orchestrator**, Run workflow, give the tag.
+
+The orchestrator first looks at what would stop the release later, such as a tag that does not fit
+version.php. Then it takes care of moodle-release.yml, playwright.yml, security.yml and load.yml on the commit of the
+tag: a run that is green and complete is used again, a running one is awaited, everything else is started.
+If release_guard.py agrees, it starts release-artefact.yml. In the end it downloads the ZIP, its signature, the
+bill of materials (CycloneDX) and the checksums, and compares the checksums and the bill with the ZIP and the
+commit. Expect up to an hour, or some ten minutes if all runs are there. The page of the run lists every check
+with its result, commit and address.
+
+If it says "Not released", it names the reason, and nothing was built unless it names release-artefact.yml.
+Follow the address, mend the cause and start it again. Green runs are kept. After a change to the code the tag
+belongs to the old commit and has to be set anew. Files that are already published are never replaced: if they
+do not fit, delete the release, keep the tag and start again.
+
+The push of the tag starts release-artefact.yml as well. If the checks are not there yet, that run is red. This
+is expected, and the orchestrator does not mind. What people have to try, such as the screen reader, is not part
+of this and stays to be done.
 
 Coverage
 --------

@@ -78,12 +78,12 @@ plugins use it as well.
 | Story | Checks |
 |---|---|
 | M - *map* | the editor, a second person, tidied up and taken back, after a reload, an interim state, a submission, the grading page and the player |
-| P - *map* | six maps against pictures in `pictures/`, at the same size of the window and with the same letters |
+| P - *map* | six maps against pictures in `pictures/`, at the same size of the window and without the letters |
 
 With `VIMIPAD_MATRIX=/some/folder` each comparison is noted down there, by Jest too. `node ../fixtures/representation/matrix.mjs /some/folder`
 makes a table of it.
 
-The pictures depend on the letters of the system. To take them again: `npx playwright test reference.spec.ts -g "P - " --update-snapshots`, and look at every one of them.
+There are no letters in the pictures, as every system draws them a little differently. To take them again: `npx playwright test reference.spec.ts -g "P - " --update-snapshots`, and look at every one of them.
 
 ## The AI's suggestion for a grade (ai.spec.ts)
 

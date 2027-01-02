@@ -47,6 +47,7 @@ jobs:
     outputs:
       sha256: ${{ steps.zip.outputs.sha256 }}
       name: ${{ steps.zip.outputs.name }}
+      sbom: ${{ steps.sbom.outputs.name }}
       internid: ${{ steps.intern.outputs.artifact-id }}
       release: ${{ steps.version.outputs.release }}
       version: ${{ steps.version.outputs.version }}
@@ -199,6 +200,21 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
           unzip -l "$name" | tail -2
 
+      # Made from the ZIP alone and compared with it again. It names the commit and the tag, so
+      # that the release orchestrator can tell what published files belong to.
+      - name: Write the bill of materials
+        id: sbom
+        env:
+          NAME: ${{ steps.zip.outputs.name }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          sbom="${NAME%.zip}.cdx.json"
+          python3 plugin/.github/scripts/release_sbom.py create "$NAME" "$sbom" --tag "$TAG" \
+            --commit "$(git -C plugin rev-parse HEAD)" --date "$(git -C plugin log -1 --format=%cI)" \
+            --lock plugin/package-lock.json
+          sha256sum "$sbom" | tee "$sbom.sha256"
+          echo "name=$sbom" >> "$GITHUB_OUTPUT"
+
       - name: Refuse to publish a ZIP containing translations or build leftovers
         run: |
           # Only English ships; AMOS is the authority for every other language.
@@ -270,6 +286,8 @@ jobs:
           path: |
             ${{ steps.zip.outputs.name }}
             ${{ steps.zip.outputs.name }}.sha256
+            ${{ steps.sbom.outputs.name }}
+            ${{ steps.sbom.outputs.name }}.sha256
           retention-days: 7
 
       - name: Say where the archive is
@@ -402,7 +420,10 @@ jobs:
         env:
           NAME: ${{ needs.artefact.outputs.name }}
           EXPECTED: ${{ needs.artefact.outputs.sha256 }}
-        run: test "$(sha256sum "$NAME" | cut -d' ' -f1)" = "$EXPECTED"
+          SBOM: ${{ needs.artefact.outputs.sbom }}
+        run: |
+          test "$(sha256sum "$NAME" | cut -d' ' -f1)" = "$EXPECTED"
+          sha256sum -c "$SBOM.sha256"
 
       # archive: false uploads each file as itself. Without it GitHub wraps the
       # plugin ZIP in a second ZIP - the nested archive browsers flagged as
@@ -421,6 +442,13 @@ jobs:
           archive: false
           retention-days: 30
 
+      - name: Offer the bill of materials
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ needs.artefact.outputs.sbom }}
+          archive: false
+          retention-days: 30
+
       - name: Remove the internal copy
         env:
           GH_TOKEN: ${{ github.token }}
@@ -431,8 +459,8 @@ jobs:
             echo "Internes Pruefpaket entfernt."
           fi
 
-      # Sigstore signs a statement with the checksum, the commit and this workflow. README.md
-      # says how to check it. A trial without a tag is not signed.
+      # Sigstore signs a statement with the checksum, the commit and this workflow. The
+      # text of the release says how to check it. A trial without a tag is not signed.
       - name: Sign where the package comes from
         id: attest
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
@@ -456,6 +484,8 @@ jobs:
             ${{ needs.artefact.outputs.name }}
             ${{ needs.artefact.outputs.name }}.sha256
             ${{ needs.artefact.outputs.name }}.sigstore.json
+            ${{ needs.artefact.outputs.sbom }}
+            ${{ needs.artefact.outputs.sbom }}.sha256
           prerelease: ${{ contains(needs.artefact.outputs.release, 'RC') || contains(needs.artefact.outputs.release, 'beta') || contains(needs.artefact.outputs.release, 'alpha') || contains(needs.artefact.outputs.release, 'dev') }}
           body: |
             **mod_vimipad ${{ needs.artefact.outputs.release }}** - build `${{ needs.artefact.outputs.version }}`
@@ -467,7 +497,8 @@ jobs:
             | PHP | getestet mit 8.2 und 8.3 (ab Moodle 5.2: 8.3) |
             | Reifegrad | `${{ needs.artefact.outputs.maturity }}` (200 = MATURITY_STABLE) |
             | Pruefsumme | SHA-256, als eigene Datei beigelegt |
-            | Herkunft | signiert, siehe README, Abschnitt "Verifying a download" |
+            | Stueckliste | CycloneDX 1.6 (`.cdx.json`), mit eigener Pruefsumme |
+            | Herkunft | signiert, zu pruefen mit `gh attestation verify ${{ needs.artefact.outputs.name }} --repo ${{ github.repository }}` |
 
             Dieses Archiv wurde aus dem getaggten Commit erzeugt und in eine
             frische Moodle-Installation entpackt und installiert, bevor es hier

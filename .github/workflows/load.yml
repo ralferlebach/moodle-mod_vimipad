@@ -1,6 +1,6 @@
 name: Load test (JMeter)
 
-# Read-endpoint load test (AP6). Manual only. Two modes:
+# Read-endpoint load test (AP6). By hand, or by the release orchestrator. Two modes:
 #
 #   mode=selfcontained (default) — the job builds a fresh Moodle, installs the
 #     plugin, seeds a large map and load-tests its own localhost. Nothing has to
@@ -46,6 +46,8 @@ permissions:
 
 jobs:
   jmeter:
+    # A release asks for the self-contained run by this name. One against another site does not count.
+    name: "Load test / ${{ inputs.mode }}"
     runs-on: ubuntu-latest
 
     services:

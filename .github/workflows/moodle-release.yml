@@ -22,6 +22,8 @@ on:
   pull_request:
     branches:
       - main
+  # For the release orchestrator, on a tag without a green run.
+  workflow_dispatch:
 
 concurrency:
   group: ci-release-${{ github.ref }}

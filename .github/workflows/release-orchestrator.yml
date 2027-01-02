@@ -1,0 +1,46 @@
+# One start for a release: Actions, this workflow, Run workflow, give the tag.
+#
+# It tests nothing itself. It uses or starts the workflows in .github/release-requirements.json on the
+# commit of the tag, waits for them, lets release_guard.py decide, and only then starts
+# release-artefact.yml. All of them can still be started on their own. CONTRIBUTING.md says more.
+
+name: Release orchestrator
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release tag, for example v1.2.0. It has to exist.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # A second start for the same tag waits for the first.
+  group: release-orchestrator-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  orchestrate:
+    name: Check and publish the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      # To start workflows. Only the last job of release-artefact.yml may write a release.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: From the tag to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          # Only for the plugins that need mod_vimipad. Empty means its latest release.
+          CORE_REF: ${{ vars.VIMIPAD_RELEASE_REF }}
+        run: python3 .github/scripts/release_orchestrator.py "$GITHUB_REPOSITORY" "$TAG"
