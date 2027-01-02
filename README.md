@@ -32,17 +32,6 @@ Requirements
 
 This plugin requires Moodle 4.5 and supports Moodle 4.5 to 5.3, the range declared as `$plugin->supported` in version.php.
 
-These combinations are tested automatically for every release:
-
-| Moodle | PHP | Database |
-|---|---|---|
-| 4.5 | 8.2, 8.3 | MariaDB, PostgreSQL |
-| 5.0 | 8.2, 8.3 | PostgreSQL, MariaDB |
-| 5.1 | 8.3 | PostgreSQL, MariaDB |
-| 5.2 | 8.3 | PostgreSQL |
-| 5.3 | 8.3 | PostgreSQL |
-
-Other PHP versions that your Moodle release accepts may work, but are not tested here.
 
 It has no dependencies on other plugins. The three satellites depend on it, not the other way round,
 so this activity can be installed on its own:
@@ -75,19 +64,6 @@ Install the plugin like any other plugin to folder
 /mod/vimipad
 
 See http://docs.moodle.org/en/Installing_plugins for details on installing Moodle plugins
-
-Verifying a download
---------------------
-
-Next to the ZIP every release has its SHA-256 checksum and, from 1.2.0 on, a signed statement about which commit
-and which workflow it was built from. GitHub signs it by means of Sigstore, so there is no key to download. With the
-command line tool of GitHub:
-
-`gh attestation verify moodle-mod_vimipad-<version>.zip --repo ralferlebach/moodle-mod_vimipad`
-
-The command fails if the file was changed or was not built by the pipeline of this repository. Without
-the tool, `sha256sum -c moodle-mod_vimipad-<version>.zip.sha256` tells whether the file has arrived complete.
-
 
 
 Quick start
